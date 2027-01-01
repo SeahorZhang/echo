@@ -16,7 +16,7 @@ const appNames = (item) =>
 </script>
 
 <template>
-  <section>
+  <section class="h-full overflow-y-auto">
     <ul class="space-y-2.5">
       <li
         v-for="item in state.recent"
@@ -24,7 +24,14 @@ const appNames = (item) =>
         class="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3"
       >
         <div class="flex min-w-0 items-center gap-3">
+          <img
+            v-if="item.apps?.[0]?.icon"
+            :src="item.apps[0].icon"
+            alt=""
+            class="h-9 w-9 shrink-0 rounded-xl object-cover"
+          />
           <span
+            v-else
             class="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-linear-to-br text-xs font-bold text-white"
             :class="item.apps?.[0]?.tone ?? 'from-slate-500 to-slate-700'"
           >

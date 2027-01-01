@@ -50,24 +50,10 @@ const orDash = (value) => value ?? '—';
         已连接
       </span>
 
-      <!-- 连接 / 投屏方式：当前使用的方式高亮 -->
-      <span
-        class="inline-flex items-center gap-1"
-        :class="device.connection === 'usb' ? 'font-medium text-accent' : ''"
-      >
-        <Icon icon="lucide:usb" class="h-3 w-3" />
-        USB 连接
-      </span>
-      <span
-        class="inline-flex items-center gap-1"
-        :class="device.connection === 'wifi' ? 'font-medium text-accent' : ''"
-      >
-        <Icon icon="lucide:wifi" class="h-3 w-3" />
-        Wi-Fi 投屏
-      </span>
-      <span class="inline-flex items-center gap-1">
-        <Icon icon="lucide:cast" class="h-3 w-3" />
-        手机投屏
+      <!-- 当前连接方式（只展示实际使用的一种） -->
+      <span class="inline-flex items-center gap-1 font-medium text-accent">
+        <Icon :icon="device.connection === 'usb' ? 'lucide:usb' : 'lucide:wifi'" class="h-3 w-3" />
+        {{ device.connection === 'usb' ? 'USB 连接' : 'Wi-Fi 连接' }}
       </span>
 
       <span class="inline-flex items-center gap-1">
@@ -109,7 +95,14 @@ const orDash = (value) => value ?? '—';
           :animate="{ opacity: 1, scale: 1 }"
           :transition="{ type: 'spring', stiffness: 500, damping: 30 }"
         >
+          <img
+            v-if="app.icon"
+            :src="app.icon"
+            alt=""
+            class="h-5 w-5 shrink-0 rounded-md object-cover"
+          />
           <span
+            v-else
             class="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-linear-to-br text-[10px] font-bold text-white"
             :class="app.tone"
           >

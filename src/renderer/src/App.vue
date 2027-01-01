@@ -19,10 +19,11 @@ const modalOpen = ref(false);
       <AppSidebar :view="view" @update:view="view = $event" @add="modalOpen = true" />
 
       <div class="flex min-w-0 flex-1 flex-col">
-        <main class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <main class="min-h-0 flex-1 overflow-hidden px-6 py-5">
           <AnimatePresence mode="wait" :initial="false">
             <motion.div
               :key="view"
+              class="h-full"
               :initial="{ opacity: 0, y: 10 }"
               :animate="{ opacity: 1, y: 0 }"
               :exit="{ opacity: 0, y: -8 }"

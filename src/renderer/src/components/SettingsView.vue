@@ -23,7 +23,7 @@ const tips = [
 </script>
 
 <template>
-  <section class="space-y-4">
+  <section class="h-full space-y-4 overflow-y-auto">
     <div class="rounded-2xl border border-line bg-surface p-5">
       <h2 class="text-sm font-semibold">关于 Echo</h2>
       <p class="mt-1 text-xs leading-relaxed text-muted">

@@ -7,3 +7,8 @@ release/
 .env
 .env.*
 .workbuddy-ai/
+
+# Android 构建产物与本地调试签名
+android/build/
+android/echo-debug.keystore
+android/*.idsig

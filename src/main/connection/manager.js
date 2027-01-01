@@ -1,8 +1,10 @@
 import dgram from 'node:dgram';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { BrowserWindow, app, ipcMain } from 'electron';
 import { WebSocketServer } from 'ws';
+import phoneApkPath from '../../../android/EchoPhone.apk?asset';
 import { MOBILE_PAGE_HTML } from './mobile-page';
 import { createMessageParser, encodeMessage } from './protocol';
 import { PHONE_PORT, TCP_PORT, UDP_PORT, WEB_PORT, getLocalIp } from './utils';
@@ -27,6 +29,8 @@ const state = {
   pendingSockets: new Set(),
   // `${host}:${port}` -> discovered info（局域网发现的手机，带 lastSeen 过期）
   discovered: new Map(),
+  // deviceId -> Map<appId, iconDataUrl>（应用图标单独缓存与推送，避免随状态心跳重复传输）
+  icons: new Map(),
   info: null,
 };
 
@@ -52,6 +56,26 @@ function listDevices() {
     .map((session) => session.device);
 }
 
+/** 缓存设备上报的应用图标并推送给渲染层 */
+function syncIcons(deviceId, apps) {
+  const icons = {};
+  for (const app of apps) {
+    if (app.icon) {
+      icons[app.id] = app.icon;
+    }
+  }
+  state.icons.set(deviceId, icons);
+  notify('connection:icons', { deviceId, icons });
+}
+
+function getIconsMap() {
+  const result = {};
+  for (const [deviceId, icons] of state.icons) {
+    result[deviceId] = icons;
+  }
+  return result;
+}
+
 function listDiscovered() {
   const now = Date.now();
   return [...state.discovered.values()].filter((item) => now - item.lastSeen <= DISCOVERY_TTL_MS);
@@ -63,6 +87,14 @@ function sendToSession(session, message) {
   }
 }
 
+/** 校验手机上报的图标：仅接受 data:image 数据，限制单图标体积 */
+function normalizeIcon(icon) {
+  if (typeof icon !== 'string' || !icon.startsWith('data:image/')) {
+    return null;
+  }
+  return icon.length <= 256 * 1024 ? icon : null;
+}
+
 /** 规范化手机上报的 App 列表 */
 function normalizeApps(apps) {
   return Array.isArray(apps)
@@ -72,6 +104,7 @@ function normalizeApps(apps) {
           id: String(app.id),
           name: String(app.name),
           category: app.category ? String(app.category) : null,
+          icon: normalizeIcon(app.icon),
         }))
     : [];
 }
@@ -107,6 +140,8 @@ function handleDeviceMessage(session, message) {
         destroySession(existing);
       }
 
+      const apps = normalizeApps(message.apps);
+      syncIcons(id, apps);
       session.device = {
         id,
         name: info.name || '未命名手机',
@@ -118,7 +153,8 @@ function handleDeviceMessage(session, message) {
         address: session.address,
         port: session.port,
         status: 'connected',
-        apps: normalizeApps(message.apps),
+        // 设备列表不携带图标（图标走 connection:icons 单独通道），避免心跳推送重复传输大字段
+        apps: apps.map(({ icon: _icon, ...rest }) => rest),
         casting: [],
         battery: Number.isFinite(message.battery) ? message.battery : null,
         resolution: message.resolution ?? null,
@@ -171,7 +207,9 @@ function handleDeviceMessage(session, message) {
       if (!device) {
         break;
       }
-      device.apps = normalizeApps(message.apps);
+      const apps = normalizeApps(message.apps);
+      syncIcons(device.id, apps);
+      device.apps = apps.map(({ icon: _icon, ...rest }) => rest);
       const available = new Set(device.apps.map((app) => app.id));
       device.casting = device.casting.filter((appId) => available.has(appId));
       pushDevices();
@@ -199,6 +237,7 @@ function handleSocketClose(session) {
   state.pendingSockets.delete(session);
   if (session.device && state.sessions.get(session.device.id) === session) {
     state.sessions.delete(session.device.id);
+    state.icons.delete(session.device.id);
     pushDevices();
   }
 }
@@ -309,6 +348,23 @@ function handleHttpRequest(req, res) {
     );
     return;
   }
+  // Android 手机端 APK：手机连接页提供下载，安装后可同步真实已安装应用
+  if (pathname === '/app.apk') {
+    try {
+      const apk = fs.readFileSync(phoneApkPath);
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Length': apk.length,
+        'Content-Disposition': 'attachment; filename="EchoPhone.apk"',
+        'Cache-Control': 'no-store',
+      });
+      res.end(apk);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('APK Not Found');
+    }
+    return;
+  }
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Not Found');
 }
@@ -344,6 +400,7 @@ function registerIpc() {
     webUrl: `http://${state.info.host}:${WEB_PORT}/`,
   }));
   ipcMain.handle('devices:list', () => listDevices());
+  ipcMain.handle('connection:get-icons', () => getIconsMap());
   ipcMain.handle('devices:connect', (_event, ip, port) => connectToPhone(ip, port));
   ipcMain.handle('devices:disconnect', (_event, deviceId) => {
     const session = state.sessions.get(deviceId);

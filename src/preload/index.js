@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('echo', {
   connection: {
     getInfo: () => ipcRenderer.invoke('connection:get-info'),
     listDevices: () => ipcRenderer.invoke('devices:list'),
+    getIcons: () => ipcRenderer.invoke('connection:get-icons'),
     connect: (ip, port) => ipcRenderer.invoke('devices:connect', ip, port),
     disconnect: (deviceId) => ipcRenderer.invoke('devices:disconnect', deviceId),
     cast: (deviceId, appId, active) => ipcRenderer.invoke('devices:cast', deviceId, appId, active),
@@ -30,6 +31,11 @@ contextBridge.exposeInMainWorld('echo', {
       const listener = (_event, devices) => callback(devices);
       ipcRenderer.on('connection:devices', listener);
       return () => ipcRenderer.removeListener('connection:devices', listener);
+    },
+    onIcons: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('connection:icons', listener);
+      return () => ipcRenderer.removeListener('connection:icons', listener);
     },
     onDiscovered: (callback) => {
       const listener = (_event, devices) => callback(devices);

@@ -76,6 +76,14 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     padding: 14px;
     margin-top: 12px;
   }
+  .download-card { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+  .btn {
+    display: flex; align-items: center; justify-content: center;
+    margin-top: 10px; height: 42px; border-radius: 12px;
+    background: var(--accent); color: #fff; font-size: 14px; font-weight: 600;
+    text-decoration: none;
+  }
+  .btn:active { filter: brightness(0.95); }
   .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   h2 { margin: 0; font-size: 13px; font-weight: 600; }
   .hint { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -144,6 +152,14 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     </div>
     <span id="statusChip" class="chip pending"><i class="dot"></i><span id="statusText">连接中…</span></span>
   </header>
+
+  <section class="card download-card">
+    <div class="row-head">
+      <h2>Android 手机：同步真实 App 列表</h2>
+    </div>
+    <p class="tip">当前网页只能显示示例 App（浏览器无法读取手机已安装应用）。安装 Echo 手机端 App 后，会自动读取你手机上的真实应用并同步到电脑，无需手动连接。</p>
+    <a class="btn" href="/app.apk" download="EchoPhone.apk">下载 Echo 手机端 App（Android）</a>
+  </section>
 
   <section class="card">
     <div class="row-head">

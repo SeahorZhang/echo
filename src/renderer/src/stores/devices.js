@@ -12,6 +12,8 @@ const state = reactive({
   discovered: [],
   // 最近投屏记录（仅前端本地）
   recent: [],
+  // 手机上报的应用图标：deviceId -> { appId: dataUrl }（单独通道，不随设备列表刷新）
+  icons: {},
   selectedId: null,
   keyword: '',
   // 本机连接服务信息（host / 端口 / 二维码内容）
@@ -44,7 +46,11 @@ function syncDevices(next) {
 
   state.devices = next.map((device) => ({
     ...device,
-    apps: (device.apps ?? []).map((app) => ({ ...app, tone: toneForApp(app.id) })),
+    apps: (device.apps ?? []).map((app) => ({
+      ...app,
+      tone: toneForApp(app.id),
+      icon: state.icons[device.id]?.[app.id] ?? null,
+    })),
   }));
 
   if (!state.devices.some((device) => device.id === state.selectedId)) {
@@ -62,6 +68,28 @@ if (connection) {
     .then((info) => (state.info = info))
     .catch(() => {});
   connection.onDevices(syncDevices);
+  connection
+    .getIcons?.()
+    .then((icons) => {
+      state.icons = icons ?? {};
+      for (const device of state.devices) {
+        const map = state.icons[device.id] ?? {};
+        device.apps = device.apps.map((app) => ({ ...app, icon: map[app.id] ?? null }));
+      }
+    })
+    .catch(() => {});
+  connection.onIcons?.((payload) => {
+    const deviceId = payload?.deviceId;
+    if (!deviceId) {
+      return;
+    }
+    const icons = payload.icons ?? {};
+    state.icons[deviceId] = icons;
+    const device = state.devices.find((item) => item.id === deviceId);
+    if (device) {
+      device.apps = device.apps.map((app) => ({ ...app, icon: icons[app.id] ?? null }));
+    }
+  });
   connection.onDiscovered((devices) => {
     state.discovered = devices ?? [];
   });

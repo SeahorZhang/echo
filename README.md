@@ -232,3 +232,21 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 - **版本号**：修改 `package.json` 的 `version`，安装包文件名会自动引用
 - **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等）；未配置时 macOS 产物默认做 ad-hoc 签名兜底（见 `build/after-pack.mjs`），签名完整但首次运行仍需 `xattr -cr`，适合本地调试与内部分发
 - **自动更新**：已接入 electron-updater，详见上文「自动更新」章节
+
+### Android 手机端 App（同步真实已安装应用）
+
+手机浏览器连接页只能显示示例 App（浏览器无法读取已安装应用）。安装 `android/` 目录下的 Echo 手机端 App 后，会通过 `PackageManager` 读取真实已安装应用并同步到电脑：
+
+1. 手机打开连接页 `http://<电脑局域网IP>:53623/`，点击「下载 Echo 手机端 App（Android）」，下载并安装 `EchoPhone.apk`（需允许浏览器安装未知来源应用）。
+2. 打开「Echo 手机端」，App 会监听 UDP `53622` 的 `echo-host` 广播自动发现电脑并连接 `53621`，发送 `hello`（设备信息 + 真实应用列表 + 每个应用的图标）；也可在页面手动输入电脑 IP 连接。
+3. 电脑端「添加手机」弹窗与 App 列表随即显示该手机的真实应用与图标（包名作为 App id，图标为 72×72 PNG data URL，经 `connection:icons` 独立通道推送，不随心跳重复传输）；在电脑端点选 App 时手机会显示「电脑正在投屏」，并回报 `cast-started` / `cast-stopped`。
+4. 请关闭之前的网页连接页，避免同一台手机同时出现网页与原生 App 两条连接。
+5. 升级 App：重新打开连接页下载安装新版 `EchoPhone.apk` 覆盖安装即可（同一签名，保留数据）。
+
+构建 APK（无需 Gradle，仅用 Android SDK 命令行工具）：
+
+```bash
+./android/build.sh   # 需要 Android SDK platforms;android-34 与 build-tools;34.0.0
+```
+
+产物输出到 `android/EchoPhone.apk`，桌面端构建时通过 `?asset` 打包，并由连接服务 `/app.apk` 提供下载。

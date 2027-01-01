@@ -10,8 +10,8 @@ const { state, selectedDevice } = useDevices();
 </script>
 
 <template>
-  <section v-if="state.devices.length" class="flex flex-col gap-3">
-    <CastStage v-if="selectedDevice" :device="selectedDevice" />
+  <section v-if="state.devices.length" class="flex h-full min-h-0 flex-col gap-3">
+    <CastStage v-if="selectedDevice" :device="selectedDevice" class="shrink-0" />
     <AppPicker v-if="selectedDevice" :device="selectedDevice" />
   </section>
 

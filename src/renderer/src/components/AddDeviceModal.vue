@@ -132,6 +132,9 @@ function submitManual() {
               <p v-if="state.info" class="mt-1 truncate font-mono text-[10px] text-muted/80">
                 {{ state.info.host }}:{{ state.info.webPort }}
               </p>
+              <p class="mt-1 text-[10px] leading-relaxed text-muted">
+                Android 手机可在连接页下载「Echo 手机端」App，同步手机上真实已安装的 App 列表。
+              </p>
             </div>
           </div>
 

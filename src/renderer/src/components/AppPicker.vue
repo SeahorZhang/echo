@@ -16,7 +16,7 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
 </script>
 
 <template>
-  <div class="rounded-2xl border border-line bg-surface p-4">
+  <div class="flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-surface p-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-base font-semibold tracking-tight">选择要投屏的 App</h2>
@@ -48,7 +48,7 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
 
     <div
       v-if="device.apps.length && filteredApps.length"
-      class="mt-3 grid grid-cols-3 gap-2.5 min-[900px]:grid-cols-6"
+      class="mt-3 grid min-h-0 flex-1 grid-cols-3 content-start gap-2.5 overflow-y-auto pr-1 min-[900px]:grid-cols-6"
     >
       <motion.button
         v-for="(app, index) in filteredApps"
@@ -65,7 +65,14 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
         :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
         @click="toggleApp(app)"
       >
+        <img
+          v-if="app.icon"
+          :src="app.icon"
+          alt=""
+          class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
+        />
         <span
+          v-else
           class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
           :class="app.tone"
         >
