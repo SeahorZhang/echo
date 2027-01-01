@@ -1,11 +1,15 @@
 {
   "name": "echo",
   "version": "0.1.0",
-  "description": "Echo desktop application built with Electron and electron-builder",
+  "description": "Echo - 将手机 App 画面投屏到电脑的桌面软件",
   "main": "src/main/index.js",
   "author": "echo",
   "license": "MIT",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SeahorZhang/echo.git"
+  },
   "scripts": {
     "prestart": "npm run css:build",
     "start": "electron .",
@@ -25,6 +29,8 @@
     "dist:win": "electron-builder --win",
     "predist:linux": "npm run css:build",
     "dist:linux": "electron-builder --linux",
+    "prerelease": "npm run css:build",
+    "release": "electron-builder --publish always",
     "postinstall": "electron-builder install-app-deps"
   },
   "devDependencies": {
@@ -34,5 +40,8 @@
     "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.5"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

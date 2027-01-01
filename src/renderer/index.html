@@ -19,13 +19,40 @@
       >
         Echo
       </h1>
-      <p class="mt-2 mb-7 text-[#59636e] dark:text-[#9198a1]">
-        Electron + electron-builder + Tailwind CSS 初始化模板
-      </p>
+      <p class="mt-2 mb-7 text-[#59636e] dark:text-[#9198a1]">将手机 App 画面投屏到电脑</p>
       <ul
         id="versions"
         class="inline-block rounded-xl border border-[#d1d9e0] px-6 py-4 text-left font-mono text-[13px] leading-[1.9] dark:border-[#30363d]"
       ></ul>
+
+      <div class="mt-8 flex flex-col items-center gap-3 text-sm">
+        <div class="flex items-center gap-3">
+          <span id="update-status" class="text-[#59636e] dark:text-[#9198a1]"></span>
+          <button
+            id="update-check"
+            type="button"
+            class="rounded-lg border border-[#d1d9e0] px-3 py-1.5 font-medium transition hover:bg-[#f6f8fa] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#30363d] dark:hover:bg-[#161b22]"
+          >
+            检查更新
+          </button>
+          <button
+            id="update-install"
+            type="button"
+            class="hidden rounded-lg bg-[#5b5bd6] px-3 py-1.5 font-medium text-white transition hover:bg-[#4f4fc4] dark:bg-[#8b8bf0] dark:hover:bg-[#7a7ae6]"
+          >
+            重启并安装
+          </button>
+        </div>
+        <div
+          id="update-progress"
+          class="hidden h-1.5 w-56 overflow-hidden rounded-full bg-[#d1d9e0] dark:bg-[#30363d]"
+        >
+          <div
+            id="update-progress-bar"
+            class="h-full w-0 rounded-full bg-[#5b5bd6] dark:bg-[#8b8bf0]"
+          ></div>
+        </div>
+      </div>
     </main>
     <script src="./renderer.js"></script>
   </body>

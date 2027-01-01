@@ -1,5 +1,6 @@
 const { app, BrowserWindow, nativeImage, shell } = require('electron');
 const path = require('node:path');
+const { initAutoUpdater, disposeAutoUpdater } = require('./updater');
 
 // 应用图标：开发模式下 Electron 默认显示自身图标，需显式设置 Dock / 窗口图标；
 // 打包后 macOS 由 Info.plist 中的 icon.icns 决定，此处同时兼容 Windows / Linux 窗口图标。
@@ -47,6 +48,7 @@ app.whenReady().then(() => {
   }
 
   createWindow();
+  initAutoUpdater();
 
   // macOS: re-create a window when the dock icon is clicked and no windows are open.
   app.on('activate', () => {
@@ -54,6 +56,10 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('before-quit', () => {
+  disposeAutoUpdater();
 });
 
 app.on('window-all-closed', () => {

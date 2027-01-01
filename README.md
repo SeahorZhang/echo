@@ -22,6 +22,7 @@ Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上�
 | -------- | -------------------------------------------------- |
 | 桌面框架 | Electron 45                                        |
 | 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb） |
+| 自动更新 | electron-updater 6（GitHub Releases 发布源）       |
 | 样式方案 | Tailwind CSS v4（@tailwindcss/cli 编译）           |
 | 代码规范 | Prettier 3 + prettier-plugin-tailwindcss           |
 | 包管理   | pnpm                                               |
@@ -48,7 +49,8 @@ echo/
 │   │       ├── icon.svg      # 应用图标矢量源文件（圆角深色底板 + 白色双屏线稿，外部透明，按 macOS 图标网格 824px 底板 / 1024 画布）
 │   │       └── icon.png      # 由 icon.svg 渲染的 1024×1024 PNG，electron-builder 自动转换为 icns / ico
 │   ├── main/
-│   │   └── index.js          # 主进程入口：创建窗口、生命周期、外链处理
+│   │   ├── index.js          # 主进程入口：创建窗口、生命周期、外链处理
+│   │   └── updater.js        # 自动更新：electron-updater 检查 / 下载 / 安装与状态推送
 │   ├── preload/
 │   │   └── index.js          # 预加载脚本：通过 contextBridge 暴露受控 API
 │   └── renderer/
@@ -96,9 +98,39 @@ echo/
 - 页面设置 CSP，仅允许加载本地脚本与样式
 - `window.open` / 外链交由系统浏览器打开，不在应用内新建窗口
 
+## 自动更新
+
+自动更新由 electron-builder 与 electron-updater 配合完成：electron-builder 负责在发布构建时生成 `latest.yml` / `latest-mac.yml` 等更新元数据并上传产物；客户端运行时由 `electron-updater` 读取元数据、下载并安装更新（electron-builder 本身不包含运行时更新逻辑）。
+
+- **发布源**：`electron-builder.yml` 的 `publish` 已配置为 GitHub Releases（`SeahorZhang/echo`），打包时会自动写入 `app-update.yml` 供客户端读取。
+- **主进程**（`src/main/updater.js`）：应用启动 3 秒后检查一次，之后每 4 小时检查一次；发现新版本自动下载，退出应用时自动安装；检查、下载进度、下载完成、错误等状态通过 IPC 推送到渲染进程。
+- **渲染进程**：页面底部展示更新状态，提供「检查更新」与「重启并安装」按钮；开发模式（未打包）下显示“开发模式下不检查更新”。
+- **安全边界**：预加载脚本仅暴露 `window.echo.updater` 的 `getStatus` / `check` / `install` / `onStatus`，渲染进程不直接接触 `ipcRenderer`。
+
+### 发版流程
+
+已配置 GitHub Actions 工作流 `.github/workflows/release.yml`，打标签即可自动完成多平台构建与发布：
+
+1. 修改 `package.json` 中的 `version`（需大于线上版本，如 `0.1.1`）并提交。
+2. 创建与版本号一致的标签并推送：
+
+   ```bash
+   git tag v0.1.1
+   git push origin v0.1.1
+   ```
+
+3. Actions 自动在 macOS / Windows / Linux 三个平台依次执行：安装依赖 → 构建安装包 → 生成 `latest*.yml` → 创建正式 Release 并上传产物。令牌使用 Actions 内置的 `secrets.GITHUB_TOKEN`，无需手动配置 `GH_TOKEN`。
+4. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新。
+
+也可在 GitHub 仓库的 Actions 页面手动触发 `Release` 工作流（`workflow_dispatch`）。如需在本地发版，仍可设置 `GH_TOKEN` 后执行 `pnpm release`（等价于 `electron-builder --publish always`）。
+
+> 注意：macOS 自动更新要求应用已完成代码签名（Developer ID）；未签名时下载与校验会失败。Windows 未签名安装包可以更新，但会触发 SmartScreen 提示。macOS 签名与公证凭据可在仓库 Secrets 中配置 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`，工作流已预留对应环境变量。首次正式发布前请同步修改 `appId` 与 GitHub 仓库地址。
+>
+> 工作流依赖仓库 Settings → Actions → General 中允许工作流写入仓库内容（`GITHUB_TOKEN` 已在工作流内声明 `contents: write` 权限）；如仓库策略限制为只读，需要改为读写。
+
 ## 常见配置说明
 
 - **应用标识**：`electron-builder.yml` 中的 `appId`（当前为 `com.echo.desktop`），正式发布前请改为自有域名反写
 - **版本号**：修改 `package.json` 的 `version`，安装包文件名会自动引用
 - **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等），模板默认不签名，适合本地调试与内部分发
-- **自动更新**：如需 `electron-updater`，需先配置 `publish` 字段并生成 `latest.yml` / `latest-mac.yml`
+- **自动更新**：已接入 electron-updater，详见上文「自动更新」章节

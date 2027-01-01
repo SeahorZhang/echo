@@ -12,6 +12,15 @@ files:
 
 asar: true
 
+# 自动更新发布源：electron-builder 打包时生成 latest.yml / latest-mac.yml 并上传到 GitHub Releases，
+# 客户端由 electron-updater 读取这些文件判断是否有新版本。
+publish:
+  provider: github
+  owner: SeahorZhang
+  repo: echo
+  # 直接发布正式 Release（默认 draft 对 electron-updater 不可见）
+  releaseType: release
+
 mac:
   category: public.app-category.productivity
   icon: src/assets/img/icon.png
