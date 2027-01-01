@@ -211,18 +211,39 @@ jobs:
       - name: Build app
         run: pnpm build
 
+      # 仅在仓库 Secrets 配置了 CSC_LINK 时把签名 / 公证变量写入后续步骤环境；
+      # 未配置时不设置 CSC_LINK（空字符串会被 electron-builder 当作证书路径），由 after-pack 做 ad-hoc 签名兜底
+      - name: Configure macOS signing
+        if: matrix.platform == 'mac'
+        env:
+          CSC_LINK_SECRET: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD_SECRET: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD_SECRET: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID_SECRET: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$CSC_LINK_SECRET" ]; then
+            echo "未配置 CSC_LINK，将使用 ad-hoc 签名兜底（首次打开仍需 xattr -cr；应用内自更新仍可用）"
+            exit 0
+          fi
+          {
+            echo "CSC_LINK<<__ECHO_CSC_LINK__"
+            echo "$CSC_LINK_SECRET"
+            echo "__ECHO_CSC_LINK__"
+            echo "CSC_KEY_PASSWORD<<__ECHO_CSC_PASSWORD__"
+            echo "$CSC_KEY_PASSWORD_SECRET"
+            echo "__ECHO_CSC_PASSWORD__"
+            echo "APPLE_ID=$APPLE_ID_SECRET"
+            echo "APPLE_APP_SPECIFIC_PASSWORD=$APPLE_APP_SPECIFIC_PASSWORD_SECRET"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID_SECRET"
+          } >> "$GITHUB_ENV"
+          echo "已配置 macOS Developer ID 签名与公证环境变量"
+
       - name: Build platform artifacts
         run: pnpm exec electron-builder --publish never --${{ matrix.platform }}
         env:
           # Actions 内置令牌；构建阶段使用 --publish never，实际发布由 publish job 完成
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # macOS 代码签名与公证：在仓库 Secrets 中配置后自动生效；
-          # 未配置时由 build/after-pack.mjs 补整包 ad-hoc 签名（首次运行仍需 xattr -cr）
-          # CSC_LINK: ${{ secrets.CSC_LINK }}
-          # CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          # APPLE_ID: ${{ secrets.APPLE_ID }}
-          # APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v7

@@ -31,7 +31,7 @@ Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上�
 | 二维码   | uqr（手机扫码下载 / 连接二维码）                                              |
 | 构建工具 | electron-vite 6 + Vite 8                                                      |
 | 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb）                            |
-| 自动更新 | electron-updater 6（GitHub Releases 发布源）                                  |
+| 自动更新 | 跨平台自更新（GitHub Release `latest*.yml` + SHA-512 校验 + 各平台安装流程）  |
 | 视频画面 | scrcpy 4+（项目自带 scrcpy / adb 与动态库，独立画面窗口，按投屏状态自动启停） |
 | 样式方案 | Tailwind CSS v4（@tailwindcss/vite 插件）                                     |
 | 代码规范 | Prettier 3 + prettier-plugin-tailwindcss                                      |
@@ -57,15 +57,15 @@ pnpm start         # 预览构建产物（electron-vite preview）
 
 | 平台    | 安装方式                                                                                                                |
 | ------- | ----------------------------------------------------------------------------------------------------------------------- |
-| macOS   | 打开 DMG，将 Echo 拖入「应用程序」文件夹；`arm64` 适用于 Apple Silicon，`x64` 适用于 Intel，ZIP 包供自动更新使用        |
+| macOS   | 打开 DMG，将 Echo 拖入「应用程序」文件夹；`arm64` 适用于 Apple Silicon，`x64` 适用于 Intel，ZIP 包供应用内自更新使用    |
 | Windows | 运行对应架构的 `Echo-Setup-<version>-<arch>.exe`，安装时可自选安装目录，并可选是否创建桌面与开始菜单快捷方式            |
 | Linux   | 为 AppImage 添加可执行权限后直接运行，或使用发行版包管理器安装 deb，例如 `sudo apt install ./Echo-<version>-<arch>.deb` |
 
-客户端通过 `latest*.yml` 从 GitHub Releases 获取更新：Windows 安装包与 macOS ZIP 更新优先采用差异（增量）下载，Linux 每次下载完整包，deb 的安装或升级可能需要管理员权限。
+客户端统一使用内置自更新器：从 GitHub Releases 读取对应平台的 `latest*.yml`，下载完整安装包并校验 SHA-512。macOS 替换 `Echo.app`；Windows 静默运行 NSIS 安装器；Linux AppImage 直接替换当前 AppImage 文件，deb 通过 `pkexec dpkg -i` 安装（需要管理员授权）。
 
 > **注意**
 >
-> - **macOS**：未配置 Apple Developer ID 证书时，产物为 ad-hoc 签名且未经公证，Gatekeeper 可能拦截从浏览器下载的 Echo。可以手动将 Echo 拖入 `/Applications` 后执行 `xattr -cr /Applications/Echo.app` 清除隔离属性；也可以使用一键安装/更新脚本（自动退出旧进程、替换 `/Applications/Echo.app`、清理隔离属性并启动）：
+> - **macOS**：未配置 Apple Developer ID 证书时，产物为 ad-hoc 签名且未经公证，Gatekeeper 可能拦截从浏览器下载的 Echo；但应用内自更新已改为内置更新器（下载 Release ZIP + SHA-512 校验 + 退出后替换 `Echo.app`），**不依赖 Developer ID，也不会再出现 Squirrel.Mac 签名校验失败**，更新后会自动清理隔离属性。配置仓库 Secrets `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 后，工作流会自动签名并公证，首次下载安装也可免 `xattr`。未配置证书时首次安装可手动将 Echo 拖入 `/Applications` 后执行 `xattr -cr /Applications/Echo.app` 清除隔离属性，或使用一键安装/更新脚本（自动退出旧进程、替换 `/Applications/Echo.app`、清理隔离属性并启动）：
 >
 >   ```bash
 >   pnpm install:mac                                        # 安装最近一次本地构建 dist/*/Echo.app
@@ -75,7 +75,9 @@ pnpm start         # 预览构建产物（electron-vite preview）
 >
 >   脚本每次替换后都会重新执行 `xattr -cr`，因此之后通过该脚本安装的新版本无需再手动处理隔离属性。
 >
-> - **Windows**：`.exe` 安装包当前未签名，Windows Defender SmartScreen 可能提示风险，选择「更多信息」→「仍然运行」继续安装。
+> - **Windows**：`.exe` 安装包当前未签名，Windows Defender SmartScreen 可能提示风险，选择「更多信息」→「仍然运行」继续安装；应用内更新会静默运行安装器，由安装器覆盖当前版本。
+>
+> - **Linux**：AppImage 直接运行即可应用内更新（替换当前 AppImage 文件）；deb 安装版更新时会弹出 Polkit 管理员授权窗口执行 `pkexec dpkg -i`。
 
 ## 目录结构
 
@@ -88,7 +90,8 @@ echo/
 │   │       └── icon.png      # 由 icon.svg 渲染的 1024×1024 PNG（pnpm icons 生成），桌面端、手机端网页与打包共用
 │   ├── main/
 │   │   ├── index.js          # 主进程入口：创建窗口、生命周期、外链处理
-│   │   ├── updater.js        # 自动更新：electron-updater 检查 / 下载 / 安装与状态推送
+│   │   ├── updater.js        # 自动更新入口：定时检查、IPC 注册与状态推送
+│   │   ├── self-updater.js   # 跨平台自更新器：读取 latest*.yml、下载校验安装包，macOS / Windows / Linux 安装与重启
 │   │   ├── scrcpy.js         # 视频画面：探测 scrcpy / adb、匹配 adb 序列号、按投屏状态启动 / 关闭 scrcpy 窗口
 │   │   └── connection/       # 手机连接服务：TCP 服务与主动连接、UDP 局域网发现、手机端下载与信息页、协议
 │   │       ├── manager.js    # 会话管理（TLS 鉴权、hello 握手、图标按需缓存、设备档案、ADB 混合在线、投屏指令转发）、HTTP 下载 / 信息页服务与 IPC
@@ -305,11 +308,14 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 
 ## 自动更新
 
-自动更新由 electron-builder 与 electron-updater 配合完成：electron-builder 负责在发布构建时生成 `latest.yml` / `latest-mac.yml` 等更新元数据并上传产物；客户端运行时由 `electron-updater` 读取元数据、下载并安装更新（electron-builder 本身不包含运行时更新逻辑）。
+electron-builder 在发布构建时生成 `latest.yml` / `latest-mac.yml` / `latest-linux.yml` 等更新元数据并上传到 GitHub Releases。客户端由 `src/main/updater.js` 统一调度：应用启动 3 秒后检查一次，之后每 4 小时检查一次；检查、下载进度、下载完成、错误等状态通过 IPC 推送到渲染进程。**所有桌面平台统一使用内置自更新器（`src/main/self-updater.js`），不再依赖 electron-updater**。
 
-- **发布源**：`electron-builder.yml` 的 `publish` 已配置为 GitHub Releases（`SeahorZhang/echo`），打包时会自动写入 `app-update.yml` 供客户端读取。
-- **主进程**（`src/main/updater.js`）：应用启动 3 秒后检查一次，之后每 4 小时检查一次；发现新版本自动下载，退出应用时自动安装；检查、下载进度、下载完成、错误等状态通过 IPC 推送到渲染进程。
-- **渲染进程**：页面底部展示更新状态，提供「检查更新」与「重启并安装」按钮；开发模式（未打包）下显示“开发模式下不检查更新”。
+- **发布源**：`electron-builder.yml` 的 `publish` 已配置为 GitHub Releases（`SeahorZhang/echo`）。
+- **元数据与资产**：按平台读取 `latest-mac.yml` / `latest.yml` / `latest-linux.yml`（Linux 非 x64 架构为 `latest-linux-<arch>.yml`），按当前架构匹配安装包并校验 `sha512`；下载完整包，不采用增量更新。
+- **macOS**：选择 `Echo-<版本>-<arch>.zip`；点击「重启安装」后退出 Echo，临时脚本用 `ditto` 解压到 `/Applications/Echo.app.installing.*`、`codesign --verify` 校验签名、备份旧版本并替换、`xattr -cr` 清除隔离属性后重新打开；失败自动回滚。不依赖 Developer ID。更新日志位于 `~/Library/Logs/Echo/update.log`。
+- **Windows**：选择 `Echo-Setup-<版本>-<arch>.exe`；点击「重启安装」后以 `--updated /S --force-run` 静默启动 NSIS 安装器，由安装器覆盖更新并重新打开 Echo。
+- **Linux**：AppImage 运行时选择 `.AppImage`，退出后用脚本备份并替换当前 AppImage 文件、`chmod +x` 后重新启动，失败自动回滚；deb 安装运行时选择 `.deb`，退出后通过 `pkexec dpkg -i` 请求管理员授权安装并重新打开 Echo。日志写入 Electron 日志目录的 `update.log`（Linux 通常为 `~/.config/Echo/logs/update.log`）。
+- **渲染进程**：页面底部展示更新状态，提供「检查更新」与「重启安装」按钮；开发模式（未打包）下显示“开发模式下不检查更新”。
 - **安全边界**：预加载脚本仅暴露 `window.echo.updater` 的 `getStatus` / `check` / `install` / `onStatus`，渲染进程不直接接触 `ipcRenderer`。
 
 ### 发版流程
@@ -352,9 +358,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 
 也可在 GitHub 仓库的 Actions 页面手动触发 `Release` 工作流（`workflow_dispatch`）。如需在本地发版，仍可设置 `GH_TOKEN` 后执行 `pnpm release`（等价于 `electron-builder --publish always`）。
 
-> 注意：macOS 自动更新要求应用已完成代码签名（Developer ID）；未签名时下载与校验会失败。Windows 未签名安装包可以更新，但会触发 SmartScreen 提示。macOS 签名与公证凭据可在仓库 Secrets 中配置 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`，工作流已预留对应环境变量。首次正式发布前请同步修改 `appId` 与 GitHub 仓库地址。
->
-> 未配置 `CSC_LINK` 时，`build/after-pack.mjs` 会对 macOS 产物补一次整包 ad-hoc 签名（`codesign --verify --deep --strict` 可通过，`Info.plist` 已绑定、`_CodeSignature/CodeResources` 齐全），避免出现「Echo.app 已损坏，无法打开」。但 ad-hoc 不是 Developer ID，从浏览器下载后首次运行仍需清除隔离属性：`xattr -cr /Applications/Echo.app`；且 macOS 自动更新依旧不可用。
+> 注意：应用内自动更新在所有桌面平台均使用内置自更新器（读取 `latest*.yml` + 下载安装包 + SHA-512 校验 + 平台安装流程），**macOS 不要求 Developer ID 签名**；未配置证书时 `build/after-pack.mjs` 会为产物补整包 ad-hoc 签名（`codesign --verify --deep --strict` 可通过），从浏览器首次下载安装后仍需清除隔离属性：`xattr -cr /Applications/Echo.app`，之后通过应用内更新不会再带隔离属性。配置仓库 Secrets `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 后工作流会自动签名并公证，首次安装可免 `xattr`。Windows 未签名安装包更新后运行仍可能触发 SmartScreen 提示；Linux deb 更新需要 Polkit 管理员授权。首次正式发布前请同步修改 `appId` 与 GitHub 仓库地址。
 >
 > 工作流依赖仓库 Settings → Actions → General 中允许工作流写入仓库内容（`GITHUB_TOKEN` 已在工作流内声明 `contents: write` 权限）；如仓库策略限制为只读，需要改为读写。
 
@@ -364,7 +368,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 - **应用标识**：`electron-builder.yml` 中的 `appId`（当前为 `com.echo.desktop`），正式发布前请改为自有域名反写
 - **版本号**：桌面端（`package.json`）与 Android（`AndroidManifest.xml`）版本号完全独立；`pnpm version:bump` / `pnpm version:set` 只修改桌面端版本，`pnpm android:version:bump` / `pnpm android:version:set` 只修改 Android 版本（`versionCode` 自动加 1）。桌面端安装包文件名使用桌面端版本，APK 文件名与 `/api/info` 的 `apkVersion` 使用 Android 版本；Android 端有改动时请同步递增 Android 版本，否则手机端不会提示更新
 - **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等）；未配置时 macOS 产物默认做 ad-hoc 签名兜底（见 `build/after-pack.mjs`），签名完整但首次运行仍需 `xattr -cr`，适合本地调试与内部分发
-- **自动更新**：已接入 electron-updater，详见上文「自动更新」章节
+- **自动更新**：所有桌面平台统一使用内置自更新器（macOS 不依赖 Developer ID），详见上文「自动更新」章节
 
 ### Android 手机端 App（同步真实已安装应用）
 

@@ -36,7 +36,7 @@ export function useUpdater() {
       case 'downloading':
         return `正在下载更新 ${percent ?? 0}%`;
       case 'downloaded':
-        return `新版本 v${version} 已下载，重启后生效`;
+        return `新版本 v${version} 已下载，点击「重启安装」完成更新`;
       case 'not-available':
         return `当前已是最新版本${version ? ` v${version}` : ''}`;
       case 'error':

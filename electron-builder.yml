@@ -36,13 +36,13 @@ extraResources:
 # 未配置 Developer ID 证书时的 macOS ad-hoc 签名兜底（见 build/after-pack.mjs）
 afterPack: ./build/after-pack.mjs
 
-# 自动更新发布源：electron-builder 打包时生成 latest.yml / latest-mac.yml 并上传到 GitHub Releases，
-# 客户端由 electron-updater 读取这些文件判断是否有新版本。
+# 自动更新发布源：electron-builder 打包时生成 latest.yml / latest-mac.yml / latest-linux.yml 并上传到 GitHub Releases，
+# 客户端由内置自更新器（src/main/self-updater.js）读取这些文件判断是否有新版本。
 publish:
   provider: github
   owner: SeahorZhang
   repo: echo
-  # 直接发布正式 Release（默认 draft 对 electron-updater 不可见）
+  # 直接发布正式 Release（draft 不会被 latest 更新地址指向）
   releaseType: release
 
 mac:

@@ -1,5 +1,6 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
-import { autoUpdater } from 'electron-updater';
+import path from 'node:path';
+import { app, BrowserWindow, ipcMain, net } from 'electron';
+import { createSelfUpdater, resolveMacAppBundle } from './self-updater';
 
 // 启动后延迟检查更新的时间，避免拖慢首屏显示
 const INITIAL_CHECK_DELAY_MS = 3 * 1000;
@@ -11,6 +12,7 @@ let currentStatus = { state: 'idle' };
 let initialized = false;
 let initialTimer = null;
 let intervalTimer = null;
+let controller = null;
 
 function broadcast(status) {
   currentStatus = status;
@@ -21,14 +23,32 @@ function broadcast(status) {
   }
 }
 
-async function checkForUpdates() {
-  try {
-    await autoUpdater.checkForUpdates();
-  } catch (err) {
-    // 错误已通过 autoUpdater 的 error 事件广播给渲染进程，这里只记录日志
-    console.error('[updater] check failed:', err);
+function createUpdaterController() {
+  const options = {
+    platform: process.platform,
+    currentVersion: app.getVersion(),
+    arch: process.arch,
+    fetchImpl: (url, init) => net.fetch(url, init),
+    downloadDir: path.join(app.getPath('temp'), 'echo-update'),
+    logDir: app.getPath('logs'),
+    broadcast,
+    quit: () => app.quit(),
+  };
+
+  if (process.platform === 'darwin') {
+    options.targetAppPath = resolveMacAppBundle(app.getAppPath());
+  } else if (process.platform === 'linux') {
+    // AppImage 运行时直接替换当前 AppImage 文件；deb 安装则调用 pkexec dpkg -i
+    options.appImagePath =
+      process.env.APPIMAGE || (process.execPath.endsWith('.AppImage') ? process.execPath : '');
+    options.execPath = process.execPath;
   }
-  return currentStatus;
+
+  return createSelfUpdater(options);
+}
+
+async function checkForUpdates() {
+  return controller.check();
 }
 
 export function initAutoUpdater() {
@@ -47,48 +67,17 @@ export function initAutoUpdater() {
   });
 
   ipcMain.handle('updater:install', () => {
-    if (currentStatus.state === 'downloaded') {
-      // 第二个参数为 true 表示安装完成后自动重启应用
-      autoUpdater.quitAndInstall(false, true);
-    }
+    controller?.install();
   });
 
-  // 开发模式（未打包）下 electron-updater 不会工作，直接返回不支持状态
+  // 开发模式（未打包）下不会检查更新，直接返回不支持状态
   if (!app.isPackaged) {
     broadcast({ state: 'unsupported', message: '开发模式下不检查更新' });
     return;
   }
 
-  // 发现新版本后自动下载，退出应用时自动安装
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-
-  autoUpdater.on('checking-for-update', () => {
-    broadcast({ state: 'checking' });
-  });
-
-  autoUpdater.on('update-available', (info) => {
-    broadcast({ state: 'available', version: info.version });
-  });
-
-  autoUpdater.on('update-not-available', (info) => {
-    broadcast({ state: 'not-available', version: info.version });
-  });
-
-  autoUpdater.on('download-progress', (progress) => {
-    broadcast({
-      state: 'downloading',
-      percent: Math.round(progress.percent * 10) / 10,
-    });
-  });
-
-  autoUpdater.on('update-downloaded', (info) => {
-    broadcast({ state: 'downloaded', version: info.version });
-  });
-
-  autoUpdater.on('error', (err) => {
-    broadcast({ state: 'error', message: err?.message ?? String(err) });
-  });
+  // 所有桌面平台统一使用内置自更新器，读取 GitHub Release 的 latest*.yml 并校验 SHA-512
+  controller = createUpdaterController();
 
   // 启动后延迟执行首次检查，并每隔固定时间轮询
   initialTimer = setTimeout(checkForUpdates, INITIAL_CHECK_DELAY_MS);

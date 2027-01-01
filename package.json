@@ -63,7 +63,6 @@
   },
   "dependencies": {
     "@iconify/vue": "^5.0.6",
-    "electron-updater": "^6.8.11",
     "motion-v": "^2.15.0",
     "reka-ui": "^2.13.2",
     "uqr": "^0.1.3",

@@ -8,7 +8,7 @@
 - 手机端（仅 Android）：原生 App（`android/`，真实应用与图标懒加载 + 磁盘缓存、UDP 自动发现 + 周期 `echo-phone` 广播 + 手动 IP、TLS 主动外连与监听 53620、前台服务 + WifiLock 保活、指数退避重连、横竖屏两栏布局与刘海屏安全区、App 内检查更新）；手机端网页仅用于下载 Android App 与展示连接信息。
 - 连接与安全：电脑端弹窗确认首次配对（`pair-pending` / `pair-rejected`）+ 会话令牌（桌面端 `paired-devices.json` / 手机 `SharedPreferences` 持久化，设置页可查看 / 撤销已配对设备）、TLS 1.2+ 固定内置自签证书、图标按需传输（`icon-request` / `icon-data` + 双端本地缓存）、`status` 增量推送、最近投屏按稳定设备 ID 匹配与自动恢复、桌面端「重连中」状态。
 - 界面：App 列表选择与多 App 投屏胶囊、仅 App 列表内部滚动、顶行只显示实际连接方式、单一「连接手机」弹窗（扫码下载 + 附近的手机 + 配对确认弹窗）、最近投屏重连状态、设置页文案同步。
-- 工程：Vitest 自动化测试（10 个测试文件 96 个用例，含协议编解码与文档同步、TLS / 电脑端确认配对 / 图标缓存、已配对设备管理、桌面端延迟实测与 scrcpy 帧率解析、store、组件（含连接手机、配对确认弹窗、RecentView 重连中状态、设置页已配对设备）、版本脚本、图标统一、Android 兼容性与 scrcpy 回归）；Android APK 支持 release keystore 签名并由 GitHub Actions 构建发布，并支持开发版 / 正式版并存（独立 applicationId、Provider authority、名称与图标）；版本号脚本（桌面端与 Android 版本独立维护，tag 与桌面端版本一致）；项目图标统一由 `src/assets/img/icon.svg` 渲染（`pnpm icons`）。
+- 工程：Vitest 自动化测试（11 个测试文件 105 个用例，含协议编解码与文档同步、TLS / 电脑端确认配对 / 图标缓存、已配对设备管理、桌面端延迟实测与 scrcpy 帧率解析、跨平台自更新器（元数据解析、版本比较、SHA-512 校验、macOS / Windows / Linux 安装流程与脚本）、store、组件（含连接手机、配对确认弹窗、RecentView 重连中状态、设置页已配对设备）、版本脚本、图标统一、Android 兼容性与 scrcpy 回归）；Android APK 支持 release keystore 签名并由 GitHub Actions 构建发布，并支持开发版 / 正式版并存（独立 applicationId、Provider authority、名称与图标）；版本号脚本（桌面端与 Android 版本独立维护，tag 与桌面端版本一致）；项目图标统一由 `src/assets/img/icon.svg` 渲染（`pnpm icons`）。
 
 ## P0：投屏核心（下一步主体）
 
