@@ -70,6 +70,11 @@ export function initAutoUpdater() {
     controller?.install();
   });
 
+  ipcMain.handle('updater:cancel', () => {
+    controller?.cancel?.();
+    return currentStatus;
+  });
+
   // 开发模式（未打包）下不会检查更新，直接返回不支持状态
   if (!app.isPackaged) {
     broadcast({ state: 'unsupported', message: '开发模式下不检查更新' });

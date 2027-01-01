@@ -212,6 +212,54 @@ describe('跨平台自更新器', () => {
     );
   });
 
+  it('取消下载会中止请求并回到 idle，不产生错误状态', async () => {
+    const dir = makeTempDir();
+    const zipBuffer = Buffer.alloc(1024 * 64, 1);
+    const yml = makeYml('0.2.7', [{ url: 'Echo-0.2.7-arm64.zip', content: zipBuffer }]);
+    let downloadStarted = false;
+    const fetchImpl = async (url, init) => {
+      if (String(url).endsWith('/latest-mac.yml')) {
+        return new Response(yml, { status: 200 });
+      }
+      const signal = init?.signal;
+      const stream = new ReadableStream({
+        start(controller) {
+          downloadStarted = true;
+          controller.enqueue(new Uint8Array(1024));
+          signal?.addEventListener('abort', () =>
+            controller.error(new DOMException('Aborted', 'AbortError')),
+          );
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(zipBuffer.length) },
+      });
+    };
+    const statuses = [];
+    const updater = createSelfUpdater({
+      platform: 'darwin',
+      currentVersion: '0.2.6',
+      arch: 'arm64',
+      fetchImpl,
+      broadcast: (status) => statuses.push(status),
+      downloadDir: path.join(dir, 'update'),
+      targetAppPath: path.join(dir, 'Echo.app'),
+      logDir: path.join(dir, 'logs'),
+    });
+
+    const pending = updater.check();
+    await wait(40);
+    expect(downloadStarted).toBe(true);
+    expect(statuses.some((status) => status.state === 'downloading')).toBe(true);
+
+    expect(updater.cancel()).toEqual({ state: 'idle' });
+    const result = await pending;
+    expect(result).toEqual({ state: 'idle' });
+    expect(statuses.at(-1)).toEqual({ state: 'idle' });
+    expect(statuses.some((status) => status.state === 'error')).toBe(false);
+  });
+
   it('macOS：检查到新版本后下载、校验并拉起退出替换脚本', async () => {
     const dir = makeTempDir();
     const zipBuffer = Buffer.from('fake-update-zip');

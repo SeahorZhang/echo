@@ -521,15 +521,19 @@ export function createSelfUpdater(options) {
   let lastStatus = { state: 'idle' };
   let downloaded = null;
   let installInProgress = false;
+  let activeAbort = null;
+  let runId = 0;
+  let pendingVersion = '';
 
   function emit(status) {
     lastStatus = status;
     broadcast(status);
   }
 
-  async function fetchLatestMetadata() {
+  async function fetchLatestMetadata(signal) {
     const response = await fetchImpl(getLatestMetadataUrl(platform, arch), {
       headers: { 'User-Agent': `Echo/${currentVersion}` },
+      signal,
     });
     if (!response.ok) {
       throw new Error(`获取更新信息失败（HTTP ${response.status}）`);
@@ -537,7 +541,7 @@ export function createSelfUpdater(options) {
     return parseLatestYml(await response.text());
   }
 
-  async function downloadUpdate(meta, asset) {
+  async function downloadUpdate(meta, asset, signal) {
     await fsp.rm(downloadDir, { recursive: true, force: true });
     await fsp.mkdir(downloadDir, { recursive: true });
     const fileName = path.posix.basename(asset.url).replace(/[\\/]/g, '_');
@@ -547,6 +551,7 @@ export function createSelfUpdater(options) {
 
     const response = await fetchImpl(url, {
       headers: { 'User-Agent': `Echo/${currentVersion}` },
+      signal,
     });
     if (!response.ok || !response.body) {
       throw new Error(`下载更新失败（HTTP ${response.status}）`);
@@ -561,7 +566,7 @@ export function createSelfUpdater(options) {
       transform(chunk, _encoding, callback) {
         received += chunk.length;
         const now = Date.now();
-        if (now - lastEmitAt >= 100) {
+        if (!signal?.aborted && now - lastEmitAt >= 100) {
           lastEmitAt = now;
           const percent = total > 0 ? Math.min(100, (received / total) * 100) : 0;
           emit({
@@ -585,7 +590,9 @@ export function createSelfUpdater(options) {
       throw err;
     }
 
-    emit({ state: 'downloading', version: meta.version, percent: 100 });
+    if (!signal?.aborted) {
+      emit({ state: 'downloading', version: meta.version, percent: 100 });
+    }
     return filePath;
   }
 
@@ -599,23 +606,68 @@ export function createSelfUpdater(options) {
       return lastStatus;
     }
 
+    const run = ++runId;
+    pendingVersion = '';
+    const controller = new AbortController();
+    activeAbort = controller;
     emit({ state: 'checking' });
     try {
-      const meta = await fetchLatestMetadata();
+      const meta = await fetchLatestMetadata(controller.signal);
+      if (run !== runId) {
+        return lastStatus;
+      }
+      pendingVersion = meta.version;
       if (!isNewerVersion(meta.version, currentVersion)) {
         emit({ state: 'not-available', version: meta.version });
         return lastStatus;
       }
       const asset = selectUpdateAsset(meta, { platform, arch, linuxKind });
       emit({ state: 'available', version: meta.version });
+      if (run !== runId) {
+        return lastStatus;
+      }
       emit({ state: 'downloading', version: meta.version, percent: 0 });
-      const filePath = await downloadUpdate(meta, asset);
+      const filePath = await downloadUpdate(meta, asset, controller.signal);
+      if (run !== runId) {
+        return lastStatus;
+      }
       downloaded = { version: meta.version, filePath };
       emit({ state: 'downloaded', version: meta.version });
     } catch (err) {
+      if (run !== runId) {
+        return lastStatus;
+      }
       downloaded = null;
-      emit({ state: 'error', message: formatUpdateError(err) });
+      emit({
+        state: 'error',
+        ...(pendingVersion ? { version: pendingVersion } : {}),
+        message: formatUpdateError(err),
+      });
+    } finally {
+      if (run === runId) {
+        activeAbort = null;
+      }
     }
+    return lastStatus;
+  }
+
+  function cancel() {
+    if (installInProgress) {
+      return lastStatus;
+    }
+    if (!['available', 'downloading', 'downloaded', 'error'].includes(lastStatus.state)) {
+      return lastStatus;
+    }
+    runId += 1;
+    const controller = activeAbort;
+    activeAbort = null;
+    controller?.abort();
+    if (downloaded?.filePath) {
+      fsp.rm(downloaded.filePath, { force: true }).catch(() => {});
+    }
+    downloaded = null;
+    pendingVersion = '';
+    emit({ state: 'idle' });
     return lastStatus;
   }
 
@@ -724,5 +776,5 @@ export function createSelfUpdater(options) {
     }
   }
 
-  return { check, install };
+  return { check, install, cancel };
 }

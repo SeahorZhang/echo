@@ -1,8 +1,9 @@
-import { app, BrowserWindow, ipcMain, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import iconPath from '../../src/assets/img/icon.png?asset';
 import devIconPath from '../../src/assets/img/icon-dev.png?asset';
 import {
+  cancelDeviceCasting,
   setAdbDisconnectHandler,
   setCastChangeHandler,
   setDeviceOnlineHandler,
@@ -21,6 +22,30 @@ const APP_ICON = app.isPackaged ? iconPath : devIconPath;
 
 // 上一次推送给连接服务的各设备真实编码帧率（用于停止投屏后清空）
 const lastScrcpyFps = new Map();
+// 上一次存在的 scrcpy 会话：窗口被用户关闭后同步取消对应 App 的投屏状态
+const activeScrcpySessions = new Map();
+
+function syncClosedScrcpySessions(state) {
+  const next = new Map();
+  for (const [key, session] of Object.entries(state?.sessions ?? {})) {
+    if (!session?.deviceId || !session.appId) {
+      continue;
+    }
+    next.set(key, { deviceId: String(session.deviceId), appId: String(session.appId) });
+  }
+  const closed = [...activeScrcpySessions.entries()].filter(([key]) => !next.has(key));
+  activeScrcpySessions.clear();
+  for (const [key, value] of next) {
+    activeScrcpySessions.set(key, value);
+  }
+  for (const [, value] of closed) {
+    try {
+      cancelDeviceCasting(value.deviceId, value.appId);
+    } catch {
+      // 同步投屏状态失败不影响其他状态推送
+    }
+  }
+}
 
 /** 把 scrcpy 窗口的实际编码帧率同步到设备状态指标（多个投屏窗口取最高帧率） */
 function syncScrcpyFps(state) {
@@ -57,6 +82,11 @@ function syncScrcpyFps(state) {
 
 // 视频画面统一由 scrcpy 提供：按设备投屏状态自动启动 / 关闭 scrcpy 窗口
 function broadcastScrcpyState(state) {
+  try {
+    syncClosedScrcpySessions(state);
+  } catch {
+    // 会话关闭同步失败不影响 scrcpy 状态推送
+  }
   // 把当前 adb 无线调试设备列表同步给连接服务：Echo App 断开后由 ADB 维持设备在线
   try {
     syncAdbDevices(state.adbDevices);
@@ -106,6 +136,74 @@ function registerScrcpyIpc() {
   );
 }
 
+/** 切换开发者工具：优先以右侧侧边栏方式停靠 */
+function toggleDevTools(win) {
+  if (!win || win.isDestroyed()) return;
+  const contents = win.webContents;
+  if (contents.isDevToolsOpened()) {
+    contents.closeDevTools();
+    return;
+  }
+  contents.openDevTools({ mode: 'right' });
+}
+
+/** 开发模式下提供「开发者」菜单与快捷键（打包正式版保持简洁，不显示该菜单） */
+function installDeveloperMenu() {
+  if (app.isPackaged) return;
+  const template = [
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' },
+              { type: 'separator' },
+              { role: 'services' },
+              { type: 'separator' },
+              { role: 'hide' },
+              { role: 'hideOthers' },
+              { role: 'unhide' },
+              { type: 'separator' },
+              { role: 'quit' },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }],
+    },
+    {
+      label: '开发者',
+      submenu: [
+        {
+          label: '切换开发者工具（右侧）',
+          accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
+          click: (_item, win) =>
+            toggleDevTools(
+              win ?? BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+            ),
+        },
+        { label: '重新加载页面', role: 'reload' },
+        { label: '强制重新加载页面', role: 'forceReload' },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 function createWindow() {
   const mainWindow = new BrowserWindow({
     width: 1180,
@@ -126,6 +224,25 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    // 开发模式下默认调出右侧开发者工具侧边栏
+    if (!app.isPackaged) {
+      mainWindow.webContents.openDevTools({ mode: 'right' });
+    }
+  });
+
+  // 快捷键兜底：F12 / Cmd(Option)+I 切换右侧开发者工具
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key ?? '').toLowerCase();
+    const toggleShortcut =
+      input.key === 'F12' ||
+      (process.platform === 'darwin'
+        ? input.meta && input.alt && key === 'i'
+        : input.control && input.shift && key === 'i');
+    if (toggleShortcut) {
+      event.preventDefault();
+      toggleDevTools(mainWindow);
+    }
   });
 
   // Open external links in the system browser instead of a new Electron window.
@@ -153,6 +270,7 @@ app.whenReady().then(() => {
     }
   }
 
+  installDeveloperMenu();
   createWindow();
   initAutoUpdater();
   registerScrcpyIpc();

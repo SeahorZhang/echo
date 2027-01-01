@@ -296,6 +296,9 @@ function rememberProfile(device) {
   state.profiles.set(device.id, {
     id: device.id,
     name: device.name ?? '',
+    // 原始机型代码（如 2509FPN0BC），用于与 adb 的 model 字段稳定匹配；
+    // 展示名称可能是厂商市场名（如「小米17 Pro Max」），不能直接与 adb model 比较
+    model: device.model ?? '',
     os: device.os ?? '',
     platform: device.platform ?? 'android',
     address: device.address ?? '',
@@ -303,6 +306,55 @@ function rememberProfile(device) {
     updatedAt: Date.now(),
   });
   saveProfiles();
+}
+
+/**
+ * 清理同一台手机因重新安装 / 签名变化产生新 ANDROID_ID 后遗留的旧设备档案与配对记录：
+ * 同一局域网地址 + 同一原始机型代码（旧档案的名称可能是原始 model）且旧 ID 当前没有在线会话。
+ */
+function cleanupLegacyDuplicateProfiles(device) {
+  if (!device?.id || !device.address || !device.model) {
+    return;
+  }
+  const rawModel = String(device.model).trim().toLowerCase();
+  if (!rawModel) {
+    return;
+  }
+  let profilesChanged = false;
+  let pairedChanged = false;
+  let devicesChanged = false;
+  for (const [oldId, profile] of [...state.profiles.entries()]) {
+    if (oldId === device.id || state.sessions.has(oldId)) {
+      continue;
+    }
+    if (profile.address !== device.address) {
+      continue;
+    }
+    const sameModel =
+      normalizedModel(profile.model) === normalizedModel(rawModel) ||
+      normalizedModel(profile.name) === normalizedModel(rawModel);
+    if (!sameModel) {
+      continue;
+    }
+    state.profiles.delete(oldId);
+    profilesChanged = true;
+    if (state.adbDevices.delete(oldId)) {
+      devicesChanged = true;
+    }
+    if (state.paired.delete(oldId)) {
+      pairedChanged = true;
+    }
+  }
+  if (profilesChanged) {
+    saveProfiles();
+  }
+  if (pairedChanged) {
+    savePairedDevices();
+    pushPairedDevices();
+  }
+  if (devicesChanged) {
+    pushDevices();
+  }
 }
 
 /** 从 adb 序列号提取手机 IP（仅无线调试序列号形如 ip:port） */
@@ -324,29 +376,44 @@ function findAdbMatch(device, adbList = state.adbList) {
     return null;
   }
   const host = String(device.address ?? '');
-  const model = normalizedModel(device.name);
+  const models = [normalizedModel(device.model), normalizedModel(device.name)].filter(Boolean);
   return (
     adbList.find((item) => {
       const itemHost = adbSerialHost(item.serial);
       if (host && itemHost && itemHost === host) {
         return true;
       }
-      return Boolean(model && item.model && item.model.toLowerCase() === model);
+      const itemModel = String(item.model ?? '')
+        .trim()
+        .toLowerCase();
+      return Boolean(itemModel && models.includes(itemModel));
     }) ?? null
   );
 }
 
-function findProfileForAdb(item, usedIds) {
+function profileMatchesAdbModel(profile, model) {
+  if (!profile || !model) {
+    return false;
+  }
+  return normalizedModel(profile.model) === model || normalizedModel(profile.name) === model;
+}
+
+function findProfileForAdb(item, usedIds, activeAddresses = new Set()) {
   const host = adbSerialHost(item.serial);
-  const model = String(item.model ?? '').toLowerCase();
-  const profiles = [...state.profiles.values()].filter((profile) => !usedIds.has(profile.id));
+  const model = String(item.model ?? '')
+    .trim()
+    .toLowerCase();
+  const profiles = [...state.profiles.values()].filter(
+    (profile) =>
+      !usedIds.has(profile.id) && !(profile.address && activeAddresses.has(profile.address)),
+  );
   const latest = (list) => list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
   const modelMatches = model
-    ? profiles.filter((profile) => normalizedModel(profile.name) === model)
+    ? profiles.filter((profile) => profileMatchesAdbModel(profile, model))
     : [];
   if (host) {
     const hostMatches = profiles.filter((profile) => profile.address === host);
-    const both = hostMatches.filter((profile) => normalizedModel(profile.name) === model);
+    const both = hostMatches.filter((profile) => profileMatchesAdbModel(profile, model));
     if (both.length) {
       return latest(both);
     }
@@ -373,7 +440,62 @@ export function syncAdbDevices(adbDevices) {
     : [];
 
   const activeSessions = [...state.sessions.values()].filter((session) => session.device);
+  // 兼容旧版手机端（hello 未携带原始 model）：若同地址旧档案的名称与当前 ADB 机型一致，
+  // 说明是同一台手机重装后产生的新设备 ID，清理旧档案与配对记录，避免设置页重复
+  const adbModels = new Set(
+    state.adbList
+      .map((item) =>
+        String(item.model ?? '')
+          .trim()
+          .toLowerCase(),
+      )
+      .filter(Boolean),
+  );
+  if (adbModels.size) {
+    let profilesChanged = false;
+    let pairedChanged = false;
+    let devicesChanged = false;
+    for (const session of activeSessions) {
+      const device = session.device;
+      for (const [oldId, profile] of [...state.profiles.entries()]) {
+        if (oldId === device.id || state.sessions.has(oldId)) {
+          continue;
+        }
+        if (!device.address || profile.address !== device.address) {
+          continue;
+        }
+        const matched = [normalizedModel(profile.model), normalizedModel(profile.name)].some(
+          (value) => value && adbModels.has(value),
+        );
+        if (!matched) {
+          continue;
+        }
+        state.profiles.delete(oldId);
+        profilesChanged = true;
+        if (state.adbDevices.delete(oldId)) {
+          devicesChanged = true;
+        }
+        if (state.paired.delete(oldId)) {
+          pairedChanged = true;
+        }
+      }
+    }
+    if (profilesChanged) {
+      saveProfiles();
+    }
+    if (pairedChanged) {
+      savePairedDevices();
+      pushPairedDevices();
+    }
+    if (devicesChanged) {
+      pushDevices();
+    }
+  }
   const activeIds = new Set(activeSessions.map((session) => session.device.id));
+  // 正在通过 Echo App 在线的手机地址：ADB 兜底不能再用同一地址的旧设备档案生成第二台设备
+  const activeAddresses = new Set(
+    activeSessions.map((session) => session.device.address).filter(Boolean),
+  );
   const prevAdb = state.adbDevices;
   const nextAdb = new Map();
   const usedIds = new Set(activeIds);
@@ -383,11 +505,13 @@ export function syncAdbDevices(adbDevices) {
       continue;
     }
     const host = adbSerialHost(item.serial);
-    const model = item.model.toLowerCase();
+    const model = item.model.trim().toLowerCase();
     const sessionMatch = activeSessions.find(
       (session) =>
         (host && session.device.address === host) ||
-        (model && normalizedModel(session.device.name) === model),
+        (model &&
+          (normalizedModel(session.device.model) === model ||
+            normalizedModel(session.device.name) === model)),
     );
     if (sessionMatch) {
       continue;
@@ -405,7 +529,7 @@ export function syncAdbDevices(adbDevices) {
       usedIds.add(existing.id);
       continue;
     }
-    const profile = findProfileForAdb(item, usedIds);
+    const profile = findProfileForAdb(item, usedIds, activeAddresses);
     if (!profile || isManuallyDisconnected(profile.id)) {
       continue;
     }
@@ -791,6 +915,35 @@ function setCasting(session, appId, active) {
   }
 }
 
+/** 关闭 scrcpy 窗口后同步取消对应 App 的投屏状态（并通知手机端停止投屏） */
+export function cancelDeviceCasting(deviceId, appId) {
+  const id = String(deviceId ?? '');
+  const target = String(appId ?? '');
+  if (!id || !target) {
+    return;
+  }
+  const session = state.sessions.get(id);
+  if (session?.device) {
+    if (!session.device.casting.includes(target)) {
+      return;
+    }
+    setCasting(session, target, false);
+    sendToSession(session, { type: 'cast-request', appId: target, active: false });
+    return;
+  }
+  const adbDevice = state.adbDevices.get(id);
+  if (!adbDevice) {
+    return;
+  }
+  const index = adbDevice.casting.indexOf(target);
+  if (index < 0) {
+    return;
+  }
+  adbDevice.casting.splice(index, 1);
+  pushDevices();
+  notifyCastChange(adbDevice);
+}
+
 /** 校验通过后建立 / 替换设备会话并回复 welcome */
 function acceptHello(session, message, id) {
   const info = message.device ?? {};
@@ -812,6 +965,9 @@ function acceptHello(session, message, id) {
   session.device = {
     id,
     name: info.name || '未命名手机',
+    model: String(info.model ?? '')
+      .trim()
+      .slice(0, 64),
     os: info.os ?? '',
     platform: info.platform ?? '',
     connection: info.connection === 'usb' ? 'usb' : 'wifi',
@@ -832,6 +988,7 @@ function acceptHello(session, message, id) {
   };
   state.sessions.set(id, session);
   clearTimeout(session.connectTimer);
+  cleanupLegacyDuplicateProfiles(session.device);
   rememberProfile(session.device);
 
   sendToSession(session, {
@@ -912,6 +1069,9 @@ function handleDeviceMessage(session, message) {
       const info = message.device ?? {};
       if (typeof info.name === 'string' && info.name.trim()) {
         device.name = info.name.trim().slice(0, 32);
+      }
+      if (typeof info.model === 'string' && info.model.trim()) {
+        device.model = info.model.trim().slice(0, 64);
       }
       if (typeof info.os === 'string' && info.os) device.os = info.os;
       if (info.connection === 'usb' || info.connection === 'wifi')

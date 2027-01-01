@@ -5,14 +5,38 @@ import { toast } from '../composables/useToast';
 // 主进程的连接服务（TLS 服务 + UDP 局域网发现）与 scrcpy 画面管理，经由 preload 暴露
 const connection = window.echo?.connection;
 const scrcpy = window.echo?.scrcpy;
+const RECENT_STORAGE_KEY = 'echo.recent.v1';
+
+function loadRecent() {
+  try {
+    const saved = JSON.parse(window.localStorage?.getItem(RECENT_STORAGE_KEY) ?? '[]');
+    if (!Array.isArray(saved)) {
+      return [];
+    }
+    return saved
+      .filter((item) => item && typeof item === 'object' && (item.id || item.name))
+      .slice(0, 12)
+      .map((item) => ({ ...item, apps: Array.isArray(item.apps) ? item.apps : [] }));
+  } catch {
+    return [];
+  }
+}
+
+function saveRecent() {
+  try {
+    window.localStorage?.setItem(RECENT_STORAGE_KEY, JSON.stringify(state.recent.slice(0, 12)));
+  } catch {
+    // 本地存储不可用时仅保留当前会话记录
+  }
+}
 
 const state = reactive({
   // 已连接 / 连接中的手机（来自主进程真实会话）
   devices: [],
   // 局域网发现的手机（UDP 广播）
   discovered: [],
-  // 最近投屏记录（仅前端本地）
-  recent: [],
+  // 最近投屏记录（保存在前端本地存储）
+  recent: loadRecent(),
   // 手机上报的应用图标：deviceId -> { appId: dataUrl }（单独通道，增量合并，不随设备列表刷新）
   icons: {},
   // 正在由桌面端重新连接的最近投屏记录：key -> true（界面显示「重连中…」）
@@ -163,6 +187,7 @@ function syncDevices(next) {
     }
   }
 
+  const previousById = new Map(state.devices.map((device) => [device.id, device]));
   state.devices = next.map((device) => ({
     ...device,
     apps: (device.apps ?? []).map((app) => ({
@@ -171,6 +196,20 @@ function syncDevices(next) {
       icon: state.icons[device.id]?.[app.id] ?? null,
     })),
   }));
+
+  // 投屏状态变化时立即写入最近投屏，取消投屏 / 关闭投屏窗口后仍可重新投屏
+  for (const device of state.devices) {
+    const previousCasting = previousById.get(device.id)?.casting ?? [];
+    const changed =
+      device.casting.length > 0 &&
+      (device.casting.length !== previousCasting.length ||
+        device.casting.some((id) => !previousCasting.includes(id)));
+    if (!changed) {
+      continue;
+    }
+    const castingApps = (device.apps ?? []).filter((app) => device.casting.includes(app.id));
+    recordRecent(device, castingApps);
+  }
 
   if (!state.devices.some((device) => device.id === state.selectedId)) {
     state.selectedId = state.devices[0]?.id ?? null;
@@ -334,6 +373,10 @@ function recordRecent(device, apps) {
     time: '刚刚',
     apps: merged,
   });
+  if (state.recent.length > 12) {
+    state.recent.splice(12);
+  }
+  saveRecent();
 }
 
 // 切换某个 App 的投屏状态：指令经主进程下发到手机端，设备状态以主进程推送为准
@@ -496,7 +539,19 @@ function reconnect(item) {
     : state.devices.find((device) => device.name === item.name);
   if (existing) {
     state.selectedId = existing.id;
-    toast(`${item.name} 已在投屏列表中`);
+    const available = new Set((existing.apps ?? []).map((app) => app.id));
+    const current = new Set(existing.casting ?? []);
+    const toRestore = (item.apps ?? [])
+      .map((app) => app.id)
+      .filter((appId) => available.has(appId) && !current.has(appId));
+    if (toRestore.length && connection) {
+      for (const appId of toRestore) {
+        connection.cast(existing.id, appId, true);
+      }
+      toast(`已为 ${existing.name} 恢复 ${toRestore.length} 个 App 投屏`);
+    } else {
+      toast(`${item.name} 已在投屏列表中`);
+    }
     return;
   }
   const appIds = (item.apps ?? []).map((app) => app.id);

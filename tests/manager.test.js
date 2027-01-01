@@ -40,6 +40,7 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  cancelDeviceCasting,
   setDeviceOnlineHandler,
   startConnection,
   stopConnection,
@@ -555,6 +556,32 @@ describe('投屏指令', () => {
 
     client.end();
   });
+
+  it('cancelDeviceCasting 取消投屏并通知手机端停止', async () => {
+    const client = createTcpClient(ports.tcp);
+    client.send(helloPayload('cast-cancel'));
+    await client.waitFor((message) => message.type === 'welcome');
+    invoke('devices:cast', 'cast-cancel', 'com.a', true);
+    await client.waitFor((message) => message.type === 'cast-request' && message.active === true);
+    harness.sent.length = 0;
+
+    cancelDeviceCasting('cast-cancel', 'com.a');
+    const stopRequest = await client.waitFor(
+      (message) => message.type === 'cast-request' && message.active === false,
+    );
+    expect(stopRequest).toEqual({ type: 'cast-request', appId: 'com.a', active: false });
+    expect(
+      lastPush('connection:devices').find((item) => item.id === 'cast-cancel').casting,
+    ).toEqual([]);
+
+    // 再次取消不会重复下发
+    harness.sent.length = 0;
+    cancelDeviceCasting('cast-cancel', 'com.a');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(harness.sent.length).toBe(0);
+
+    client.end();
+  });
 });
 
 describe('首次配对确认与会话令牌鉴权', () => {
@@ -992,6 +1019,90 @@ describe('无线调试（ADB）混合连接', () => {
 
       syncAdbDevices([]);
       await waitFor(() => !invoke('devices:list').some((item) => item.id === 'adb-3'));
+    } finally {
+      syncAdbDevices([]);
+    }
+  });
+
+  it('更换 Android ID 后 ADB 按原始机型匹配，不把同一台手机的旧档案恢复成第二台设备', async () => {
+    try {
+      const legacy = createTcpClient(ports.tcp);
+      legacy.send(
+        helloPayload('legacy-model', {
+          device: { name: '2509FPN0BC', model: '2509FPN0BC' },
+        }),
+      );
+      await legacy.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => invoke('devices:list').some((item) => item.id === 'legacy-model'));
+      legacy.end();
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'legacy-model'));
+
+      const current = createTcpClient(ports.tcp);
+      current.send(
+        helloPayload('stable-model', {
+          device: { name: '小米17 Pro Max', model: '2509FPN0BC' },
+        }),
+      );
+      await current.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => invoke('devices:list').some((item) => item.id === 'stable-model'));
+
+      // 真实场景：无线调试 adb 序列号是 mDNS 名称，且 model 仍是认证型号 2509FPN0BC
+      syncAdbDevices([
+        { serial: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp', model: '2509FPN0BC' },
+      ]);
+      const devices = invoke('devices:list');
+      expect(devices).toHaveLength(1);
+      expect(devices[0]).toMatchObject({
+        id: 'stable-model',
+        name: '小米17 Pro Max',
+        via: 'app',
+      });
+      expect(devices.some((item) => item.id === 'legacy-model')).toBe(false);
+      // 旧 ANDROID_ID 的配对档案同步清理，避免设置页出现重复已配对设备
+      expect(invoke('paired:list').some((item) => item.deviceId === 'legacy-model')).toBe(false);
+
+      syncAdbDevices([]);
+      current.end();
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'stable-model'));
+    } finally {
+      syncAdbDevices([]);
+    }
+  });
+
+  it('旧版手机未上报 model 时，同一在线地址的旧档案也不会被 ADB 恢复成第二台设备', async () => {
+    try {
+      const legacy = createTcpClient(ports.tcp);
+      legacy.send(
+        helloPayload('legacy-display', {
+          device: { name: '2509FPN0BC', model: '2509FPN0BC' },
+        }),
+      );
+      await legacy.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => invoke('devices:list').some((item) => item.id === 'legacy-display'));
+      legacy.end();
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'legacy-display'));
+
+      // 当前安装的 0.2.7 只上报中文展示名，没有 model 字段
+      const current = createTcpClient(ports.tcp);
+      current.send(helloPayload('stable-display', { device: { name: '小米17 Pro Max' } }));
+      await current.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => invoke('devices:list').some((item) => item.id === 'stable-display'));
+
+      syncAdbDevices([
+        { serial: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp', model: '2509FPN0BC' },
+      ]);
+      const devices = invoke('devices:list');
+      expect(devices).toHaveLength(1);
+      expect(devices[0]).toMatchObject({
+        id: 'stable-display',
+        name: '小米17 Pro Max',
+        via: 'app',
+      });
+      expect(invoke('paired:list').some((item) => item.deviceId === 'legacy-display')).toBe(false);
+
+      syncAdbDevices([]);
+      current.end();
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'stable-display'));
     } finally {
       syncAdbDevices([]);
     }

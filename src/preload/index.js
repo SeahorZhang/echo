@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('echo', {
     getStatus: () => ipcRenderer.invoke('updater:get-status'),
     check: () => ipcRenderer.invoke('updater:check'),
     install: () => ipcRenderer.invoke('updater:install'),
+    cancel: () => ipcRenderer.invoke('updater:cancel'),
     // 订阅主进程推送的更新状态，返回取消订阅函数
     onStatus: (callback) => {
       const listener = (_event, status) => callback(status);

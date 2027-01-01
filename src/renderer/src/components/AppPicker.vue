@@ -1,6 +1,13 @@
 <script setup>
 import { Icon } from '@iconify/vue';
 import { motion } from 'motion-v';
+import {
+  ScrollAreaCorner,
+  ScrollAreaRoot,
+  ScrollAreaScrollbar,
+  ScrollAreaThumb,
+  ScrollAreaViewport,
+} from 'reka-ui';
 import { useDevices } from '../stores/devices';
 
 defineProps({
@@ -16,8 +23,8 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-surface p-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
+  <div class="flex min-h-0 flex-1 flex-col rounded-2xl border border-line bg-surface py-4">
+    <div class="flex flex-wrap items-center justify-between gap-3 px-4">
       <div>
         <h2 class="text-base font-semibold tracking-tight">选择要投屏的 App</h2>
         <p class="mt-0.5 text-[11px] text-muted">点击 App 开始或停止投屏，可同时投屏多个 App</p>
@@ -46,57 +53,72 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
       </div>
     </div>
 
-    <div
+    <ScrollAreaRoot
       v-if="device.apps.length && filteredApps.length"
-      class="mt-3 grid min-h-0 flex-1 grid-cols-3 content-start gap-2.5 overflow-y-auto pr-1 min-[900px]:grid-cols-6"
+      type="auto"
+      class="mt-3 min-h-0 flex-1 overflow-hidden"
     >
-      <motion.button
-        v-for="(app, index) in filteredApps"
-        :key="app.id"
-        type="button"
-        class="flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 transition"
-        :class="
-          isCasting(device, app)
-            ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
-            : 'border-line bg-surface hover:border-accent/40'
-        "
-        :initial="{ opacity: 0, scale: 0.9 }"
-        :animate="{ opacity: 1, scale: 1 }"
-        :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
-        @click="toggleApp(app)"
+      <ScrollAreaViewport class="h-full w-full px-4">
+        <div class="grid grid-cols-3 content-start gap-2.5 min-[900px]:grid-cols-6">
+          <motion.button
+            v-for="(app, index) in filteredApps"
+            :key="app.id"
+            type="button"
+            class="flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 transition"
+            :class="
+              isCasting(device, app)
+                ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
+                : 'border-line bg-surface hover:border-accent/40'
+            "
+            :initial="{ opacity: 0, scale: 0.9 }"
+            :animate="{ opacity: 1, scale: 1 }"
+            :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
+            @click="toggleApp(app)"
+          >
+            <img
+              v-if="app.icon"
+              :src="app.icon"
+              alt=""
+              class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
+            />
+            <span
+              v-else
+              class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
+              :class="app.tone"
+            >
+              {{ app.name.slice(0, 1) }}
+            </span>
+            <span
+              class="w-full truncate text-center text-xs font-medium"
+              :class="isCasting(device, app) ? 'text-accent' : ''"
+            >
+              {{ app.name }}
+            </span>
+          </motion.button>
+        </div>
+      </ScrollAreaViewport>
+
+      <ScrollAreaScrollbar
+        orientation="vertical"
+        class="flex w-2 touch-none p-0.5 transition-opacity select-none data-[state=hidden]:opacity-0"
       >
-        <img
-          v-if="app.icon"
-          :src="app.icon"
-          alt=""
-          class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
+        <ScrollAreaThumb
+          class="relative flex-1 rounded-full bg-muted/35 transition-colors hover:bg-muted/60"
         />
-        <span
-          v-else
-          class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
-          :class="app.tone"
-        >
-          {{ app.name.slice(0, 1) }}
-        </span>
-        <span
-          class="w-full truncate text-center text-xs font-medium"
-          :class="isCasting(device, app) ? 'text-accent' : ''"
-        >
-          {{ app.name }}
-        </span>
-      </motion.button>
-    </div>
+      </ScrollAreaScrollbar>
+      <ScrollAreaCorner />
+    </ScrollAreaRoot>
 
     <div
       v-else-if="device.apps.length"
-      class="mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs text-muted"
+      class="mx-4 mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs text-muted"
     >
       没有找到与「{{ state.keyword.trim() }}」匹配的 App
     </div>
 
     <div
       v-else
-      class="mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs leading-relaxed text-muted"
+      class="mx-4 mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs leading-relaxed text-muted"
     >
       等待手机端提供已安装的 App 列表
       <br />

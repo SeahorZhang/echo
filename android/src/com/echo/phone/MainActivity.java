@@ -118,6 +118,8 @@ public class MainActivity extends Activity {
 
     private String deviceId;
     private String deviceName;
+    // 原始认证机型代码（如 2509FPN0BC），与市场名分别上报，供电脑端匹配 ADB 设备
+    private String deviceModel;
     private String deviceOs;
     private String resolution;
     // 当前安装的 App 版本号（取自 AndroidManifest versionName），用于界面展示与检查更新
@@ -210,6 +212,10 @@ public class MainActivity extends Activity {
             androidId = "unknown";
         }
         deviceId = "android-" + androidId;
+        deviceModel = TextUtils.isEmpty(Build.MODEL) ? readSystemProperty("ro.product.model") : Build.MODEL;
+        if (TextUtils.isEmpty(deviceModel)) {
+            deviceModel = "";
+        }
         deviceName = resolveDeviceName();
         deviceOs = "Android " + Build.VERSION.RELEASE;
 
@@ -1418,6 +1424,7 @@ public class MainActivity extends Activity {
             JSONObject device = new JSONObject();
             device.put("id", deviceId);
             device.put("name", deviceName);
+            device.put("model", deviceModel);
             device.put("os", deviceOs);
             device.put("platform", "android");
             device.put("connection", "wifi");

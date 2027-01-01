@@ -75,15 +75,20 @@ describe('CastStage 顶行信息', () => {
     const wrapper = mountStage(CastStage, device);
     const text = wrapper.text();
 
-    expect(text).toContain('来自 小米 15');
+    expect(text).not.toContain('小米 15');
     expect(text).toContain('Android 17');
-    expect(text).toContain('已连接');
+    expect(text).not.toContain('已连接');
+    expect(text).not.toContain('旋转画面');
+    expect(text).not.toContain('截取画面');
+    expect(text).toContain('12 ms');
+    expect(text).not.toContain('帧率');
+    expect(text).not.toContain('60 fps');
     expect(text).toContain('Wi-Fi 连接');
     expect(text).not.toContain('USB 连接');
-    expect(text).toContain('正在投屏 1 个 App');
+    expect(text).toContain('正在投屏');
     expect(text).toContain('80%');
     expect(text).toContain('1080 × 2400');
-    expect(text).toContain('60 fps');
+    expect(text).not.toContain('60 fps');
 
     const icon = wrapper.find('img');
     expect(icon.exists()).toBe(true);
@@ -108,8 +113,8 @@ describe('CastStage 顶行信息', () => {
 
     expect(text).toContain('USB 连接');
     expect(text).not.toContain('Wi-Fi 连接');
-    expect(text).toContain('等待选择 App');
-    expect(text).toContain('未选择 App，从下方选择要投屏的 App');
+    expect(text).not.toContain('等待选择 App');
+    expect(text).not.toContain('打开窗口');
     expect(wrapper.find('img').exists()).toBe(false);
   });
 
@@ -134,9 +139,9 @@ describe('CastStage 顶行信息', () => {
     expect(text).toContain('—');
     expect(text).not.toContain('已连接');
 
-    // 未选择 App 且仍在连接时，提示等待连接完成
+    // 未选择 App 且仍在连接时，只保留简洁的连接状态
     const waiting = mountStage(CastStage, { ...store.selectedDevice.value, casting: [] });
-    expect(waiting.text()).toContain('连接完成后可从下方选择要投屏的 App');
+    expect(waiting.text()).toContain('正在连接手机');
   });
 });
 
@@ -301,7 +306,8 @@ describe('连接手机与配对确认弹窗', () => {
     api.connect.mockResolvedValueOnce({
       ok: false,
       code: 'NO_PHONE_APP',
-      error: '未检测到 192.168.1.21 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi',
+      error:
+        '未检测到 192.168.1.21 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi',
     });
     listeners.discovered([
       { id: 'd9', name: '小米 15', os: 'Android 17', host: '192.168.1.21', port: 53620 },
@@ -355,6 +361,18 @@ describe('连接手机与配对确认弹窗', () => {
 });
 
 describe('RecentView 最近投屏', () => {
+  it('没有最近投屏时展示空状态占位，并可回到投屏页', async () => {
+    const { store, RecentView } = await setup(makeDevice());
+    store.state.recent = [];
+    const wrapper = mount(RecentView);
+    expect(wrapper.text()).toContain('还没有最近投屏');
+    expect(wrapper.text()).toContain('投屏过的 App 会记录在这里');
+    const button = wrapper.find('button');
+    expect(button.text()).toBe('去投屏');
+    await button.trigger('click');
+    expect(wrapper.emitted('open-devices')).toBeTruthy();
+  });
+
   it('点击重新投屏进入「重连中…」禁用状态，设备上线后恢复', async () => {
     const { store, RecentView, api, listeners } = await setup(makeDevice());
     const item = {
@@ -413,6 +431,40 @@ describe('RecentView 最近投屏', () => {
     expect(api.connect).not.toHaveBeenCalled();
     expect(store.state.selectedId).toBe('d1');
     expect(wrapper.find('button').text()).toBe('重新投屏');
+  });
+});
+
+describe('UpdateCard 更新提示', () => {
+  it('仅在有更新时显示，下载中支持取消', async () => {
+    vi.resetModules();
+    const listeners = {};
+    const updater = {
+      getStatus: vi.fn().mockResolvedValue({ state: 'not-available', version: '0.2.10' }),
+      check: vi.fn(),
+      install: vi.fn(),
+      cancel: vi.fn(),
+      onStatus: vi.fn((cb) => (listeners.status = cb)),
+    };
+    window.echo = { updater };
+    const UpdateCard = (await import('../src/renderer/src/components/UpdateCard.vue')).default;
+    const wrapper = mount(UpdateCard);
+    await flushPromises();
+    expect(wrapper.text()).toBe('');
+
+    listeners.status({ state: 'downloading', version: '0.2.11', percent: 35 });
+    await nextTick();
+    expect(wrapper.text()).toContain('发现新版本');
+    expect(wrapper.text()).toContain('v0.2.11');
+    expect(wrapper.text()).toContain('35%');
+    const cancelButton = wrapper.findAll('button').find((button) => button.text() === '取消');
+    expect(cancelButton).toBeTruthy();
+    await cancelButton.trigger('click');
+    expect(updater.cancel).toHaveBeenCalled();
+
+    listeners.status({ state: 'idle' });
+    await nextTick();
+    expect(wrapper.text()).toBe('');
+    wrapper.unmount();
   });
 });
 

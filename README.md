@@ -73,7 +73,7 @@ bash scripts/install-mac.sh ~/Downloads/Echo-<版本>-<架构>.dmg
 ```bash
 pnpm install       # 安装依赖
 pnpm dev           # 开发模式（支持 HMR）
-pnpm test          # 运行全部自动化测试（11 个文件 / 106 个用例）
+pnpm test          # 运行全部自动化测试（11 个文件 / 113 个用例）
 pnpm build         # 构建到 out/
 pnpm start         # 预览构建产物
 ```

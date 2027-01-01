@@ -51,6 +51,7 @@ function createFakeConnection(overrides = {}) {
 
 async function loadStore(fake) {
   vi.resetModules();
+  window.localStorage.clear();
   window.echo = { connection: fake.api };
   const store = await import('../src/renderer/src/stores/devices');
   const { toasts } = (await import('../src/renderer/src/composables/useToast')).useToast();
@@ -234,6 +235,19 @@ describe('devices store 连接与断开', () => {
     expect(state.recent[0].apps.map((app) => app.id)).toEqual(['com.a', 'com.b']);
   });
 
+  it('开始投屏即写入最近投屏并持久化，取消投屏后记录仍保留', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
+    expect(state.recent[0].apps.map((app) => app.id)).toEqual(['com.a']);
+
+    // 取消投屏后设备仍在线，最近投屏不能丢失
+    listeners.devices([makeDevice('d1', { casting: [] })]);
+    expect(state.recent[0].apps.map((app) => app.id)).toEqual(['com.a']);
+    expect(JSON.parse(window.localStorage.getItem('echo.recent.v1'))[0].id).toBe('d1');
+  });
+
   it('断开时没有正在投屏的 App 则不写最近投屏，并提示连接已断开', async () => {
     const fake = createFakeConnection();
     const { state, listeners, toasts } = await loadStore(fake);
@@ -382,18 +396,20 @@ describe('devices store 最近投屏重连与自动恢复', () => {
     expect(toasts.map((item) => item.message).some((text) => text.includes('无线调试'))).toBe(true);
   });
 
-  it('设备已在线时重连只提示并选中，不重复下发连接', async () => {
+  it('设备已在线时重连不重复连接，并补回之前投屏的 App', async () => {
     const fake = createFakeConnection();
     const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
     listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
     listeners.devices([]);
     listeners.devices([makeDevice('d1')]);
     api.connect.mockClear();
+    api.cast.mockClear();
 
     reconnect(state.recent[0]);
     expect(api.connect).not.toHaveBeenCalled();
     expect(state.selectedId).toBe('d1');
-    expect(toasts.map((item) => item.message)).toContain('手机 1 已在投屏列表中');
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
+    expect(toasts.map((item) => item.message)).toContain('已为 手机 1 恢复 1 个 App 投屏');
   });
 
   it('自动恢复时若之前投屏的 App 均已不存在，回退为普通连接提示', async () => {
@@ -492,7 +508,8 @@ describe('devices store 投屏操作', () => {
     api.connect.mockResolvedValueOnce({
       ok: false,
       code: 'NO_PHONE_APP',
-      error: '未检测到 192.168.1.42 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi',
+      error:
+        '未检测到 192.168.1.42 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi',
     });
     const noApp = connectDiscovered({ host: '192.168.1.42', port: 53620 });
     expect(state.connecting['192.168.1.42']).toBe(true);

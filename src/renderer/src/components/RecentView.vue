@@ -33,8 +33,7 @@ watch(
       return;
     }
     const online = state.devices.some(
-      (device) =>
-        (item.id && device.id === item.id) || (item.host && device.address === item.host),
+      (device) => (item.id && device.id === item.id) || (item.host && device.address === item.host),
     );
     if (online) {
       pendingOpen.value = null;
@@ -49,7 +48,7 @@ const appNames = (item) =>
 
 <template>
   <section class="h-full overflow-y-auto">
-    <ul class="space-y-2.5">
+    <ul v-if="state.recent.length" class="space-y-2.5">
       <li
         v-for="item in state.recent"
         :key="item.id ?? item.name"
@@ -104,5 +103,20 @@ const appNames = (item) =>
         </button>
       </li>
     </ul>
+
+    <!-- 暂无记录时的空状态 -->
+    <div
+      v-else
+      class="rounded-2xl border border-dashed border-line bg-surface/60 px-6 py-16 text-center"
+    >
+      <div class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-accent/10 text-accent">
+        <Icon icon="lucide:history" class="h-7 w-7" />
+      </div>
+      <h3 class="mt-4 text-sm font-semibold">还没有最近投屏</h3>
+      <p class="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-muted">
+        投屏过的 App 会记录在这里，下次可以一键重新连接并恢复投屏。
+      </p>
+      <button type="button" class="btn-primary mt-5" @click="emit('open-devices')">去投屏</button>
+    </div>
   </section>
 </template>
