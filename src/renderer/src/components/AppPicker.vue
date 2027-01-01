@@ -1,13 +1,7 @@
 <script setup>
 import { Icon } from '@iconify/vue';
 import { motion } from 'motion-v';
-import {
-  ScrollAreaCorner,
-  ScrollAreaRoot,
-  ScrollAreaScrollbar,
-  ScrollAreaThumb,
-  ScrollAreaViewport,
-} from 'reka-ui';
+import AppScrollArea from './AppScrollArea.vue';
 import { useDevices } from '../stores/devices';
 
 defineProps({
@@ -53,61 +47,50 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
       </div>
     </div>
 
-    <ScrollAreaRoot
+    <AppScrollArea
       v-if="device.apps.length && filteredApps.length"
       type="auto"
-      class="mt-3 min-h-0 flex-1 overflow-hidden"
+      class="mt-3 min-h-0 flex-1"
+      viewport-class="px-4"
     >
-      <ScrollAreaViewport class="h-full w-full px-4">
-        <div class="grid grid-cols-3 content-start gap-2.5 min-[900px]:grid-cols-6">
-          <motion.button
-            v-for="(app, index) in filteredApps"
-            :key="app.id"
-            type="button"
-            class="flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 transition"
-            :class="
-              isCasting(device, app)
-                ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
-                : 'border-line bg-surface hover:border-accent/40'
-            "
-            :initial="{ opacity: 0, scale: 0.9 }"
-            :animate="{ opacity: 1, scale: 1 }"
-            :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
-            @click="toggleApp(app)"
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] content-start gap-2.5">
+        <motion.button
+          v-for="(app, index) in filteredApps"
+          :key="app.id"
+          type="button"
+          class="flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 transition"
+          :class="
+            isCasting(device, app)
+              ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
+              : 'border-line bg-surface hover:border-accent/40'
+          "
+          :initial="{ opacity: 0, scale: 0.9 }"
+          :animate="{ opacity: 1, scale: 1 }"
+          :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
+          @click="toggleApp(app)"
+        >
+          <img
+            v-if="app.icon"
+            :src="app.icon"
+            alt=""
+            class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
+          />
+          <span
+            v-else
+            class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
+            :class="app.tone"
           >
-            <img
-              v-if="app.icon"
-              :src="app.icon"
-              alt=""
-              class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
-            />
-            <span
-              v-else
-              class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
-              :class="app.tone"
-            >
-              {{ app.name.slice(0, 1) }}
-            </span>
-            <span
-              class="w-full truncate text-center text-xs font-medium"
-              :class="isCasting(device, app) ? 'text-accent' : ''"
-            >
-              {{ app.name }}
-            </span>
-          </motion.button>
-        </div>
-      </ScrollAreaViewport>
-
-      <ScrollAreaScrollbar
-        orientation="vertical"
-        class="flex w-2 touch-none p-0.5 transition-opacity select-none data-[state=hidden]:opacity-0"
-      >
-        <ScrollAreaThumb
-          class="relative flex-1 rounded-full bg-muted/35 transition-colors hover:bg-muted/60"
-        />
-      </ScrollAreaScrollbar>
-      <ScrollAreaCorner />
-    </ScrollAreaRoot>
+            {{ app.name.slice(0, 1) }}
+          </span>
+          <span
+            class="w-full truncate text-center text-xs font-medium"
+            :class="isCasting(device, app) ? 'text-accent' : ''"
+          >
+            {{ app.name }}
+          </span>
+        </motion.button>
+      </div>
+    </AppScrollArea>
 
     <div
       v-else-if="device.apps.length"

@@ -2,6 +2,7 @@
 import { Icon } from '@iconify/vue';
 import { ref, watch } from 'vue';
 import { useDevices } from '../stores/devices';
+import AppScrollArea from './AppScrollArea.vue';
 
 const emit = defineEmits(['open-devices']);
 
@@ -47,7 +48,7 @@ const appNames = (item) =>
 </script>
 
 <template>
-  <section class="h-full overflow-y-auto">
+  <AppScrollArea class="h-full" viewport-class="pr-1">
     <ul v-if="state.recent.length" class="space-y-2.5">
       <li
         v-for="item in state.recent"
@@ -107,7 +108,7 @@ const appNames = (item) =>
     <!-- 暂无记录时的空状态 -->
     <div
       v-else
-      class="rounded-2xl border border-dashed border-line bg-surface/60 px-6 py-16 text-center"
+      class="flex min-h-full flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-surface/60 px-6 py-16 text-center"
     >
       <div class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-accent/10 text-accent">
         <Icon icon="lucide:history" class="h-7 w-7" />
@@ -118,5 +119,5 @@ const appNames = (item) =>
       </p>
       <button type="button" class="btn-primary mt-5" @click="emit('open-devices')">去投屏</button>
     </div>
-  </section>
+  </AppScrollArea>
 </template>

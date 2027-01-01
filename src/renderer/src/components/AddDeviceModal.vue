@@ -13,6 +13,7 @@ import {
 import { renderSVG } from 'uqr';
 import { computed, ref, watch } from 'vue';
 import { useDevices } from '../stores/devices';
+import AppScrollArea from './AppScrollArea.vue';
 
 const props = defineProps({
   open: {
@@ -116,15 +117,15 @@ async function connect(item) {
       </DialogOverlay>
 
       <DialogContent
-        class="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-3rem)] w-[calc(100%-3rem)] max-w-[500px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-line bg-surface shadow-2xl outline-none"
+        class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100%-3rem)] max-w-[500px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none"
       >
         <motion.div
-          class="rounded-2xl p-5"
+          class="flex min-h-0 flex-1 flex-col rounded-2xl"
           :initial="{ opacity: 0, scale: 0.96, y: 12 }"
           :animate="{ opacity: 1, scale: 1, y: 0 }"
           :transition="{ type: 'spring', stiffness: 420, damping: 32 }"
         >
-          <div class="flex items-start justify-between gap-4">
+          <div class="flex shrink-0 items-start justify-between gap-4 px-5 pt-5 pb-4">
             <div>
               <DialogTitle class="text-base font-semibold tracking-tight">连接手机</DialogTitle>
               <DialogDescription class="mt-0.5 text-xs text-muted">
@@ -138,139 +139,146 @@ async function connect(item) {
             </DialogClose>
           </div>
 
-          <div class="mt-4 flex flex-col">
-            <!-- 附近的手机：发现设备后优先展示 -->
-            <section :class="nearbyPhones.length ? 'order-1' : 'order-2 mt-4'">
-              <div class="flex items-center justify-between gap-2">
-                <p class="text-[11px] font-medium tracking-wide text-muted">附近的手机</p>
-                <span v-if="nearbyPhones.length" class="text-[11px] text-muted">
-                  {{ nearbyPhones.length }} 台
-                </span>
-              </div>
-              <ul v-if="nearbyPhones.length" class="mt-2 space-y-2">
-                <li
-                  v-for="item in nearbyPhones"
-                  :key="item.id"
-                  class="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-2.5"
-                >
-                  <div class="min-w-0">
-                    <p class="flex items-center gap-1.5 text-xs font-medium">
-                      <span class="truncate">{{ item.name }}</span>
-                      <span
-                        v-if="isPaired(item)"
-                        class="shrink-0 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
-                      >
-                        已配对
-                      </span>
-                      <span
-                        v-else
-                        class="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
-                      >
-                        首次需确认
-                      </span>
-                    </p>
-                    <p class="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
-                      <Icon icon="lucide:wifi" class="h-3 w-3" />
-                      {{ item.os ? `${item.os} · ` : '' }}{{ item.host }}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn-secondary inline-flex h-7 shrink-0 items-center gap-1 px-2.5 text-[11px] disabled:opacity-60"
-                    :disabled="isConnecting(item)"
-                    @click="connect(item)"
-                  >
-                    <Icon
-                      v-if="isConnecting(item)"
-                      icon="lucide:loader-circle"
-                      class="h-3 w-3 animate-spin"
-                    />
-                    {{ isConnecting(item) ? '连接中…' : '连接' }}
-                  </button>
-                </li>
-              </ul>
-              <p
-                v-else
-                class="mt-2 rounded-xl border border-dashed border-line px-3 py-4 text-center text-[11px] leading-relaxed text-muted"
-              >
-                正在搜索同一 Wi-Fi 下的手机…<br />
-                请在手机上打开 Echo App；若搜索不到，请确认手机与电脑连接同一个 Wi-Fi
-              </p>
-              <p
-                v-if="connectError"
-                class="mt-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] leading-relaxed text-red-600 dark:text-red-400"
-              >
-                {{ connectError }}
-              </p>
-              <p v-if="nearbyPhones.length" class="mt-2 text-[11px] leading-relaxed text-muted">
-                也可以在手机上直接打开 Echo App，会自动连接这台电脑。
-              </p>
-            </section>
-
-            <!-- 安装引导：无附近手机时默认展开，已发现手机时折叠为次要入口 -->
-            <section
-              :class="nearbyPhones.length ? 'order-2 mt-4 border-t border-line pt-3' : 'order-1'"
-            >
-              <button
-                v-if="nearbyPhones.length"
-                type="button"
-                class="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-left text-[11px] font-medium text-muted transition hover:text-accent"
-                :aria-expanded="installOpen"
-                @click="installOpen = !installOpen"
-              >
-                <span class="flex items-center gap-1.5">
-                  <Icon icon="lucide:smartphone" class="h-3.5 w-3.5" />
-                  还没有安装手机端 App？扫码下载
-                </span>
-                <Icon
-                  :icon="installOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
-                  class="h-3.5 w-3.5 shrink-0"
-                />
-              </button>
-
-              <div v-if="showInstallGuide" :class="nearbyPhones.length ? 'mt-3' : ''">
-                <div
-                  class="flex items-center gap-4 rounded-xl border border-line bg-canvas/60 p-3.5"
-                >
-                  <div
-                    v-if="qrSvg"
-                    class="grid h-28 w-28 shrink-0 place-items-center rounded-xl bg-white p-1.5 text-[#16181d] [&>svg]:h-full [&>svg]:w-full"
-                    v-html="qrSvg"
-                  ></div>
-                  <div
-                    v-else
-                    class="grid h-28 w-28 shrink-0 place-items-center rounded-xl border border-dashed border-line text-center text-[10px] leading-relaxed text-muted"
-                  >
-                    正在获取本机网络信息…
-                  </div>
-                  <div class="min-w-0">
-                    <p class="text-xs font-semibold">手机扫码打开 Echo 手机端</p>
-                    <p class="mt-1 text-[11px] leading-relaxed text-muted">
-                      用手机相机或浏览器扫码，下载并安装 Android App；已安装的直接打开 App 即可。
-                    </p>
-                    <p v-if="state.info" class="mt-1 truncate font-mono text-[10px] text-muted/80">
-                      {{ state.info.host }}:{{ state.info.webPort }}
-                    </p>
-                  </div>
+          <AppScrollArea class="min-h-0 flex-1" viewport-class="px-5 pb-5">
+            <div class="flex flex-col">
+              <!-- 附近的手机：发现设备后优先展示 -->
+              <section :class="nearbyPhones.length ? 'order-1' : 'order-2 mt-4'">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-[11px] font-medium tracking-wide text-muted">附近的手机</p>
+                  <span v-if="nearbyPhones.length" class="text-[11px] text-muted">
+                    {{ nearbyPhones.length }} 台
+                  </span>
                 </div>
+                <ul v-if="nearbyPhones.length" class="mt-2 space-y-2">
+                  <li
+                    v-for="item in nearbyPhones"
+                    :key="item.id"
+                    class="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-2.5"
+                  >
+                    <div class="min-w-0">
+                      <p class="flex items-center gap-1.5 text-xs font-medium">
+                        <span class="truncate">{{ item.name }}</span>
+                        <span
+                          v-if="isPaired(item)"
+                          class="shrink-0 rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+                        >
+                          已配对
+                        </span>
+                        <span
+                          v-else
+                          class="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                        >
+                          首次需确认
+                        </span>
+                      </p>
+                      <p class="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
+                        <Icon icon="lucide:wifi" class="h-3 w-3" />
+                        {{ item.os ? `${item.os} · ` : '' }}{{ item.host }}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn-secondary inline-flex h-7 shrink-0 items-center gap-1 px-2.5 text-[11px] disabled:opacity-60"
+                      :disabled="isConnecting(item)"
+                      @click="connect(item)"
+                    >
+                      <Icon
+                        v-if="isConnecting(item)"
+                        icon="lucide:loader-circle"
+                        class="h-3 w-3 animate-spin"
+                      />
+                      {{ isConnecting(item) ? '连接中…' : '连接' }}
+                    </button>
+                  </li>
+                </ul>
+                <p
+                  v-else
+                  class="mt-2 rounded-xl border border-dashed border-line px-3 py-4 text-center text-[11px] leading-relaxed text-muted"
+                >
+                  正在搜索同一 Wi-Fi 下的手机…<br />
+                  请在手机上打开 Echo App；若搜索不到，请确认手机与电脑连接同一个 Wi-Fi
+                </p>
+                <p
+                  v-if="connectError"
+                  class="mt-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] leading-relaxed text-red-600 dark:text-red-400"
+                >
+                  {{ connectError }}
+                </p>
+                <p v-if="nearbyPhones.length" class="mt-2 text-[11px] leading-relaxed text-muted">
+                  也可以在手机上直接打开 Echo App，会自动连接这台电脑。
+                </p>
+              </section>
 
-                <ol class="mt-3 grid gap-1.5 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5">
-                  <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
-                    <span class="step-num">1</span>
-                    <span>扫码下载并安装 Echo 手机端 App，打开后确保与电脑连接同一个 Wi-Fi</span>
-                  </li>
-                  <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
-                    <span class="step-num">2</span>
-                    <span>手机自动发现这台电脑，也可以点击上方「附近的手机」里的连接</span>
-                  </li>
-                  <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
-                    <span class="step-num">3</span>
-                    <span>在电脑端确认「允许连接」，之后会自动记住这台手机</span>
-                  </li>
-                </ol>
-              </div>
-            </section>
-          </div>
+              <!-- 安装引导：无附近手机时默认展开，已发现手机时折叠为次要入口 -->
+              <section
+                :class="nearbyPhones.length ? 'order-2 mt-4 border-t border-line pt-3' : 'order-1'"
+              >
+                <button
+                  v-if="nearbyPhones.length"
+                  type="button"
+                  class="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-left text-[11px] font-medium text-muted transition hover:text-accent"
+                  :aria-expanded="installOpen"
+                  @click="installOpen = !installOpen"
+                >
+                  <span class="flex items-center gap-1.5">
+                    <Icon icon="lucide:smartphone" class="h-3.5 w-3.5" />
+                    还没有安装手机端 App？扫码下载
+                  </span>
+                  <Icon
+                    :icon="installOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
+                    class="h-3.5 w-3.5 shrink-0"
+                  />
+                </button>
+
+                <div v-if="showInstallGuide" :class="nearbyPhones.length ? 'mt-3' : ''">
+                  <div
+                    class="flex items-center gap-4 rounded-xl border border-line bg-canvas/60 p-3.5"
+                  >
+                    <div
+                      v-if="qrSvg"
+                      class="grid h-28 w-28 shrink-0 place-items-center rounded-xl bg-white p-1.5 text-[#16181d] [&>svg]:h-full [&>svg]:w-full"
+                      v-html="qrSvg"
+                    ></div>
+                    <div
+                      v-else
+                      class="grid h-28 w-28 shrink-0 place-items-center rounded-xl border border-dashed border-line text-center text-[10px] leading-relaxed text-muted"
+                    >
+                      正在获取本机网络信息…
+                    </div>
+                    <div class="min-w-0">
+                      <p class="text-xs font-semibold">手机扫码打开 Echo 手机端</p>
+                      <p class="mt-1 text-[11px] leading-relaxed text-muted">
+                        用手机相机或浏览器扫码，下载并安装 Android App；已安装的直接打开 App 即可。
+                      </p>
+                      <p
+                        v-if="state.info"
+                        class="mt-1 truncate font-mono text-[10px] text-muted/80"
+                      >
+                        {{ state.info.host }}:{{ state.info.webPort }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <ol
+                    class="mt-3 grid gap-1.5 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5"
+                  >
+                    <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
+                      <span class="step-num">1</span>
+                      <span>扫码下载并安装 Echo 手机端 App，打开后确保与电脑连接同一个 Wi-Fi</span>
+                    </li>
+                    <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
+                      <span class="step-num">2</span>
+                      <span>手机自动发现这台电脑，也可以点击上方「附近的手机」里的连接</span>
+                    </li>
+                    <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
+                      <span class="step-num">3</span>
+                      <span>在电脑端确认「允许连接」，之后会自动记住这台手机</span>
+                    </li>
+                  </ol>
+                </div>
+              </section>
+            </div>
+          </AppScrollArea>
         </motion.div>
       </DialogContent>
     </DialogPortal>

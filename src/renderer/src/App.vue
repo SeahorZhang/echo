@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { AnimatePresence, motion } from 'motion-v';
 import { TooltipProvider } from 'reka-ui';
 import AppSidebar from './components/AppSidebar.vue';
@@ -8,14 +8,36 @@ import RecentView from './components/RecentView.vue';
 import SettingsView from './components/SettingsView.vue';
 import AddDeviceModal from './components/AddDeviceModal.vue';
 import PairRequestModal from './components/PairRequestModal.vue';
+import AboutWindow from './components/AboutWindow.vue';
 import ToastHost from './components/ToastHost.vue';
 
+const isAboutWindow = new URLSearchParams(window.location.search).get('window') === 'about';
 const view = ref('devices');
 const modalOpen = ref(false);
+const appVersion = ref('');
+let unsubscribeOpenSettings = null;
+
+onMounted(async () => {
+  if (!isAboutWindow) {
+    unsubscribeOpenSettings = window.echo?.app?.onOpenSettings?.(() => {
+      view.value = 'settings';
+    });
+  }
+  try {
+    appVersion.value = (await window.echo?.app?.getVersion()) ?? '';
+  } catch {
+    appVersion.value = '';
+  }
+});
+
+onUnmounted(() => {
+  unsubscribeOpenSettings?.();
+});
 </script>
 
 <template>
-  <TooltipProvider :delay-duration="200">
+  <AboutWindow v-if="isAboutWindow" :version="appVersion" />
+  <TooltipProvider v-else :delay-duration="200">
     <div class="flex h-full">
       <AppSidebar :view="view" @update:view="view = $event" @add="modalOpen = true" />
 
@@ -32,7 +54,7 @@ const modalOpen = ref(false);
             >
               <CastView v-if="view === 'devices'" @add="modalOpen = true" />
               <RecentView v-else-if="view === 'recent'" @open-devices="view = 'devices'" />
-              <SettingsView v-else />
+              <SettingsView v-else :app-version="appVersion" />
             </motion.div>
           </AnimatePresence>
         </main>

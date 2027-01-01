@@ -8,6 +8,16 @@ contextBridge.exposeInMainWorld('echo', {
     chrome: process.versions.chrome,
     node: process.versions.node,
   },
+  app: {
+    getVersion: () => ipcRenderer.invoke('app:get-version'),
+    openAbout: () => ipcRenderer.invoke('app:open-about'),
+    closeWindow: () => ipcRenderer.invoke('app:close-window'),
+    onOpenSettings: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on('app:open-settings', listener);
+      return () => ipcRenderer.removeListener('app:open-settings', listener);
+    },
+  },
   updater: {
     getStatus: () => ipcRenderer.invoke('updater:get-status'),
     check: () => ipcRenderer.invoke('updater:check'),

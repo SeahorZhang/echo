@@ -20,6 +20,12 @@ import { initAutoUpdater, disposeAutoUpdater } from './updater';
 // 开发版（未打包运行）使用带 DEV 标记的图标，与正式版区分，避免同时打开时混淆。
 const APP_ICON = app.isPackaged ? iconPath : devIconPath;
 
+// 开发模式下 Electron 默认应用名也是 Electron，统一改为 Echo，避免菜单栏显示 Electron
+app.setName('Echo');
+
+let mainWindow = null;
+let aboutWindow = null;
+
 // 上一次推送给连接服务的各设备真实编码帧率（用于停止投屏后清空）
 const lastScrcpyFps = new Map();
 // 上一次存在的 scrcpy 会话：窗口被用户关闭后同步取消对应 App 的投屏状态
@@ -147,24 +153,79 @@ function toggleDevTools(win) {
   contents.openDevTools({ mode: 'right' });
 }
 
-/** 开发模式下提供「开发者」菜单与快捷键（打包正式版保持简洁，不显示该菜单） */
-function installDeveloperMenu() {
-  if (app.isPackaged) return;
+/** 打开独立的「关于 Echo」窗口（仅保留关闭按钮） */
+function createAboutWindow() {
+  if (aboutWindow && !aboutWindow.isDestroyed()) {
+    aboutWindow.show();
+    aboutWindow.focus();
+    return;
+  }
+  aboutWindow = new BrowserWindow({
+    width: 340,
+    height: 380,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: '关于 Echo',
+    backgroundColor: '#f5f6f8',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  aboutWindow.once('ready-to-show', () => aboutWindow?.show());
+  aboutWindow.on('closed', () => {
+    aboutWindow = null;
+  });
+  if (process.env.ELECTRON_RENDERER_URL) {
+    aboutWindow.loadURL(`${process.env.ELECTRON_RENDERER_URL}?window=about`);
+  } else {
+    aboutWindow.loadFile(path.join(__dirname, '../renderer/index.html'), {
+      query: { window: 'about' },
+    });
+  }
+}
+
+/** 切换到主窗口的「设置」页 */
+function openSettings() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+  mainWindow.webContents.send('app:open-settings');
+}
+
+/** 中文应用菜单；开发模式额外提供「开发者」菜单与快捷键 */
+function installApplicationMenu() {
+  const isMac = process.platform === 'darwin';
   const template = [
-    ...(process.platform === 'darwin'
+    ...(isMac
       ? [
           {
-            label: app.name,
+            label: 'Echo',
             submenu: [
-              { role: 'about' },
+              { label: '关于 Echo', click: createAboutWindow },
+              {
+                label: '设置…',
+                accelerator: 'Command+,',
+                click: openSettings,
+              },
               { type: 'separator' },
-              { role: 'services' },
+              { label: '服务', role: 'services' },
               { type: 'separator' },
-              { role: 'hide' },
-              { role: 'hideOthers' },
-              { role: 'unhide' },
+              { label: '隐藏 Echo', role: 'hide' },
+              { label: '隐藏其他', role: 'hideOthers' },
+              { label: '全部显示', role: 'unhide' },
               { type: 'separator' },
-              { role: 'quit' },
+              { label: '退出 Echo', role: 'quit' },
             ],
           },
         ]
@@ -172,40 +233,60 @@ function installDeveloperMenu() {
     {
       label: '编辑',
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        { label: '撤销', role: 'undo' },
+        { label: '重做', role: 'redo' },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
+        { label: '剪切', role: 'cut' },
+        { label: '复制', role: 'copy' },
+        { label: '粘贴', role: 'paste' },
+        { label: '全选', role: 'selectAll' },
       ],
     },
     {
       label: '窗口',
-      submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }],
-    },
-    {
-      label: '开发者',
       submenu: [
-        {
-          label: '切换开发者工具（右侧）',
-          accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
-          click: (_item, win) =>
-            toggleDevTools(
-              win ?? BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
-            ),
-        },
-        { label: '重新加载页面', role: 'reload' },
-        { label: '强制重新加载页面', role: 'forceReload' },
+        { label: '最小化', role: 'minimize' },
+        { label: '缩放', role: 'zoom' },
+        { label: '关闭窗口', role: 'close' },
       ],
     },
+    ...(!isMac
+      ? [
+          {
+            label: '设置',
+            submenu: [{ label: '打开设置', accelerator: 'Ctrl+,', click: openSettings }],
+          },
+          {
+            label: '帮助',
+            submenu: [{ label: '关于 Echo', click: createAboutWindow }],
+          },
+        ]
+      : []),
+    ...(!app.isPackaged
+      ? [
+          {
+            label: '开发者',
+            submenu: [
+              {
+                label: '切换开发者工具（右侧）',
+                accelerator: isMac ? 'Alt+Command+I' : 'Ctrl+Shift+I',
+                click: (_item, win) =>
+                  toggleDevTools(
+                    win ?? BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+                  ),
+              },
+              { label: '重新加载页面', role: 'reload' },
+              { label: '强制重新加载页面', role: 'forceReload' },
+            ],
+          },
+        ]
+      : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function createWindow() {
-  const mainWindow = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: 1180,
     height: 780,
     minWidth: 960,
@@ -223,7 +304,7 @@ function createWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
+    mainWindow?.show();
     // 开发模式下默认调出右侧开发者工具侧边栏
     if (!app.isPackaged) {
       mainWindow.webContents.openDevTools({ mode: 'right' });
@@ -270,7 +351,12 @@ app.whenReady().then(() => {
     }
   }
 
-  installDeveloperMenu();
+  installApplicationMenu();
+  ipcMain.handle('app:get-version', () => app.getVersion());
+  ipcMain.handle('app:open-about', () => createAboutWindow());
+  ipcMain.handle('app:close-window', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close();
+  });
   createWindow();
   initAutoUpdater();
   registerScrcpyIpc();

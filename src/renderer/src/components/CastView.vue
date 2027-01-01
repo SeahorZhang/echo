@@ -36,7 +36,7 @@ const { state, selectedDevice, refreshScrcpy } = useDevices();
 
   <section
     v-else
-    class="rounded-2xl border border-dashed border-line bg-surface/60 px-6 py-16 text-center"
+    class="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-surface/60 px-6 text-center"
   >
     <div class="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-accent/10 text-accent">
       <Icon icon="lucide:cast" class="h-7 w-7" />

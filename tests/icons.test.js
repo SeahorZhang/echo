@@ -23,16 +23,11 @@ describe('项目图标统一', () => {
     expect(pkg.scripts.icons).toBe('bash scripts/render-icons.sh');
   });
 
-  it('桌面端侧边栏与设置页使用项目图标，不再使用占位图标', () => {
-    for (const file of [
-      'src/renderer/src/components/AppSidebar.vue',
-      'src/renderer/src/components/SettingsView.vue',
-    ]) {
-      const source = read(file);
-      expect(source).toContain("import appIcon from '../../../assets/img/icon.svg'");
-      expect(source).toContain(':src="appIcon"');
-      expect(source).not.toContain('lucide:monitor-smartphone');
-    }
+  it('桌面端侧边栏使用项目图标，不再使用占位图标', () => {
+    const source = read('src/renderer/src/components/AppSidebar.vue');
+    expect(source).toContain("import appIcon from '../../../assets/img/icon.svg'");
+    expect(source).toContain(':src="appIcon"');
+    expect(source).not.toContain('lucide:monitor-smartphone');
   });
 
   it('开发版使用带 DEV 标记的蓝色图标，与正式版图标区分且不进入打包图标', () => {

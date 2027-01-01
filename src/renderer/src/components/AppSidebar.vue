@@ -120,6 +120,8 @@ function pickDevice(id) {
       </button>
     </nav>
 
-    <UpdateCard />
+    <div class="mt-auto pt-3">
+      <UpdateCard />
+    </div>
   </aside>
 </template>
