@@ -157,6 +157,8 @@ jobs:
       - name: Build platform artifacts
         run: pnpm exec electron-builder --publish never --${{ matrix.platform }}
         env:
+          # Actions 内置令牌；构建阶段使用 --publish never，实际发布由 publish job 完成
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # macOS 代码签名与公证：在仓库 Secrets 中配置后自动生效；
           # 未配置时由 build/after-pack.mjs 补整包 ad-hoc 签名（首次运行仍需 xattr -cr）
           # CSC_LINK: ${{ secrets.CSC_LINK }}
