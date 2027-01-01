@@ -4,8 +4,8 @@
   "description": "Echo - 将手机 App 画面投屏到电脑的桌面软件",
   "main": "src/main/index.js",
   "author": {
-    "name": "SeahorZhang",
-    "email": "SeahorZhang@users.noreply.github.com"
+    "name": "Seahor",
+    "email": "im0k@outlook.com"
   },
   "license": "MIT",
   "private": true,

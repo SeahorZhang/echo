@@ -57,7 +57,7 @@ linux:
   icon: src/assets/img/icon.png
   category: Utility
   # deb 包必需 maintainer（格式：Name <email>）
-  maintainer: SeahorZhang <SeahorZhang@users.noreply.github.com>
+  maintainer: Seahor <im0k@outlook.com>
   # 让 .desktop 文件名与 package.json 的 desktopName 一致，保证窗口能关联到桌面项
   syncDesktopName: true
   target:
