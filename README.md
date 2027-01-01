@@ -335,7 +335,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
    ```
 
 4. Actions 依次执行以下 job，令牌使用内置的 `secrets.GITHUB_TOKEN`，无需手动配置 `GH_TOKEN`：
-   - `android`：校验 `tag` 与版本一致 → 安装 JDK 17 与 Android SDK 34（缓存 Android 34 平台与 build-tools）→ 从 Secrets 解码 release keystore → 以 `ECHO_APK_REQUIRE_RELEASE=1` 运行 `android/build.sh` 构建 release 签名 APK，并上传 `android-apk` 构建产物；
+   - `android`：校验 `tag` 与版本一致 → 对比上一个 tag 判断 `android/` 是否有实际改动（忽略 `AndroidManifest.xml` 中仅 `versionCode` / `versionName` 的版本变化与仓库内 APK 文件）：无改动时直接从上一版本 GitHub Release 下载已发布的 release 签名 APK 复用并跳过 JDK / Android SDK 安装与构建；有改动或无法复用时才安装 JDK 17 与 Android SDK 34（缓存 Android 34 平台与 build-tools）→ 从 Secrets 解码 release keystore → 以 `ECHO_APK_REQUIRE_RELEASE=1` 运行 `android/build.sh` 构建 release 签名 APK，并上传 `android-apk` 构建产物；
    - `release`（目前仅 macOS；Windows / Linux 安装包构建暂时从工作流矩阵中注释屏蔽，需要时取消注释即可恢复）：校验版本 → 安装依赖（缓存 pnpm store、Electron 与 electron-builder 下载）→ 用 `android` job 产出的 release 签名 APK 替换仓库中的调试签名包（随 `extraResources` 打入安装包）→ 以 `--publish never` 构建安装包并生成 `latest*.yml` → 上传构建产物；
    - `publish`：等 `android` 与桌面端构建全部完成后，由一个 job 统一创建 / 更新 GitHub Release，上传桌面端产物与 `EchoPhone-<version>.apk`。
 5. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新；Android 手机端连接后若发现电脑端携带更新版本的 APK，会在状态卡片提示「发现新版本…点击更新」，点击后在 App 内直接下载并拉起系统安装界面（首次需允许 Echo 安装未知应用）。
