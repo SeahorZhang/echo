@@ -6,6 +6,7 @@ import { toast } from '../composables/useToast';
 const connection = window.echo?.connection;
 const scrcpy = window.echo?.scrcpy;
 const RECENT_STORAGE_KEY = 'echo.recent.v1';
+const PINNED_STORAGE_KEY = 'echo.pinnedApps.v1';
 
 function loadRecent() {
   try {
@@ -30,6 +31,36 @@ function saveRecent() {
   }
 }
 
+function loadPinnedApps() {
+  try {
+    const saved = JSON.parse(window.localStorage?.getItem(PINNED_STORAGE_KEY) ?? '{}');
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+      return {};
+    }
+    const result = {};
+    for (const [deviceId, appIds] of Object.entries(saved)) {
+      if (!Array.isArray(appIds)) {
+        continue;
+      }
+      const clean = appIds.filter((id) => typeof id === 'string' && id);
+      if (clean.length) {
+        result[deviceId] = [...new Set(clean)];
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function savePinnedApps() {
+  try {
+    window.localStorage?.setItem(PINNED_STORAGE_KEY, JSON.stringify(state.pinnedApps));
+  } catch {
+    // 本地存储不可用时仅保留当前会话内的置顶顺序
+  }
+}
+
 const state = reactive({
   // 已连接 / 连接中的手机（来自主进程真实会话）
   devices: [],
@@ -37,6 +68,8 @@ const state = reactive({
   discovered: [],
   // 最近投屏记录（保存在前端本地存储）
   recent: loadRecent(),
+  // 每台手机置顶的 App 包名（保存在前端本地存储）
+  pinnedApps: loadPinnedApps(),
   // 手机上报的应用图标：deviceId -> { appId: dataUrl }（单独通道，增量合并，不随设备列表刷新）
   icons: {},
   // 正在由桌面端重新连接的最近投屏记录：key -> true（界面显示「重连中…」）
@@ -326,22 +359,55 @@ const selectedDevice = computed(
   () => state.devices.find((device) => device.id === state.selectedId) ?? null,
 );
 
-// 搜索过滤后当前手机的可投屏 App
+// 搜索过滤后当前手机的可投屏 App：置顶的 App 始终排在前面
 const filteredApps = computed(() => {
   const keyword = state.keyword.trim().toLowerCase();
-  const apps = selectedDevice.value?.apps ?? [];
-  if (!keyword) {
-    return apps;
+  const device = selectedDevice.value;
+  const apps = device?.apps ?? [];
+  const matched = keyword
+    ? apps.filter(
+        (app) =>
+          app.name.toLowerCase().includes(keyword) ||
+          String(app.id ?? '')
+            .toLowerCase()
+            .includes(keyword) ||
+          (app.category ?? '').toLowerCase().includes(keyword),
+      )
+    : apps;
+  const pinned = new Set(state.pinnedApps[device?.id] ?? []);
+  if (!pinned.size) {
+    return matched;
   }
-  return apps.filter(
-    (app) =>
-      app.name.toLowerCase().includes(keyword) ||
-      String(app.id ?? '')
-        .toLowerCase()
-        .includes(keyword) ||
-      (app.category ?? '').toLowerCase().includes(keyword),
-  );
+  return [...matched].sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
 });
+
+function isPinned(appId, deviceId = selectedDevice.value?.id) {
+  if (!deviceId || !appId) {
+    return false;
+  }
+  return Boolean(state.pinnedApps[deviceId]?.includes(appId));
+}
+
+/** 切换当前手机某个 App 的置顶状态 */
+function togglePin(app) {
+  const deviceId = selectedDevice.value?.id;
+  const appId = typeof app === 'string' ? app : app?.id;
+  if (!deviceId || !appId) {
+    return;
+  }
+  const current = state.pinnedApps[deviceId] ?? [];
+  const next = current.includes(appId)
+    ? current.filter((id) => id !== appId)
+    : [...current, appId];
+  if (next.length) {
+    state.pinnedApps = { ...state.pinnedApps, [deviceId]: next };
+  } else {
+    const rest = { ...state.pinnedApps };
+    delete rest[deviceId];
+    state.pinnedApps = rest;
+  }
+  savePinnedApps();
+}
 
 function selectDevice(id) {
   state.selectedId = id;
@@ -595,6 +661,8 @@ export function useDevices() {
     state,
     selectedDevice,
     filteredApps,
+    isPinned,
+    togglePin,
     selectDevice,
     toggleApp,
     runAction,

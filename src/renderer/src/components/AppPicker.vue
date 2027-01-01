@@ -11,7 +11,7 @@ defineProps({
   },
 });
 
-const { state, filteredApps, toggleApp } = useDevices();
+const { state, filteredApps, isPinned, togglePin, toggleApp } = useDevices();
 
 const isCasting = (device, app) => device.casting?.includes(app.id);
 </script>
@@ -53,42 +53,67 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
       class="mt-3 min-h-0 flex-1"
       viewport-class="px-4"
     >
-      <div class="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] content-start gap-2.5">
-        <motion.button
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] content-start gap-2">
+        <motion.div
           v-for="(app, index) in filteredApps"
           :key="app.id"
-          type="button"
-          class="flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 transition"
-          :class="
-            isCasting(device, app)
-              ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
-              : 'border-line bg-surface hover:border-accent/40'
-          "
+          class="group relative"
           :initial="{ opacity: 0, scale: 0.9 }"
           :animate="{ opacity: 1, scale: 1 }"
           :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
-          @click="toggleApp(app)"
         >
-          <img
-            v-if="app.icon"
-            :src="app.icon"
-            alt=""
-            class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
-          />
-          <span
-            v-else
-            class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
-            :class="app.tone"
+          <button
+            type="button"
+            data-app-button
+            class="flex w-full flex-col items-center gap-1.5 rounded-xl border px-1.5 py-3 transition"
+            :class="
+              isCasting(device, app)
+                ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
+                : 'border-line bg-surface hover:border-accent/40'
+            "
+            @click="toggleApp(app)"
           >
-            {{ app.name.slice(0, 1) }}
-          </span>
-          <span
-            class="w-full truncate text-center text-xs font-medium"
-            :class="isCasting(device, app) ? 'text-accent' : ''"
+            <img
+              v-if="app.icon"
+              :src="app.icon"
+              alt=""
+              class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
+            />
+            <span
+              v-else
+              class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
+              :class="app.tone"
+            >
+              {{ app.name.slice(0, 1) }}
+            </span>
+            <span
+              class="w-full truncate text-center text-xs font-medium"
+              :class="isCasting(device, app) ? 'text-accent' : ''"
+            >
+              {{ app.name }}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-pin-button
+            class="absolute top-1.5 right-1.5 grid h-5 w-5 place-items-center rounded-md border border-line/70 bg-surface/95 shadow-sm transition hover:border-accent/50 hover:text-accent focus-visible:opacity-100"
+            :class="
+              isPinned(app.id, device.id)
+                ? 'text-accent opacity-100'
+                : 'text-muted opacity-0 group-hover:opacity-100'
+            "
+            :aria-label="isPinned(app.id, device.id) ? `取消置顶「${app.name}」` : `置顶「${app.name}」`"
+            :aria-pressed="isPinned(app.id, device.id)"
+            :title="isPinned(app.id, device.id) ? '取消置顶' : '置顶'"
+            @click.stop="togglePin(app)"
           >
-            {{ app.name }}
-          </span>
-        </motion.button>
+            <Icon
+              icon="lucide:pin"
+              class="h-3 w-3"
+              :class="isPinned(app.id, device.id) ? 'fill-current' : ''"
+            />
+          </button>
+        </motion.div>
       </div>
     </AppScrollArea>
 

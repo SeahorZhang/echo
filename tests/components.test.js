@@ -66,6 +66,7 @@ function mountStage(CastStage, device, extraProps = {}) {
 
 afterEach(() => {
   delete window.echo;
+  window.localStorage?.removeItem('echo.pinnedApps.v1');
 });
 
 describe('CastStage 顶行信息', () => {
@@ -152,7 +153,7 @@ describe('AppPicker 应用网格', () => {
     const device = store.selectedDevice.value;
     const wrapper = mount(AppPicker, { props: { device } });
 
-    const buttons = wrapper.findAll('button');
+    const buttons = wrapper.findAll('[data-app-button]');
     expect(buttons).toHaveLength(2);
     expect(wrapper.find('img').attributes('src')).toBe(ICON);
     expect(wrapper.text()).toContain('已投屏 1 个');
@@ -177,22 +178,22 @@ describe('AppPicker 应用网格', () => {
 
     store.state.keyword = '设置';
     await nextTick();
-    expect(wrapper.findAll('button')).toHaveLength(1);
+    expect(wrapper.findAll('[data-app-button]')).toHaveLength(1);
     expect(wrapper.text()).toContain('找到 1 个 App');
 
     // 按包名搜索（App id 即包名）
     store.state.keyword = 'com.b';
     await nextTick();
-    expect(wrapper.findAll('button')).toHaveLength(1);
+    expect(wrapper.findAll('[data-app-button]')).toHaveLength(1);
     expect(wrapper.text()).toContain('设置');
 
     store.state.keyword = 'com.';
     await nextTick();
-    expect(wrapper.findAll('button')).toHaveLength(2);
+    expect(wrapper.findAll('[data-app-button]')).toHaveLength(2);
 
     store.state.keyword = '不存在的应用';
     await nextTick();
-    expect(wrapper.findAll('button')).toHaveLength(0);
+    expect(wrapper.findAll('[data-app-button]')).toHaveLength(0);
     expect(wrapper.text()).toContain('没有找到与「不存在的应用」匹配的 App');
 
     store.state.keyword = '';
@@ -201,6 +202,44 @@ describe('AppPicker 应用网格', () => {
       props: { device: empty.store.selectedDevice.value },
     });
     expect(emptyWrapper.text()).toContain('等待手机端提供已安装的 App 列表');
+  });
+
+  it('置顶 App 排在列表最前并持久化，支持取消置顶且不影响投屏点击', async () => {
+    const { store, AppPicker, api } = await setup(makeDevice());
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    const initialButtons = wrapper.findAll('[data-app-button]');
+    expect(initialButtons[0].text()).toContain('相机');
+    expect(initialButtons[1].text()).toContain('设置');
+
+    const pinButtons = wrapper.findAll('[data-pin-button]');
+    expect(pinButtons).toHaveLength(2);
+    expect(pinButtons[0].attributes('aria-label')).toBe('置顶「相机」');
+    await pinButtons[1].trigger('click');
+    await nextTick();
+
+    expect(api.cast).not.toHaveBeenCalled();
+    expect(wrapper.findAll('[data-app-button]')[0].text()).toContain('设置');
+    expect(wrapper.findAll('[data-pin-button]')[0].attributes('aria-label')).toBe(
+      '取消置顶「设置」',
+    );
+    expect(
+      JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1')),
+    ).toEqual({ d1: ['com.b'] });
+
+    // 搜索时置顶项也保持在前
+    store.state.keyword = 'com.';
+    await nextTick();
+    expect(wrapper.findAll('[data-app-button]')[0].text()).toContain('设置');
+
+    // 重新加载 store 后仍保留置顶顺序
+    const reloaded = await setup(makeDevice());
+    expect(reloaded.store.filteredApps.value.map((app) => app.id)).toEqual(['com.b', 'com.a']);
+    const reloadedWrapper = mount(reloaded.AppPicker, {
+      props: { device: reloaded.store.selectedDevice.value },
+    });
+    await reloadedWrapper.findAll('[data-pin-button]')[0].trigger('click');
+    expect(reloadedWrapper.findAll('[data-app-button]')[0].text()).toContain('相机');
+    expect(JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1'))).toEqual({});
   });
 });
 
