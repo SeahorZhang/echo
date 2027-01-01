@@ -1,53 +1,42 @@
 # Echo 后续待办（Roadmap）
 
-> 更新于 2027-01-01。记录当前已完成范围之外仍需推进的工作，按优先级排列，完成一项可勾选或删除。
+> 更新于 2027-01-01。仅列出仍需推进的工作，已完成内容归档在「已完成基线」。
 
-## 已完成（作为基线）
+## 已完成基线
 
-- 桌面端：连接服务（TCP 53621 / 53620、UDP 53622 发现、HTTP 53623 手机端网页）、设备会话与心跳、投屏指令下发与回报、最近投屏、真实应用与图标显示。
-- 手机端（仅 Android）：Android 原生 App（`android/`，读取真实已安装应用与图标，UDP 自动发现 + 主动外连 + 监听 53620 供电脑重连）；手机端网页仅用于下载 Android App 与展示信息。
-- 界面：App 列表选择与多 App 投屏胶囊、仅 App 列表内部滚动、顶行只显示实际连接方式、设置页文案已同步。
-- 工程：Vitest 自动化测试（`pnpm test`，覆盖协议、连接服务、store、组件、版本脚本与协议文档同步）；Android APK 支持 release keystore 签名；版本号统一脚本与发布 tag 校验；Android App 显示版本号并检查更新；GitHub Actions 构建并上传 release 签名 APK；设备状态增量推送；App 支持按包名搜索。
-- 细节：手机端网页下载 Android App 卡片按 UA 仅 Android 显示；Android 电量读取增加 `BatteryManager` 兜底；最近投屏与待恢复投屏统一按稳定设备 ID 匹配与去重；项目图标统一以 `src/assets/img/icon.svg` 为矢量源。
+- 桌面端：连接服务（TLS TCP 53621 / 53620、UDP 53622 发现、HTTP 53623 手机端网页）、设备会话与心跳、投屏指令下发与回报、最近投屏、真实应用与图标显示；视频画面接入项目自带的 scrcpy / adb（`vendor/scrcpy/<platform>-<arch>/`，打包后 `resources/scrcpy/`，不依赖电脑本地安装；每个投屏 App 通过 `--new-display --start-app=+<包名>` 创建独立虚拟屏幕窗口，取消投屏只关闭对应窗口，界面显示画面连接状态）；支持自动无线调试（ADB）混合在线：Echo App 连接后主进程自动通过 `adb mdns services` 发现并连接手机无线调试（失败回退 5555，15 秒节流重试，无需用户选择连接方式）；Echo App 退后台 / 断开后由 adb 维持设备、投屏状态、应用与图标缓存，设备档案持久化到 `device-profiles.json`。
+- 手机端（仅 Android）：原生 App（`android/`，真实应用与图标懒加载 + 磁盘缓存、UDP 自动发现 + 周期 `echo-phone` 广播 + 手动 IP、TLS 主动外连与监听 53620、前台服务 + WifiLock 保活、指数退避重连、横竖屏两栏布局与刘海屏安全区、App 内检查更新）；手机端网页仅用于下载 Android App 与展示连接信息。
+- 连接与安全：6 位配对码 + 会话令牌（桌面端 `paired-devices.json` / 手机 `SharedPreferences` 持久化，失败锁定）、TLS 1.2+ 固定内置自签证书、图标按需传输（`icon-request` / `icon-data` + 双端本地缓存）、`status` 增量推送、最近投屏按稳定设备 ID 匹配与自动恢复、桌面端「重连中」状态。
+- 界面：App 列表选择与多 App 投屏胶囊、仅 App 列表内部滚动、顶行只显示实际连接方式、添加设备弹窗居中并展示配对码与下载信息、最近投屏重连状态、设置页文案同步。
+- 工程：Vitest 自动化测试（9 个测试文件 78 个用例，含协议编解码与文档同步、TLS / 鉴权 / 图标缓存、store、组件、版本脚本、图标统一、Android 兼容性与 scrcpy 回归）；Android APK 支持 release keystore 签名并由 GitHub Actions 构建发布；版本号统一脚本（`package.json` / `AndroidManifest.xml` / tag）；项目图标统一由 `src/assets/img/icon.svg` 渲染（`pnpm icons`）。
 
 ## P0：投屏核心（下一步主体）
 
-- [ ] **视频流技术选型**：在 WebRTC、自研 H.264 over TCP、scrcpy/adb 思路之间定案，并写入文档。
-- [ ] **Android 画面采集**：`MediaProjection` 申请录屏授权 + 前台服务通知（Android 10 需前台服务类型说明）。
-- [ ] **编码与传输**：`MediaCodec` H.264 编码 / WebRTC 推流，定义与现有连接通道的复用方式（同一 TCP/WS 或独立端口）。
-- [ ] **桌面端解码与渲染**：Electron 侧渲染画面（WebRTC `<video>` 或 WebCodecs + Canvas），增加投屏画面区域。
-- [ ] **多 App 投屏画面**：当前同一手机可同时「投屏」多个 App，但只有一个手机屏幕；需确定多 App 画面如何布局（分屏 / 独立窗口 / 卡片）。
+- [x] **视频流技术选型**：确定使用 **scrcpy**（桌面端调用 scrcpy + adb 负责画面采集 / 编码 / 传输 / 解码 / 渲染，Echo 负责设备连接、应用列表与投屏状态联动）。
+- [x] **Android 画面采集**：由 scrcpy-server 负责，无需 Echo App 内接入 `MediaProjection` 与前台服务录屏。
+- [x] **编码与传输**：由 scrcpy 内置协议与视频流完成，独立于 Echo 的 TLS 连接通道。
+- [x] **桌面端解码与渲染**：当前以独立 scrcpy 窗口呈现，随投屏状态自动启停，并在界面显示画面连接状态。
+- [x] **多 App 投屏画面**：每个投屏 App 通过 `--new-display` 创建独立虚拟屏幕并在其中启动该 App（独立 scrcpy 窗口），取消投屏只关闭对应窗口；不再镜像整机主屏幕（无投屏 App 手动打开窗口时回退整机镜像）。
+- [ ] **内嵌投屏画面**：将 scrcpy 画面嵌入 Echo 窗口（窗口嵌入或 scrcpy-server 协议 + WebCodecs 自绘），替代独立窗口。
+- [ ] **其他平台内置视频组件**：当前仓库仅包含 `vendor/scrcpy/darwin-arm64`；需在 Windows / Linux 上运行 `pnpm bundle:scrcpy` 或补充预编译 scrcpy / adb 并纳入 release 打包流程（Windows 可直接使用官方 scrcpy 发行包 + platform-tools）。
 - [ ] **旋转 / 截图真实实现**：`CastStage` 顶行旋转、截图按钮目前仅 toast 占位（`stores/devices.js` 的 `runAction`），需操作真实画面并支持保存截图。
 - [ ] **全屏 / 画面缩放**：按需恢复全屏按钮与窗口置顶能力（此前已从界面移除）。
 - [ ] **真实状态指标**：`fps`、延迟目前为固定值 / ping 往返估算，替换为实际编码帧率与端到端延迟。
 
 ## P1：连接与手机端能力完善
 
-- [ ] **Android 后台保活**：切后台 / 锁屏会被系统限制，需前台服务 + 通知；回到前台自动恢复采集。
-- [ ] **应用列表实时同步**：监听安装 / 卸载广播，新装或卸载 App 后无需重开 App 即同步；当前只在启动时读取一次。
-- [x] **图标传输优化**：`hello` / `apps` 仅上报 App 元数据与 `iconVersion`，桌面端按设备持久化缓存到 `userData/icon-cache.json`，仅对缺失 / 版本变化的 App 发送 `icon-request`；手机端懒加载图标并缓存到 `cacheDir/icons`（内存 + 磁盘、清理过期缓存），通过 `icon-data` 分批返回（≤20 个 / 200KB），桌面端增量推送 `connection:icons`，渲染层按设备合并。
-- [x] **鉴权与安全**：桌面端每次启动生成 6 位配对码并显示在「添加手机」弹窗（不暴露在 `/api/info`）；手机首次连接输入配对码后桌面端签发 48 位会话令牌并双方持久化（`paired-devices.json` / `SharedPreferences`），后续免配对码；同一 IP 连续失败 10 次锁定 5 分钟；TCP `53621` / `53620` 改用 TLS 1.2+ 并固定校验内置自签证书（`src/main/connection/tls`、Android `assets/echo-tls.*`）。
-- [ ] **USB 连接**：`adb` / USB 通道未实现；当前连接方式固定上报 `wifi`。
+- [x] **Android 后台保活**：新增 `EchoKeepAliveService` 前台服务（`connectedDevice` 类型 + 常驻通知，Android 13+ 请求通知权限）并持有 `WIFI_MODE_FULL_HIGH_PERF` WifiLock；scrcpy 启动投屏 App 或息屏时保持连接不断开，关闭 scrcpy 镜像窗口不影响 Echo 连接。
+- [ ] **应用列表实时同步**：监听安装 / 卸载广播，新装或卸载 App 后无需重开 App 即同步；当前只在启动时读取一次（图标已按 `iconVersion` 按需更新）。
+- [x] **无线调试（ADB）混合在线（自动）**：Echo App 连接后桌面端自动通过内置 adb 的 `mdns services` 发现并 `adb connect` 手机无线调试地址（回退 `<IP>:5555`，15 秒节流静默重试），无需手动选择连接方式或输入地址；Echo App 退后台或断开后，若 adb 在线则设备自动转为 `via=adb` 维持在线，保留应用列表与图标缓存、投屏状态与 scrcpy 窗口；设备档案持久化并在重连 adb 时恢复；Echo App 重连继承投屏状态。首次需在手机端开启无线调试并完成一次系统配对。
+- [ ] **USB 连接**：`adb` / USB 通道未实现；当前连接方式固定上报 `wifi`（scrcpy 画面已支持 USB 调试下的 adb 设备）。
+- [ ] **纯 ADB 模式（可选）**：不依赖 Echo App 同步应用列表 / 图标，直接通过 adb 枚举可启动应用并解析 APK 获取名称与图标。
 - [ ] **多设备管理**：可连接并切换多台手机，但缺少多台同时投屏的独立窗口 / 卡片布局。
-- [x] **最近投屏按设备 ID 去重**：`state.recent` 与 `pendingCast` 统一改用稳定设备 ID（Android 为 `android-<ANDROID_ID>`）：同名不同设备分别记录，同一设备改名后仍能匹配并自动恢复投屏。
-- [x] **手机端网页改为仅下载 App 与展示信息**：移除网页端 WebSocket `/ws` 会话与 `ws` 依赖，页面仅展示电脑端 / 手机端版本、安装包大小、本页与投屏服务地址、使用步骤，并提供 Android App 下载；二维码仍指向该页。
-- [x] **重连体验**：Android 断线后按 1s / 2s / 4s / 8s / 16s / 30s 指数退避重连并在状态卡片显示「N 秒后重连（第 N 次）」，配对期间暂停自动重连；桌面端「最近投屏 → 重新投屏」显示「重连中…」禁用态，设备上线 / 收到 `connection:error` 清除，8 秒超时提示。
-- [x] **Android 兼容性**：Android 持有 `MulticastLock` 并每 3 秒向全局 / 子网广播地址发送 `echo-phone`（电脑端可在局域网发现列表看到手机并主动连入，保留手动 IP 兜底）；桌面端 `echo-host` 同时发往全局与各网卡子网广播地址；Manifest 放开横竖屏并通过 `configChanges` 重建界面保持连接，横屏两栏布局，使用 `WindowInsets` + `DisplayCutout` 适配状态栏 / 导航栏 / 刘海屏。
+- [ ] **已配对设备管理**：桌面端查看 / 撤销已保存的会话令牌（`paired-devices.json`），并在配对码弹窗中提供「重置配对」入口。
+- [ ] **配对方式增强**：可评估二维码携带配对信息或桌面端二次确认，减少手机端手动输入 6 位配对码的步骤。
+- [ ] **证书体系升级**：当前两端固定校验仓库内置自签证书；正式发布可改为每台桌面端独立生成证书并结合配对指纹校验。
 
 ## P2：工程与发布
 
-- [x] **自动化测试**：已接入 Vitest + happy-dom + `@vue/test-utils`，`pnpm test` 覆盖协议编解码（`protocol.js`）、协议文档同步（`protocol-docs.test.js`）、连接服务集成（`manager.js`，含 TLS、配对码 / 令牌鉴权、图标按需传输与本地缓存、HTTP / UDP / 投屏指令 / 状态增量推送）、store 交互（`stores/devices.js`）、关键组件（`CastStage`、`AppPicker`）、版本脚本与图标统一（`icons.test.js`）。
-- [x] **CI 构建 Android APK**：`.github/workflows/release.yml` 新增 `android` job（JDK 17 + Android SDK 34，`ECHO_APK_KEYSTORE_BASE64` / 密码 / 别名 Secrets，`ECHO_APK_REQUIRE_RELEASE=1` 构建 release 签名 APK 并上传 `android-apk` artifact）；桌面端 `release` job 依赖它并用其替换仓库内调试签名 APK（随 `extraResources` 打包）；新增 `upload-apk` job 在所有平台发布后把 `EchoPhone-<version>.apk` 上传为 Release 资产。
-- [x] **APK 正式签名**：`android/build.sh` 支持 `ECHO_APK_KEYSTORE` / `ECHO_APK_KEYSTORE_PASSWORD` / `ECHO_APK_KEY_ALIAS` / `ECHO_APK_KEY_PASSWORD` 环境变量进行 release 签名，未配置时回退本地调试签名并提示；`ECHO_APK_REQUIRE_RELEASE=1` 可强制要求正式签名；keystore 已加入 `.gitignore`，密钥管理说明见 README。待发布前生成并备份正式 keystore，并在仓库 Secrets 中配置 `ECHO_APK_KEYSTORE_BASE64` 等项。
-- [x] **版本号统一**：新增 `scripts/version.mjs`（`pnpm version:check` / `version:set` / `version:bump`）统一维护 `package.json`、`AndroidManifest.xml`（`versionName`，`versionCode` 自动递增）与 git tag；当前统一为 `0.2.0`，`release.yml` 在构建前校验 tag 与版本一致；Android App 标题显示版本号，连接后根据 `welcome.apkVersion` 提示新版本并可点击下载更新。
-- [x] **协议文档同步**：`protocol.js` 顶部注释补全全部消息字段与 UDP 发现消息；README 协议表同步（`hello` / `welcome` / `ping` / `pong` / `status` / `device` / `apps` / `cast-request` / `cast-started` / `cast-stopped` / `echo-host` / `echo-phone`）；新增 `tests/protocol-docs.test.js` 自动比对 `manager.js`、Android `MainActivity.java`、`mock-phone.mjs` 引用的消息类型与注释、README 表格是否一致。
-- [x] **性能**：`status` 状态消息改为增量通道：`manager.js` 只收集发生变化的 `battery` / `resolution` / `fps` / `latency` 字段，经 `connection:status` 推送（无变化不推送）；preload 暴露 `onStatus`，store 仅更新对应设备字段，不再每 5 秒全量下发设备列表或重建 141 个 App 对象；`device` / `apps` / 连接与投屏状态仍走 `connection:devices`。
-- [x] **搜索增强**：`filteredApps` 同时匹配 App 名称、包名（`app.id`）与分类，忽略大小写；`AppPicker` 占位文案更新为「搜索 App 名称或包名」，并补充 store 与组件测试。
-- [ ] **推送远端**：本地 `main` 可能领先 `origin/main`，合并前记得 `git push`。
-
-## 已知小问题（可随手修）
-
-- [x] 手机端网页的「下载 Android App」卡片在非 Android 设备上也会显示，可按 UA 隐藏：下载卡片增加 `id="downloadCard"`，按 `detectOs()`（UA）仅 Android 显示并提示改用 Android 手机扫码。
-- [x] 部分设备电量通过 sticky `BATTERY_CHANGED` 广播读取可能为 0，需兜底 `BatteryManager`：`readBattery()` 在广播值 ≤ 0 时改用 `BatteryManager.BATTERY_PROPERTY_CAPACITY` 读取。
-- [x] 最近投屏记录按名称匹配 `pendingCast` 自动恢复投屏，设备改名后无法匹配，建议统一改用设备 ID：`recordRecent` / `reconnect` / `syncDevices` 与 `RecentView` key 均已改用设备 ID。
-- [x] 手机端网页不再作为免安装投屏客户端：已移除 WebSocket 会话，网页只用于下载 Android App 与展示信息，不会与原生 App 同时产生两台设备。
+- [ ] **推送远端**：本地 `main` 领先 `origin/main`，合并 / 发布前记得 `git push`。
+- [ ] **发布前准备**：生成并备份正式 release keystore，在仓库 Secrets 配置 `ECHO_APK_KEYSTORE_BASE64` / 密码 / 别名；首次正式发布前同步修改 `appId` 与 GitHub 仓库地址。
+- [ ] **界面组件测试补充**：为 `AddDeviceModal`（配对码 / 下载卡片）、`RecentView`（「重连中…」状态）等补充组件测试。

@@ -35,6 +35,29 @@ describe('安全与 Android 兼容性配置', () => {
     expect(manifest).not.toContain('android:screenOrientation="portrait"');
   });
 
+  it('Android 使用前台服务与 WifiLock 保活，切后台 / 息屏时不断开连接', () => {
+    const manifest = read('android/AndroidManifest.xml');
+    for (const permission of [
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE',
+      'android.permission.POST_NOTIFICATIONS',
+      'android.permission.WAKE_LOCK',
+    ]) {
+      expect(manifest).toContain(permission);
+    }
+    expect(manifest).toContain('android:name=".EchoKeepAliveService"');
+    expect(manifest).toContain('android:foregroundServiceType="connectedDevice"');
+
+    const service = read('android/src/com/echo/phone/EchoKeepAliveService.java');
+    expect(service).toContain('startForeground');
+    expect(service).toContain('createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF');
+    expect(service).toContain('START_STICKY');
+
+    const activity = read('android/src/com/echo/phone/MainActivity.java');
+    expect(activity).toContain('startForegroundService');
+    expect(activity).toContain('startKeepAliveService()');
+  });
+
   it('Android 实现包含 TLS、配对令牌、图标按需传输、指数退避与刘海屏适配', () => {
     const java = read('android/src/com/echo/phone/MainActivity.java');
     expect(java).toContain('SSLContext.getInstance("TLS")');

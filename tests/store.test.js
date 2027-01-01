@@ -337,6 +337,19 @@ describe('devices store 最近投屏重连与自动恢复', () => {
     expect(state.reconnecting.d1).toBeUndefined();
   });
 
+  it('ADB 混合在线设备：提示确认无线调试，不主动发起 TCP 重连', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
+
+    listeners.devices([makeDevice('a1', { name: 'ADB 手机', via: 'adb', casting: ['com.a'] })]);
+    listeners.devices([]);
+    expect(state.recent[0].via).toBe('adb');
+
+    reconnect(state.recent[0]);
+    expect(api.connect).not.toHaveBeenCalled();
+    expect(toasts.map((item) => item.message).some((text) => text.includes('无线调试'))).toBe(true);
+  });
+
   it('设备已在线时重连只提示并选中，不重复下发连接', async () => {
     const fake = createFakeConnection();
     const { state, listeners, reconnect, api, toasts } = await loadStore(fake);

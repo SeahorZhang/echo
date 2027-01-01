@@ -28,6 +28,25 @@ const { state, connectDiscovered, connectManual } = useDevices();
 const manualIp = ref('');
 const manualInput = ref(null);
 
+// 自动无线调试（ADB 保活）状态提示：由主进程在 Echo App 连接后自动尝试，无需用户选择连接方式
+const adbAutoHint = computed(() => {
+  const scrcpyState = state.scrcpy;
+  if (!scrcpyState) {
+    return '';
+  }
+  if (scrcpyState.available === false) {
+    return scrcpyState.error || '内置 adb 不可用';
+  }
+  const auto = scrcpyState.adbAuto;
+  if (auto?.status === 'connected') {
+    return `已自动连接无线调试${auto.address ? `：${auto.address}` : ''}`;
+  }
+  if (auto?.status === 'failed') {
+    return '暂未发现无线调试服务：请确认手机已开启无线调试并完成过配对';
+  }
+  return 'Echo App 连接后将自动尝试无线调试';
+});
+
 // 用 uqr 生成真实的配对二维码（内容来自主进程的本机局域网地址与端口）
 const qrSvg = computed(() => {
   const qrText = state.info?.qrText;
@@ -154,6 +173,26 @@ function submitManual() {
               {{ state.info.pairingCode }}
             </span>
             <span v-else class="shrink-0 font-mono text-sm text-muted">— — —</span>
+          </div>
+
+          <div class="mt-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5">
+            <p class="text-xs font-semibold">后台保活（自动无线调试）</p>
+            <p class="mt-1 text-[11px] leading-relaxed text-muted">
+              手机 App 连接后，电脑会自动通过 ADB 无线调试保持设备在线：即使 App
+              退到后台或断开，投屏画面与设备也不会掉线，无需选择连接方式。若自动连接未成功，请确认手机已开启
+              开发者选项 → 无线调试（首次需在手机端完成一次配对）。
+            </p>
+            <p
+              v-if="adbAutoHint"
+              class="mt-1 text-[10px]"
+              :class="
+                state.scrcpy?.adbAuto?.status === 'failed' || state.scrcpy?.available === false
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-muted'
+              "
+            >
+              {{ adbAutoHint }}
+            </p>
           </div>
 
           <div class="mt-4">

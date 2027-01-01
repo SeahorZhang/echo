@@ -54,4 +54,16 @@ contextBridge.exposeInMainWorld('echo', {
       return () => ipcRenderer.removeListener('connection:error', listener);
     },
   },
+  // 视频画面：由 scrcpy 提供，按投屏状态自动启动 / 关闭窗口
+  scrcpy: {
+    getStatus: () => ipcRenderer.invoke('scrcpy:get-status'),
+    refresh: () => ipcRenderer.invoke('scrcpy:refresh'),
+    start: (device, appId, appName) => ipcRenderer.invoke('scrcpy:start', device, appId, appName),
+    stop: (deviceId, appId) => ipcRenderer.invoke('scrcpy:stop', deviceId, appId),
+    onState: (callback) => {
+      const listener = (_event, status) => callback(status);
+      ipcRenderer.on('scrcpy:state', listener);
+      return () => ipcRenderer.removeListener('scrcpy:state', listener);
+    },
+  },
 });

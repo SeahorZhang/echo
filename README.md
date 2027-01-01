@@ -21,20 +21,21 @@ Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上�
 
 ## 技术栈
 
-| 类别     | 选型                                                 |
-| -------- | ---------------------------------------------------- |
-| 桌面框架 | Electron 45                                          |
-| 界面框架 | Vue 3（单文件组件）                                  |
-| 组件库   | reka-ui（Dialog / Select / Tooltip 无头组件）        |
-| 图标     | @iconify/vue（离线注册 @iconify-json/lucide 图标集） |
-| 动画     | motion-v（视图切换、弹窗、胶囊、轻提示动效）         |
-| 二维码   | uqr（扫码连接配对码）                                |
-| 构建工具 | electron-vite 6 + Vite 8                             |
-| 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb）   |
-| 自动更新 | electron-updater 6（GitHub Releases 发布源）         |
-| 样式方案 | Tailwind CSS v4（@tailwindcss/vite 插件）            |
-| 代码规范 | Prettier 3 + prettier-plugin-tailwindcss             |
-| 包管理   | pnpm                                                 |
+| 类别     | 选型                                                                          |
+| -------- | ----------------------------------------------------------------------------- |
+| 桌面框架 | Electron 45                                                                   |
+| 界面框架 | Vue 3（单文件组件）                                                           |
+| 组件库   | reka-ui（Dialog / Select / Tooltip 无头组件）                                 |
+| 图标     | @iconify/vue（离线注册 @iconify-json/lucide 图标集）                          |
+| 动画     | motion-v（视图切换、弹窗、胶囊、轻提示动效）                                  |
+| 二维码   | uqr（扫码连接配对码）                                                         |
+| 构建工具 | electron-vite 6 + Vite 8                                                      |
+| 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb）                            |
+| 自动更新 | electron-updater 6（GitHub Releases 发布源）                                  |
+| 视频画面 | scrcpy 4+（项目自带 scrcpy / adb 与动态库，独立画面窗口，按投屏状态自动启停） |
+| 样式方案 | Tailwind CSS v4（@tailwindcss/vite 插件）                                     |
+| 代码规范 | Prettier 3 + prettier-plugin-tailwindcss                                      |
+| 包管理   | pnpm                                                                          |
 
 ## 环境要求
 
@@ -84,8 +85,9 @@ echo/
 │   ├── main/
 │   │   ├── index.js          # 主进程入口：创建窗口、生命周期、外链处理
 │   │   ├── updater.js        # 自动更新：electron-updater 检查 / 下载 / 安装与状态推送
+│   │   ├── scrcpy.js         # 视频画面：探测 scrcpy / adb、匹配 adb 序列号、按投屏状态启动 / 关闭 scrcpy 窗口
 │   │   └── connection/       # 手机连接服务：TCP 服务与主动连接、UDP 局域网发现、手机端下载与信息页、协议
-│   │       ├── manager.js    # 会话管理（TLS 鉴权、hello 握手、图标按需缓存、心跳超时、投屏指令转发）、HTTP 下载 / 信息页服务与 IPC
+│   │       ├── manager.js    # 会话管理（TLS 鉴权、hello 握手、图标按需缓存、设备档案、ADB 混合在线、投屏指令转发）、HTTP 下载 / 信息页服务与 IPC
 │   │       ├── mobile-page.js# 手机端网页（扫码后在手机浏览器打开，仅下载 Android App 与展示连接信息）
 │   │       ├── protocol.js   # 换行分隔 JSON 消息编解码与流式解析
 │   │       ├── utils.js      # 端口约定、本机局域网 IP 与子网广播地址
@@ -105,10 +107,12 @@ echo/
 │           └── data/         # App 图标配色工具
 ├── android/                  # Android 手机端 App（纯 Java，无 Gradle）、资源、清单与 build.sh
 │   └── assets/               # 打包进 APK 的 TLS 证书（echo-tls.crt）与 PKCS12 私钥库（echo-tls.p12）
-├── tests/                    # Vitest 自动化测试（协议、连接服务、store、组件、版本与协议文档同步）
+├── tests/                    # Vitest 自动化测试（协议、连接服务、store、组件、版本、图标、scrcpy 与协议文档同步）
+├── vendor/scrcpy/            # 项目自带的视频组件（<platform>-<arch>/：scrcpy、adb、scrcpy-server、lib/*.dylib），用户电脑无需安装
 ├── scripts/
 │   ├── mock-phone.mjs        # 模拟手机端脚本：无真机联调连接、投屏指令与状态上报
 │   ├── render-icons.sh       # 图标渲染脚本：从 icon.svg 生成桌面端 PNG 与 Android ic_launcher.png
+│   ├── bundle-scrcpy.mjs     # 内置视频组件打包脚本：提取 scrcpy / scrcpy-server / 动态库并下载 adb 到 vendor/scrcpy
 │   └── version.mjs           # 版本号统一脚本：package.json / AndroidManifest.xml / tag 校验与更新
 ├── build/
 │   ├── after-pack.mjs        # afterPack 钩子：未配置证书时为 macOS 产物补整包 ad-hoc 签名
@@ -145,6 +149,34 @@ echo/
 >
 > 历史版本中通过网页接入的「最近投屏」记录（`via=web`）点击「重新投屏」时会提示网页已不再支持投屏，请在手机安装 App 后重新连接。
 
+### 视频画面（scrcpy）
+
+视频连接统一使用 **scrcpy**：Echo 负责设备连接、应用列表与投屏状态，画面的采集、编码、传输、解码与渲染由 scrcpy 完成（当前以独立窗口呈现）。
+
+- **项目自带，无需电脑安装**：`vendor/scrcpy/<platform>-<arch>/` 已内置 `scrcpy`、`adb`、`scrcpy-server` 及重写为 `@loader_path` 并 ad-hoc 签名的动态库（当前仓库包含 `darwin-arm64`，约 44MB；打包后位于 `resources/scrcpy/`）。应用运行时只使用这些内置二进制，不读取系统 PATH 中安装的 scrcpy / adb；仅在开发调试时可用 `ECHO_SCRCPY_PATH` / `ECHO_ADB_PATH` 临时覆盖。
+- **重新生成内置组件**：在装有 scrcpy 的开发机执行 `pnpm bundle:scrcpy`（macOS 会提取本机 scrcpy 与依赖库、从 Google platform-tools 下载或复用本地 adb，并校验产物不引用 Homebrew 路径且可独立运行）。
+- **手机侧要求**：手机仍需开启 **USB 调试**（USB 连接）或 **无线调试**（`adb devices` 中已连接，序列号形如 `<手机IP>:<端口>`），这是 Android 系统对 adb 连接的要求。
+- **设备匹配**：`src/main/scrcpy.js` 通过 `adb devices -l` 匹配 Echo 手机：优先 `<手机IP>:<端口>` 无线调试序列号，其次机型名（`model:`），仅一台 adb 设备时直接兜底；无法匹配时界面提示确认 USB / 无线调试。
+- **按 App 创建虚拟屏幕**：每个投屏 App 启动一个独立 scrcpy 窗口，并使用 `--new-display` 创建虚拟屏幕、`--start-app=+<包名>` 在该虚拟屏幕上启动 App（不会镜像手机主屏幕，也不影响手机当前前台 App）：
+  `scrcpy --serial=<序列号> --window-title="Echo · <设备名> · <App 名>" --stay-awake --no-audio --new-display --start-app=+<App 包名>`；
+  取消某个 App 投屏时只关闭它的窗口；设备断开时关闭该设备全部窗口。手动「打开窗口」会为缺失的投屏 App 补齐窗口（没有投屏 App 时回退为整机镜像窗口）。`CastStage` 的「画面连接」行显示已打开的虚拟屏幕窗口数量 / 启动中 / 错误状态，支持「打开窗口」「关闭窗口」；内置组件缺失或异常时 `CastView` 给出提示与「重新检测」按钮。
+- **限制与后续**：当前每个 App 的虚拟屏幕由独立 scrcpy 窗口呈现，尚未嵌入 Echo 窗口；`--new-display` 依赖设备系统支持（Android 15+）；手机未开启 adb 调试时 Echo 的局域网连接、应用列表与投屏状态仍可用，仅不显示视频画面。其他平台（Windows / Linux）的内置二进制与内嵌画面见 ROADMAP。
+
+### 无线调试（ADB）混合在线（自动，无需选择连接方式）
+
+为解决 Android 将 Echo App 切到后台 / 息屏后被系统限制导致连接断开的问题，桌面端会在 Echo App 连接后**自动**通过项目内置 adb 建立无线调试连接，不需要用户选择连接方式或输入地址：
+
+1. **正常用 Echo App 连接**：扫码 / 局域网自动发现 / 手动 IP 均可，连接流程与以前完全一致。
+2. **自动尝试 ADB**：Echo App 握手成功（以及后续心跳周期，按 15 秒节流）时，主进程自动调用 `scrcpy.autoConnect`：
+   - 若已有匹配的 adb 设备（按 `<手机IP>:<端口>` 或机型名）直接标记已连接；
+   - 否则执行 `adb mdns services`，查找该手机 IP 的 `_adb-tls-connect._tcp` 无线调试服务地址并 `adb connect <IP>:<端口>`；
+   - 未发现 mDNS 服务时回退尝试 `<IP>:5555`（曾执行过 `adb tcpip 5555` 的设备）；
+   - 失败时静默记录状态并按 15 秒节流重试，不弹错、不影响 Echo 连接。
+3. **混合在线**：Echo App 在线时以 App 会话为准；当 App 退到后台、被系统限制或断开时，若 adb 仍在线，桌面端自动把设备转为 `via=adb` 维持在线——保留最近一次同步的应用列表与图标缓存、当前投屏状态，scrcpy 虚拟屏幕窗口继续运行，界面顶行显示「ADB 保活」标记，不会触发断开提示与最近投屏记录。
+4. **档案与图标缓存**：Echo App 每次同步的设备信息与应用列表持久化到 `userData/device-profiles.json`，图标缓存在 `userData/icon-cache.json`；即使 Echo App 断开后才连上 adb，也会按档案恢复设备、应用列表与图标。Echo App 回到前台重新握手后继承 ADB 期间的投屏状态，不重复出现设备。
+5. **断开**：在电脑端断开该设备会同时执行 `adb disconnect` 并停止 scrcpy 窗口；adb 断开且无 Echo App 会话时设备才会移除。「最近投屏」中 `via=adb` 的记录点击「重新投屏」会提示确认手机已开启无线调试并在电脑端保持 ADB 连接。
+6. **唯一前提与限制**：手机需在开发者选项开启「无线调试」并**曾与电脑完成一次配对**（Android 11+ 系统限制：配对码在手机端系统弹窗中输入，App 无法自动开启或代替配对）；完成一次配对后，后续均由桌面端自动发现并连接，无需再操作。添加设备弹窗只显示「后台保活（自动无线调试）」状态提示，不提供手动连接方式选择。应用列表 / 图标仍依赖 Echo App 至少同步过一次（纯 ADB 应用枚举见 ROADMAP）。
+
 ### 鉴权与传输加密
 
 - **配对码**：桌面端每次启动生成 6 位数字配对码，显示在「添加手机」弹窗中；配对码只通过主进程 IPC 提供给桌面界面，不会出现在未鉴权的 `/api/info` 接口中。
@@ -161,7 +193,7 @@ echo/
 
 ### 重连体验
 
-- **手机端**：断线后按 1s、2s、4s、8s、16s、30s（上限）指数退避自动重连，状态卡片显示「未连接，N 秒后重连（第 N 次）…」；连接成功或手动点击「连接」后重置退避计数；需要配对时暂停自动重连并提示输入配对码。
+- **手机端**：前台服务 + WifiLock 保活，切到其他 App（如 scrcpy 投屏画面）或息屏时保持连接；断线后按 1s、2s、4s、8s、16s、30s（上限）指数退避自动重连，状态卡片显示「未连接，N 秒后重连（第 N 次）…」；连接成功或手动点击「连接」后重置退避计数；需要配对时暂停自动重连并提示输入配对码。
 - **桌面端**：「最近投屏」点击「重新投屏」后按钮进入「重连中…」禁用状态，设备上线或收到 `connection:error` 后清除，8 秒未连上会提示超时。
 
 ### Android 兼容性
@@ -169,6 +201,7 @@ echo/
 - **广播接收**：Android 端持有 `WifiManager.MulticastLock`（需 `CHANGE_WIFI_MULTICAST_STATE` 权限）提高部分厂商 ROM 下的局域网广播接收成功率；同时每 3 秒向全局与各网卡子网广播地址发送 `echo-phone`，即使手机收不到电脑的 `echo-host`，电脑端也能在「局域网发现」列表看到手机并主动连入；仍保留手动输入 IP 兜底。
 - **桌面端广播**：`echo-host` 同时发往 `255.255.255.255` 与各网卡子网定向广播地址。
 - **横竖屏与刘海屏**：Manifest 不再锁定竖屏，通过 `configChanges` 在旋转时重建界面而不重建 Activity（保持连接与后台线程），横屏采用左右两栏布局（左：状态与连接，右：应用列表）；通过 `WindowInsets` 与 `DisplayCutout` 安全区为状态栏、导航栏与刘海屏留出内边距，并设置浅色状态栏 / 导航栏配色。
+- **后台保活**：Android 端启动 `EchoKeepAliveService` 前台服务（`foregroundServiceType="connectedDevice"` + 常驻通知）并持有 `WifiManager.WIFI_MODE_FULL_HIGH_PERF` WifiLock；scrcpy 启动投屏 App 使 Echo 切到后台、或息屏时，系统不会冻结连接线程或让 Wi-Fi 休眠，关闭 scrcpy 镜像窗口也不会断开 Echo 连接。
 
 ### 协议（桌面端与 Android 手机端）
 
@@ -207,32 +240,34 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 - **Prettier**：`pnpm format` 格式化全项目，`pnpm format:check` 仅校验。`prettier-plugin-tailwindcss` 会按 Tailwind 推荐的类名顺序自动排序，并读取 `tailwindStylesheet` 指向的入口以识别自定义工具类。
 - **深色模式**：Tailwind v4 默认使用 `prefers-color-scheme` 媒体查询，模板已使用 `dark:` 变体适配系统主题；如需手动切换，可在 `app.css` 中启用 `@custom-variant dark`。
 
-| 命令                 | 说明                                                                    |
-| -------------------- | ----------------------------------------------------------------------- |
-| `pnpm dev`           | 启动开发模式（HMR）                                                     |
-| `pnpm build`         | 构建 `out/` 下的主进程 / 预加载 / 渲染产物                              |
-| `pnpm test`          | 运行 Vitest 自动化测试                                                  |
-| `pnpm test:watch`    | 监听模式运行测试                                                        |
-| `pnpm icons`         | 从 `src/assets/img/icon.svg` 重新生成各端 PNG 图标（需 `rsvg-convert`） |
-| `pnpm format`        | 使用 Prettier 格式化项目（含类名排序）                                  |
-| `pnpm format:check`  | 检查格式是否符合规范                                                    |
-| `pnpm version:check` | 校验桌面端 / Android / tag 版本号是否一致                               |
-| `pnpm version:set`   | 同时设置桌面端与 Android 版本号                                         |
-| `pnpm version:bump`  | 递增版本号（`patch` / `minor` / `major`）                               |
+| 命令                 | 说明                                                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `pnpm dev`           | 启动开发模式（HMR）                                                                                                |
+| `pnpm build`         | 构建 `out/` 下的主进程 / 预加载 / 渲染产物                                                                         |
+| `pnpm test`          | 运行 Vitest 自动化测试                                                                                             |
+| `pnpm test:watch`    | 监听模式运行测试                                                                                                   |
+| `pnpm icons`         | 从 `src/assets/img/icon.svg` 重新生成各端 PNG 图标（需 `rsvg-convert`）                                            |
+| `pnpm bundle:scrcpy` | 重新生成 `vendor/scrcpy/<platform>-<arch>/` 内置 scrcpy / adb（macOS 需本机已安装 scrcpy，adb 自动下载或复用本地） |
+| `pnpm format`        | 使用 Prettier 格式化项目（含类名排序）                                                                             |
+| `pnpm format:check`  | 检查格式是否符合规范                                                                                               |
+| `pnpm version:check` | 校验桌面端 / Android / tag 版本号是否一致                                                                          |
+| `pnpm version:set`   | 同时设置桌面端与 Android 版本号                                                                                    |
+| `pnpm version:bump`  | 递增版本号（`patch` / `minor` / `major`）                                                                          |
 
 ## 自动化测试
 
 测试基于 Vitest + happy-dom + `@vue/test-utils`，配置见 `vitest.config.mjs`，用例位于 `tests/`：
 
-| 文件                    | 覆盖内容                                                                                                                                                                                                                                                                                                                      |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                                                                             |
-| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                                                                                             |
-| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实 TLS 服务，覆盖配对码 / 会话令牌鉴权与持久化、图标按需请求与本地缓存（含 `iconVersion` 变化与重连免重复请求）、`status` 增量补丁、`device` / `apps` / `ping`、重复设备重连、投屏指令与回报、HTTP 手机端网页、`/api/info`、`/icon.png` 与 `/app.apk`、UDP 发现、主动外连与断开 |
-| `store.test.js`         | `stores/devices.js`：设备同步与图标增量合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、重连中状态与失败清理、投屏 / 名称与包名搜索 / 手动连接操作与提示                                                                                   |
-| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                                                                                  |
-| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                                                                                |
-| `icons.test.js`         | 项目图标统一：`render-icons.sh` 以 `icon.svg` 为源、桌面端侧边栏 / 设置页引用图标、手机端网页 `/icon.png` 与打包资源、Android 图标与标题 Logo 均使用同一图标                                                                                                                                                                  |
+| 文件                    | 覆盖内容                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                                                                                                                                        |
+| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                                                                                                                                                        |
+| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实 TLS 服务，覆盖配对码 / 会话令牌鉴权与持久化、图标按需请求与本地缓存、ADB 混合在线（设备上线回调、Echo 断开后由 ADB 维持设备 / 投屏 / 缓存、重连继承投屏、设备档案恢复）、`status` 增量补丁、`device` / `apps` / `ping`、重复设备重连、投屏指令与回报、HTTP 手机端网页、`/api/info`、`/icon.png` 与 `/app.apk`、UDP 发现、主动外连与断开 |
+| `store.test.js`         | `stores/devices.js`：设备同步与图标增量合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、重连中状态与失败清理、投屏 / 名称与包名搜索 / 手动连接操作与提示                                                                                                                                              |
+| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                                                                                                                                             |
+| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                                                                                                                                           |
+| `icons.test.js`         | 项目图标统一：`render-icons.sh` 以 `icon.svg` 为源、桌面端侧边栏 / 设置页引用图标、手机端网页 `/icon.png` 与打包资源、Android 图标与标题 Logo 均使用同一图标                                                                                                                                                                                                                             |
+| `scrcpy.test.js`        | 视频画面：`scrcpy.js` 版本 / adb 设备解析、IP / 机型 / 单设备序列号匹配、虚拟屏幕启动参数（`--new-display --start-app=+pkg`）、多 App 独立窗口与按 App 关闭、异常退出保留错误状态、ADB 自动无线调试（mDNS 发现、5555 回退、节流重试、已匹配免尝试）、手动配对 / 连接 / 断开接口、内置二进制与打包配置                                                                                    |
 
 组件测试通过 `vitest.config.mjs` 的别名将 `@iconify/vue`、`motion-v` 替换为 `tests/stubs/` 下的轻量桩，不依赖网络与动画 API。运行 `pnpm test` 即可执行全部用例（约 1 秒）。
 

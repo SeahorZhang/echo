@@ -33,7 +33,12 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { startConnection, stopConnection } from '../src/main/connection/manager';
+import {
+  setDeviceOnlineHandler,
+  startConnection,
+  stopConnection,
+  syncAdbDevices,
+} from '../src/main/connection/manager';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
 const tlsDir = path.join(process.cwd(), 'src/main/connection/tls');
@@ -683,6 +688,176 @@ describe('图标按需传输与本地缓存', () => {
 
     second.end();
     await waitFor(() => !lastPush('connection:devices')?.some((item) => item.id === 'icon-2'));
+  });
+});
+
+describe('无线调试（ADB）混合连接', () => {
+  it('Echo 会话断开后由 ADB 维持设备在线，保留应用缓存、投屏状态与图标', async () => {
+    try {
+      const client = createTcpClient(ports.tcp);
+      client.send(
+        helloPayload('adb-1', {
+          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+        }),
+      );
+      await client.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => lastPush('connection:devices')?.some((item) => item.id === 'adb-1'));
+      await waitFor(() => lastPush('connection:icons')?.icons?.['com.a']);
+
+      invoke('devices:cast', 'adb-1', 'com.a', true);
+      await waitFor(() =>
+        lastPush('connection:devices')
+          ?.find((item) => item.id === 'adb-1')
+          ?.casting.includes('com.a'),
+      );
+
+      // 模拟手机已通过无线调试（adb）连接：地址 127.0.0.1 与入站会话地址一致
+      syncAdbDevices([{ serial: '127.0.0.1:5555', model: 'Pixel_9' }]);
+      // Echo App 会话在线时以会话为准，不产生重复设备
+      expect(invoke('devices:list').filter((item) => item.id === 'adb-1')).toHaveLength(1);
+      expect(invoke('devices:list').find((item) => item.id === 'adb-1').via).toBe('app');
+
+      // Echo App 退后台 / 断开：转为 ADB 混合在线，设备不消失、投屏状态保留
+      client.end();
+      await waitFor(
+        () => invoke('devices:list').find((item) => item.id === 'adb-1')?.via === 'adb',
+      );
+      const device = invoke('devices:list').find((item) => item.id === 'adb-1');
+      expect(device).toMatchObject({
+        via: 'adb',
+        status: 'connected',
+        casting: ['com.a'],
+        adbSerial: '127.0.0.1:5555',
+      });
+      expect(device.apps.map((app) => app.id)).toEqual(['com.a']);
+      expect(invoke('connection:get-icons')['adb-1']).toEqual({
+        'com.a': 'data:image/png;base64,AAAA',
+      });
+
+      // 无 Echo 会话时仍可操作投屏（由 scrcpy 虚拟屏幕窗口呈现）
+      invoke('devices:cast', 'adb-1', 'com.a', false);
+      await waitFor(
+        () => invoke('devices:list').find((item) => item.id === 'adb-1')?.casting.length === 0,
+      );
+      invoke('devices:cast', 'adb-1', 'com.a', true);
+      await waitFor(() =>
+        invoke('devices:list')
+          .find((item) => item.id === 'adb-1')
+          ?.casting.includes('com.a'),
+      );
+
+      // adb 断开且无 Echo 会话：设备移除
+      syncAdbDevices([]);
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'adb-1'));
+    } finally {
+      syncAdbDevices([]);
+    }
+  });
+
+  it('Echo 会话重连时继承 ADB 期间的投屏状态，不重复出现设备', async () => {
+    try {
+      const first = createTcpClient(ports.tcp);
+      first.send(
+        helloPayload('adb-2', {
+          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+        }),
+      );
+      const welcome = await first.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => lastPush('connection:devices')?.some((item) => item.id === 'adb-2'));
+      invoke('devices:cast', 'adb-2', 'com.a', true);
+      await waitFor(() =>
+        lastPush('connection:devices')
+          ?.find((item) => item.id === 'adb-2')
+          ?.casting.includes('com.a'),
+      );
+
+      syncAdbDevices([{ serial: '127.0.0.1:5556', model: 'Pixel_9' }]);
+      first.end();
+      await waitFor(
+        () => invoke('devices:list').find((item) => item.id === 'adb-2')?.via === 'adb',
+      );
+
+      // Echo App 回到前台重新握手（令牌免配对）：继承投屏状态
+      const second = createTcpClient(ports.tcp);
+      second.send(
+        helloPayload('adb-2', {
+          token: welcome.token,
+          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+        }),
+      );
+      await second.waitFor((message) => message.type === 'welcome');
+      await waitFor(
+        () => invoke('devices:list').find((item) => item.id === 'adb-2')?.via === 'app',
+      );
+      const devices = invoke('devices:list').filter((item) => item.id === 'adb-2');
+      expect(devices).toHaveLength(1);
+      expect(devices[0].casting).toEqual(['com.a']);
+
+      // 再次断开 Echo App：adb 仍在线，继续转为 ADB 混合在线
+      second.end();
+      await waitFor(
+        () => invoke('devices:list').find((item) => item.id === 'adb-2')?.via === 'adb',
+      );
+      // adb 也断开后才移除设备
+      syncAdbDevices([]);
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'adb-2'));
+    } finally {
+      syncAdbDevices([]);
+    }
+  });
+
+  it('Echo App 连接后触发设备上线回调，供主进程自动尝试无线调试连接', async () => {
+    const seen = [];
+    setDeviceOnlineHandler((device) => seen.push(device));
+    try {
+      const client = createTcpClient(ports.tcp);
+      client.send(helloPayload('online-1'));
+      await client.waitFor((message) => message.type === 'welcome');
+      await waitFor(() =>
+        seen.some((device) => device.id === 'online-1' && device.address === '127.0.0.1'),
+      );
+      client.end();
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'online-1'));
+    } finally {
+      setDeviceOnlineHandler(null);
+    }
+  });
+
+  it('Echo 会话断开后重新连上 ADB，可用设备档案与图标缓存恢复设备', async () => {
+    try {
+      const client = createTcpClient(ports.tcp);
+      client.send(
+        helloPayload('adb-3', {
+          device: { name: 'Pixel 9' },
+          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+        }),
+      );
+      await client.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => lastPush('connection:devices')?.some((item) => item.id === 'adb-3'));
+      await waitFor(() => lastPush('connection:icons')?.icons?.['com.a']);
+
+      // Echo App 断开且此时 adb 未连接：设备移除，但设备档案与图标缓存已持久化
+      client.end();
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'adb-3'));
+      const profiles = JSON.parse(
+        fs.readFileSync(path.join(harness.userData, 'device-profiles.json'), 'utf8'),
+      );
+      expect(profiles['adb-3'].apps.map((app) => app.id)).toEqual(['com.a']);
+
+      // 随后 adb 连接上同一台手机：按设备档案恢复设备与应用列表
+      syncAdbDevices([{ serial: '127.0.0.1:5557', model: 'Pixel_9' }]);
+      const restored = invoke('devices:list').find((item) => item.id === 'adb-3');
+      expect(restored).toMatchObject({ via: 'adb', status: 'connected' });
+      expect(restored.apps.map((app) => app.id)).toEqual(['com.a']);
+      expect(invoke('connection:get-icons')['adb-3']).toEqual({
+        'com.a': 'data:image/png;base64,AAAA',
+      });
+
+      syncAdbDevices([]);
+      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'adb-3'));
+    } finally {
+      syncAdbDevices([]);
+    }
   });
 });
 

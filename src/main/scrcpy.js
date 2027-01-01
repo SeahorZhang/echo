@@ -1,0 +1,681 @@
+import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * scrcpy 视频画面管理（主进程，不依赖 electron 以便单元测试）。
+ *
+ * 视频连接统一使用项目自带的 scrcpy 与 adb（vendor/scrcpy/<platform>-<arch>/，打包后位于 resources/scrcpy/）：
+ *  - 不依赖电脑本地安装 scrcpy / adb；仅在开发调试时可用 ECHO_SCRCPY_PATH / ECHO_ADB_PATH 覆盖
+ *  - 通过 `adb devices -l` 匹配 Echo 设备（优先 IP:port 无线调试序列号，其次机型名，单设备直接匹配）
+ *  - 每个投屏 App 启动一个独立 scrcpy 窗口，并通过 `--new-display --start-app=+<包名>` 创建虚拟屏幕，
+ *    只显示该 App 而不是镜像整机；停止投屏该 App 时关闭对应窗口
+ *  - 状态（available / error / 每个窗口的会话）通过 onChange 推送给主进程再转发到渲染层
+ */
+
+/** 解析 `scrcpy --version` 输出中的版本号 */
+export function parseScrcpyVersion(output) {
+  const match = /scrcpy\s+([\d.]+)/i.exec(String(output ?? ''));
+  return match ? match[1] : '';
+}
+
+/** 解析 `adb version` 输出中的版本号 */
+export function parseAdbVersion(output) {
+  const match = /version\s+([\d.]+)/i.exec(String(output ?? ''));
+  return match ? match[1] : '';
+}
+
+/** 解析 `adb devices -l` 输出，仅保留状态为 device 的设备 */
+export function parseAdbDevices(output) {
+  const devices = [];
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('List of devices') || trimmed.startsWith('*')) {
+      continue;
+    }
+    const [serial, status, ...rest] = trimmed.split(/\s+/);
+    if (!serial || status !== 'device') {
+      continue;
+    }
+    const modelPart = rest.find((part) => part.startsWith('model:'));
+    devices.push({ serial, model: modelPart ? modelPart.slice('model:'.length) : '' });
+  }
+  return devices;
+}
+
+/** 将 Echo 设备匹配到 adb 序列号：优先 IP:port，其次机型名，最后单设备兜底 */
+export function matchAdbSerial(device, adbDevices) {
+  const devices = Array.isArray(adbDevices) ? adbDevices : [];
+  if (!devices.length) {
+    return null;
+  }
+  const host = String(device?.address ?? '').trim();
+  if (host) {
+    const byHost = devices.find(
+      (item) => item.serial === host || item.serial.startsWith(`${host}:`),
+    );
+    if (byHost) {
+      return byHost.serial;
+    }
+    const normalizedName = String(device?.name ?? '')
+      .replace(/\s+/g, '_')
+      .toLowerCase();
+    if (normalizedName) {
+      const byModel = devices.find(
+        (item) => item.model && item.model.toLowerCase() === normalizedName,
+      );
+      if (byModel) {
+        return byModel.serial;
+      }
+    }
+  }
+  return devices.length === 1 ? devices[0].serial : null;
+}
+
+/**
+ * 解析 `adb mdns services` 输出，查找指定手机 IP 的无线调试连接地址（ip:port）。
+ * 优先匹配 `_adb-tls-connect._tcp` 服务（Android 11+ 无线调试），否则回退任意匹配 IP 的地址。
+ */
+export function parseMdnsServiceForHost(output, host) {
+  const targetHost = String(host ?? '').trim();
+  if (!targetHost) {
+    return '';
+  }
+  let fallback = '';
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    const match = /(\d{1,3}(?:\.\d{1,3}){3}):(\d+)/.exec(line);
+    if (!match || match[1] !== targetHost) {
+      continue;
+    }
+    const target = `${match[1]}:${match[2]}`;
+    if (line.includes('_adb-tls-connect._tcp')) {
+      return target;
+    }
+    if (!fallback) {
+      fallback = target;
+    }
+  }
+  return fallback;
+}
+
+/** 会话 key：每个投屏 App 一个独立窗口 / 虚拟屏幕；无 appId 时为整机镜像会话 */
+export function scrcpySessionKey(deviceId, appId) {
+  return appId ? `${deviceId}::${appId}` : String(deviceId ?? '');
+}
+
+/**
+ * 构造 scrcpy 启动参数：指定序列号、窗口标题、保持唤醒、关闭音频。
+ * 打开 App 时使用 `--new-display` 创建虚拟屏幕，并通过 `--start-app=+<包名>` 在该虚拟屏幕上启动 App
+ * （`+` 前缀会先强制停止该 App 再启动，确保它运行在独立虚拟屏幕而不是手机主屏幕）。
+ */
+export function buildScrcpyArgs(device, serial, appId, appName) {
+  const title = ['Echo', device?.name || 'Android', appName].filter(Boolean).join(' · ');
+  const args = [`--serial=${serial}`, `--window-title=${title}`, '--stay-awake', '--no-audio'];
+  if (appId) {
+    args.push('--new-display', `--start-app=+${appId}`);
+  }
+  return args;
+}
+
+export function createScrcpyManager({
+  spawn = nodeSpawn,
+  spawnSync = nodeSpawnSync,
+  env = process.env,
+  platform = process.platform,
+  bundleDirs = [],
+  onChange = () => {},
+} = {}) {
+  const state = {
+    available: false,
+    scrcpyPath: '',
+    adbPath: '',
+    scrcpyServerPath: '',
+    version: '',
+    adbVersion: '',
+    error: '',
+    adbDevices: [],
+    // 自动无线调试连接状态（Echo App 连接后在后台自动尝试 adb 连接，无需用户选择）
+    adbAuto: { status: 'idle', host: '', address: '', message: '' },
+    // sessionKey -> session（每个投屏 App 一个窗口；无 appId 时为整机镜像）
+    sessions: {},
+  };
+  // sessionKey -> ChildProcess
+  const children = new Map();
+  // host -> 上次自动尝试时间（避免高频重试）
+  const autoAttempts = new Map();
+  const AUTO_ADB_RETRY_MS = 15000;
+
+  function snapshot() {
+    const sessions = {};
+    for (const [key, value] of Object.entries(state.sessions)) {
+      sessions[key] = { ...value };
+    }
+    return { ...state, adbDevices: state.adbDevices.map((item) => ({ ...item })), sessions };
+  }
+
+  function emit() {
+    try {
+      onChange(snapshot());
+    } catch {
+      // 状态回调异常不影响主流程
+    }
+  }
+
+  function setSession(key, session) {
+    state.sessions = { ...state.sessions, [key]: session };
+    emit();
+  }
+
+  function updateSession(key, patch) {
+    const current = state.sessions[key];
+    if (!current) {
+      return;
+    }
+    state.sessions = { ...state.sessions, [key]: { ...current, ...patch } };
+    emit();
+  }
+
+  function removeSession(key) {
+    if (!state.sessions[key]) {
+      return;
+    }
+    const next = { ...state.sessions };
+    delete next[key];
+    state.sessions = next;
+    emit();
+  }
+
+  function run(file, args, timeout = 4000) {
+    try {
+      const result = spawnSync(file, args, {
+        encoding: 'utf8',
+        timeout,
+        env: { ...env, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
+      });
+      return {
+        ok: result?.status === 0,
+        stdout: String(result?.stdout ?? ''),
+        stderr: String(result?.stderr ?? ''),
+      };
+    } catch (error) {
+      return { ok: false, stdout: '', stderr: String(error?.message ?? error) };
+    }
+  }
+
+  function resolveBinary(envKey, name) {
+    const override = env[envKey];
+    if (override) {
+      try {
+        fs.accessSync(override, fs.constants.X_OK);
+        return { path: override, dir: path.dirname(override) };
+      } catch {
+        // 覆盖路径不可用时继续查找项目自带目录
+      }
+    }
+    for (const dir of bundleDirs) {
+      const candidate = path.join(dir, name);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return { path: candidate, dir };
+      } catch {
+        // 继续查找下一个内置目录
+      }
+    }
+    return { path: '', dir: '' };
+  }
+
+  /** 重新探测项目内置的 scrcpy / adb、版本与当前 adb 设备列表 */
+  function refresh() {
+    const scrcpyBin = resolveBinary('ECHO_SCRCPY_PATH', 'scrcpy');
+    const adbBin = resolveBinary('ECHO_ADB_PATH', 'adb');
+    const scrcpyPath = scrcpyBin.path;
+    const adbPath = adbBin.path;
+    state.scrcpyPath = scrcpyPath;
+    state.adbPath = adbPath;
+    state.version = '';
+    state.adbVersion = '';
+    state.adbDevices = [];
+    state.scrcpyServerPath = '';
+    if (scrcpyBin.dir) {
+      const serverCandidate = path.join(scrcpyBin.dir, 'scrcpy-server');
+      if (fs.existsSync(serverCandidate)) {
+        state.scrcpyServerPath = serverCandidate;
+      }
+    }
+    let error = '';
+
+    if (!scrcpyPath) {
+      error = '未找到内置 scrcpy，请确认应用安装包完整（开发环境执行 pnpm bundle:scrcpy）';
+    } else {
+      const result = run(scrcpyPath, ['--version']);
+      if (result.ok) {
+        state.version = parseScrcpyVersion(result.stdout || result.stderr);
+      } else {
+        error = `scrcpy 无法执行：${result.stderr.trim() || '未知错误'}`;
+      }
+    }
+
+    if (!adbPath) {
+      error = error || '未找到内置 adb，请确认应用安装包完整（开发环境执行 pnpm bundle:scrcpy）';
+    } else {
+      const result = run(adbPath, ['version']);
+      if (result.ok) {
+        state.adbVersion = parseAdbVersion(result.stdout);
+      }
+    }
+
+    if (scrcpyPath && adbPath && !error) {
+      const result = run(adbPath, ['devices', '-l']);
+      if (result.ok) {
+        state.adbDevices = parseAdbDevices(result.stdout);
+      } else {
+        error = `adb devices 执行失败：${result.stderr.trim() || '未知错误'}`;
+      }
+    }
+
+    state.available = Boolean(scrcpyPath && adbPath && !error);
+    state.error = error;
+    emit();
+    return snapshot();
+  }
+
+  function start(device, appId, appName) {
+    const deviceId = device?.id ? String(device.id) : '';
+    if (!deviceId) {
+      return { ok: false, error: '缺少设备 ID' };
+    }
+    const id = appId ? String(appId) : null;
+    const key = scrcpySessionKey(deviceId, id);
+    const baseSession = {
+      key,
+      deviceId,
+      deviceName: device.name ?? '',
+      appId: id,
+      appName: appName ?? '',
+    };
+    if (!state.scrcpyPath || !state.adbPath) {
+      refresh();
+    }
+    if (!state.scrcpyPath || !state.adbPath) {
+      const message = state.error || '未检测到 scrcpy / adb';
+      setSession(key, {
+        ...baseSession,
+        status: 'error',
+        error: message,
+        serial: '',
+        pid: null,
+        startedAt: Date.now(),
+      });
+      return { ok: false, error: message };
+    }
+    const existing = state.sessions[key];
+    if (
+      existing &&
+      (existing.status === 'starting' || existing.status === 'running') &&
+      children.has(key)
+    ) {
+      return { ok: true, session: { ...existing } };
+    }
+
+    const serial = matchAdbSerial(device, state.adbDevices);
+    if (!serial) {
+      const message = state.adbDevices.length
+        ? '未找到与该手机匹配的 adb 设备，请确认已开启 USB 调试或无线调试'
+        : '未检测到已连接的 adb 设备，请开启手机 USB 调试或无线调试';
+      setSession(key, {
+        ...baseSession,
+        status: 'error',
+        error: message,
+        serial: '',
+        pid: null,
+        startedAt: Date.now(),
+      });
+      return { ok: false, error: message };
+    }
+
+    const args = buildScrcpyArgs(device, serial, id, appName);
+    let child;
+    try {
+      child = spawn(state.scrcpyPath, args, {
+        env: {
+          ...env,
+          ADB: state.adbPath,
+          ...(state.scrcpyServerPath ? { SCRCPY_SERVER_PATH: state.scrcpyServerPath } : {}),
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      const message = `scrcpy 启动失败：${error?.message ?? error}`;
+      setSession(key, {
+        ...baseSession,
+        status: 'error',
+        error: message,
+        serial,
+        pid: null,
+        startedAt: Date.now(),
+      });
+      return { ok: false, error: message };
+    }
+
+    children.set(key, child);
+    setSession(key, {
+      ...baseSession,
+      serial,
+      status: 'starting',
+      pid: child.pid ?? null,
+      error: '',
+      startedAt: Date.now(),
+    });
+
+    let stderrTail = '';
+    child.stdout?.on?.('data', () => {});
+    child.stderr?.on?.('data', (chunk) => {
+      stderrTail = `${stderrTail}${chunk.toString()}`.slice(-800);
+    });
+    child.once?.('spawn', () => {
+      if (children.get(key) === child) {
+        updateSession(key, { status: 'running' });
+      }
+    });
+    child.once?.('error', (error) => {
+      if (children.get(key) !== child) {
+        return;
+      }
+      children.delete(key);
+      updateSession(key, {
+        status: 'error',
+        error: `scrcpy 启动失败：${error?.message ?? error}`,
+      });
+    });
+    child.once?.('exit', (code, signal) => {
+      if (children.get(key) !== child) {
+        return;
+      }
+      children.delete(key);
+      if (!state.sessions[key]) {
+        return;
+      }
+      if (code === 0) {
+        removeSession(key);
+        return;
+      }
+      const detail = stderrTail.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
+      updateSession(key, {
+        status: 'error',
+        error: `scrcpy 已退出（${code ?? signal ?? '未知原因'}）${detail ? `：${detail}` : ''}`,
+      });
+    });
+
+    return { ok: true, session: { ...state.sessions[key] } };
+  }
+
+  function stopSession(key) {
+    const child = children.get(key);
+    if (child) {
+      children.delete(key);
+      try {
+        child.kill();
+      } catch {
+        // 进程可能已退出
+      }
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // 进程可能已退出
+        }
+      }, 2000);
+      timer.unref?.();
+      removeSession(key);
+      return true;
+    }
+    if (state.sessions[key]) {
+      removeSession(key);
+      return true;
+    }
+    return false;
+  }
+
+  /** 停止会话：传 appId 时只关闭该 App 的窗口，否则关闭该设备的全部 scrcpy 窗口 */
+  function stop(deviceId, appId) {
+    const id = String(deviceId ?? '');
+    if (!id) {
+      return { ok: false, error: '缺少设备 ID' };
+    }
+    if (appId) {
+      return stopSession(scrcpySessionKey(id, String(appId)))
+        ? { ok: true }
+        : { ok: false, error: '该 App 没有运行中的 scrcpy 窗口' };
+    }
+    let stopped = false;
+    for (const [key, session] of Object.entries(state.sessions)) {
+      if (session.deviceId === id) {
+        stopped = stopSession(key) || stopped;
+      }
+    }
+    for (const key of [...children.keys()]) {
+      if (key === id || key.startsWith(`${id}::`)) {
+        stopped = stopSession(key) || stopped;
+      }
+    }
+    return stopped ? { ok: true } : { ok: false, error: '该设备没有运行中的 scrcpy 会话' };
+  }
+
+  /** 跟随设备投屏状态：为每个投屏 App 启动独立虚拟屏幕窗口，取消投屏 / 设备断开时关闭对应窗口 */
+  function syncDevice(device) {
+    if (!device?.id) {
+      return;
+    }
+    const deviceId = String(device.id);
+    const casting = Array.isArray(device.casting) ? device.casting : [];
+    const wanted = new Set(casting);
+
+    // 关闭已不再投屏的 App 窗口（含整机镜像会话）
+    for (const [key, session] of Object.entries(state.sessions)) {
+      if (session.deviceId !== deviceId) {
+        continue;
+      }
+      if (!session.appId || !wanted.has(session.appId)) {
+        stopSession(key);
+      }
+    }
+
+    for (const appId of casting) {
+      const key = scrcpySessionKey(deviceId, appId);
+      const existing = state.sessions[key];
+      if (existing && ['starting', 'running'].includes(existing.status) && children.has(key)) {
+        continue;
+      }
+      if (existing?.status === 'error') {
+        // 保留错误状态等待用户手动重试或取消投屏，避免反复弹窗
+        continue;
+      }
+      const app = (device.apps ?? []).find((item) => item.id === appId);
+      start(device, appId, app?.name ?? '');
+    }
+  }
+
+  function ensureAdb() {
+    if (!state.adbPath) {
+      refresh();
+    }
+    return state.adbPath;
+  }
+
+  /** 无线调试配对：adb pair <配对地址> <6 位配对码>（Android 11+ 开发者选项 → 无线调试） */
+  function pair(address, code) {
+    const adbPath = ensureAdb();
+    if (!adbPath) {
+      return { ok: false, error: state.error || '未找到内置 adb' };
+    }
+    const target = String(address ?? '').trim();
+    const pairingCode = String(code ?? '').trim();
+    if (!target || !pairingCode) {
+      return { ok: false, error: '请输入配对地址与 6 位配对码' };
+    }
+    const result = run(adbPath, ['pair', target, pairingCode], 15000);
+    const output = `${result.stdout}\n${result.stderr}`.trim();
+    const ok = result.ok && /Successfully paired/i.test(output);
+    return {
+      ok,
+      message: output,
+      error: ok ? '' : output || '配对失败，请确认配对地址与配对码',
+    };
+  }
+
+  /** 连接无线调试地址（adb connect ip:端口），随后刷新 adb 设备列表并推送状态 */
+  function connect(address) {
+    const adbPath = ensureAdb();
+    if (!adbPath) {
+      return { ok: false, error: state.error || '未找到内置 adb' };
+    }
+    const target = String(address ?? '').trim();
+    if (!target) {
+      return { ok: false, error: '请输入无线调试地址（IP:端口）' };
+    }
+    const result = run(adbPath, ['connect', target], 10000);
+    const output = `${result.stdout}\n${result.stderr}`.trim();
+    const ok =
+      result.ok &&
+      /connected to|already connected/i.test(output) &&
+      !/failed|unable|cannot/i.test(output);
+    refresh();
+    return { ok, message: output, error: ok ? '' : output || '连接失败，请确认手机无线调试已开启' };
+  }
+
+  /** 断开无线调试连接（adb disconnect），随后刷新 adb 设备列表 */
+  function disconnect(address) {
+    const adbPath = ensureAdb();
+    if (!adbPath) {
+      return { ok: false, error: state.error || '未找到内置 adb' };
+    }
+    const target = String(address ?? '').trim();
+    if (!target) {
+      return { ok: false, error: '缺少要断开的 adb 地址' };
+    }
+    const result = run(adbPath, ['disconnect', target], 5000);
+    const output = `${result.stdout}\n${result.stderr}`.trim();
+    refresh();
+    return { ok: result.ok, message: output, error: result.ok ? '' : output || '断开失败' };
+  }
+
+  function setAutoStatus(next) {
+    const prev = state.adbAuto;
+    if (
+      prev.status === next.status &&
+      prev.host === next.host &&
+      prev.address === next.address &&
+      prev.message === next.message
+    ) {
+      return;
+    }
+    state.adbAuto = next;
+    emit();
+  }
+
+  function isConnectOutputOk(output) {
+    return /connected to|already connected/i.test(output) && !/failed|unable|cannot/i.test(output);
+  }
+
+  /**
+   * 自动无线调试连接：Echo App 连接后由主进程在后台调用，无需用户手动选择或输入地址。
+   * 1. 已存在匹配的 adb 设备直接标记已连接；
+   * 2. 通过 `adb mdns services` 发现该手机 IP 的无线调试服务并 `adb connect`；
+   * 3. 未发现时尝试兼容端口 `<IP>:5555`（已执行过 adb tcpip 5555 的设备）。
+   * 失败时静默记录状态并按 15 秒节流重试，不弹出错误、不影响 Echo App 连接。
+   */
+  function autoConnect(device) {
+    const host = String(device?.address ?? '').trim();
+    if (!host) {
+      return { ok: false, error: '缺少手机 IP' };
+    }
+    const adbPath = ensureAdb();
+    if (!adbPath) {
+      return { ok: false, error: state.error || '未找到内置 adb' };
+    }
+    const matched = matchAdbSerial(device, state.adbDevices);
+    if (matched) {
+      setAutoStatus({ status: 'connected', host, address: matched, message: '' });
+      return { ok: true, address: matched };
+    }
+    const now = Date.now();
+    if (now - (autoAttempts.get(host) ?? 0) < AUTO_ADB_RETRY_MS) {
+      return { ok: false, skipped: true };
+    }
+    autoAttempts.set(host, now);
+
+    // 先刷新一次 adb 设备列表：Android 无线调试经 mDNS 自动重连的设备可能已在列表中，
+    // 避免再次 adb connect 产生重复 transport
+    const listed = run(adbPath, ['devices', '-l'], 3000);
+    if (listed.ok) {
+      const current = parseAdbDevices(listed.stdout);
+      const changed = JSON.stringify(current) !== JSON.stringify(state.adbDevices);
+      state.adbDevices = current;
+      const matchedNow = matchAdbSerial(device, state.adbDevices);
+      if (matchedNow) {
+        if (changed) {
+          emit();
+        }
+        setAutoStatus({ status: 'connected', host, address: matchedNow, message: '' });
+        return { ok: true, address: matchedNow };
+      }
+      if (changed) {
+        emit();
+      }
+    }
+
+    const mdns = run(adbPath, ['mdns', 'services'], 4000);
+    if (mdns.ok) {
+      const target = parseMdnsServiceForHost(`${mdns.stdout}\n${mdns.stderr}`, host);
+      if (target) {
+        const result = run(adbPath, ['connect', target], 8000);
+        const output = `${result.stdout}\n${result.stderr}`.trim();
+        if (isConnectOutputOk(output)) {
+          refresh();
+          const serial = matchAdbSerial(device, state.adbDevices) || target;
+          setAutoStatus({ status: 'connected', host, address: serial, message: '' });
+          return { ok: true, address: serial };
+        }
+      }
+    }
+
+    const legacyTarget = `${host}:5555`;
+    const legacy = run(adbPath, ['connect', legacyTarget], 5000);
+    const legacyOutput = `${legacy.stdout}\n${legacy.stderr}`.trim();
+    if (isConnectOutputOk(legacyOutput)) {
+      refresh();
+      const serial = matchAdbSerial(device, state.adbDevices) || legacyTarget;
+      setAutoStatus({ status: 'connected', host, address: serial, message: '' });
+      return { ok: true, address: serial };
+    }
+
+    setAutoStatus({ status: 'failed', host, address: '', message: '未发现无线调试服务' });
+    return { ok: false, error: '未发现无线调试服务' };
+  }
+
+  function getStatus() {
+    return snapshot();
+  }
+
+  function stopAll() {
+    for (const key of [...children.keys()]) {
+      stopSession(key);
+    }
+    for (const key of Object.keys(state.sessions)) {
+      removeSession(key);
+    }
+  }
+
+  return {
+    refresh,
+    getStatus,
+    start,
+    stop,
+    syncDevice,
+    stopAll,
+    pair,
+    connect,
+    disconnect,
+    autoConnect,
+  };
+}

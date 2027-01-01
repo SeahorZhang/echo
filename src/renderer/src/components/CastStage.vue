@@ -12,7 +12,26 @@ const props = defineProps({
   },
 });
 
-const { runAction, toggleApp } = useDevices();
+const { state, runAction, toggleApp, startScrcpy, stopScrcpy } = useDevices();
+
+// 当前设备的 scrcpy 画面会话（每个投屏 App 一个虚拟屏幕窗口，按 deviceId 过滤）
+const deviceSessions = computed(() =>
+  Object.values(state.scrcpy?.sessions ?? {}).filter(
+    (session) => session.deviceId === props.device.id,
+  ),
+);
+const runningSessions = computed(() =>
+  deviceSessions.value.filter((session) => session.status === 'running'),
+);
+const startingSessions = computed(() =>
+  deviceSessions.value.filter((session) => session.status === 'starting'),
+);
+const errorSession = computed(
+  () => deviceSessions.value.find((session) => session.status === 'error') ?? null,
+);
+const scrcpyActive = computed(
+  () => startingSessions.value.length > 0 || runningSessions.value.length > 0,
+);
 
 const stageLabel = computed(() => {
   if (props.device.status !== 'connected') return '正在连接手机';
@@ -48,6 +67,13 @@ const orDash = (value) => value ?? '—';
       <span v-else class="chip bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
         <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
         已连接
+      </span>
+      <span
+        v-if="device.via === 'adb'"
+        class="chip bg-accent/10 text-accent"
+        title="Echo App 已退后台，设备通过无线调试（ADB）保持在线"
+      >
+        ADB 保活
       </span>
 
       <!-- 当前连接方式（只展示实际使用的一种） -->
@@ -130,6 +156,62 @@ const orDash = (value) => value ?? '—';
               : '等待手机端提供已安装的 App 列表'
         }}
       </p>
+    </div>
+
+    <!-- 视频画面：由 scrcpy 提供独立窗口，随投屏状态自动启动 / 关闭 -->
+    <div
+      class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line/70 pt-2 text-[11px] text-muted"
+    >
+      <Icon icon="lucide:monitor-play" class="h-3.5 w-3.5 shrink-0" />
+      <span class="font-medium text-[#16181d] dark:text-[#e8ecf3]">画面连接</span>
+      <span class="rounded bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+        scrcpy
+      </span>
+
+      <span
+        v-if="startingSessions.length"
+        class="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400"
+      >
+        <Icon icon="lucide:loader-circle" class="h-3 w-3 animate-spin" />
+        正在创建虚拟屏幕并打开 scrcpy 窗口…
+      </span>
+      <span
+        v-else-if="runningSessions.length"
+        class="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+        已打开 {{ runningSessions.length }} 个虚拟屏幕窗口
+      </span>
+      <span v-else-if="errorSession" class="text-amber-600 dark:text-amber-400">
+        {{ errorSession.error || 'scrcpy 启动失败' }}
+      </span>
+      <span
+        v-else-if="state.scrcpy?.available === false"
+        class="text-amber-600 dark:text-amber-400"
+      >
+        {{ state.scrcpy.error || '未找到内置 scrcpy / adb' }}
+      </span>
+      <span v-else-if="device.casting.length">scrcpy 窗口已关闭，可点击「打开窗口」重新打开</span>
+      <span v-else>选择 App 后自动为每个 App 创建虚拟屏幕窗口</span>
+
+      <div class="ml-auto flex shrink-0 items-center gap-1">
+        <button
+          v-if="!scrcpyActive"
+          type="button"
+          class="btn-secondary h-7 px-2.5 text-[11px]"
+          @click="startScrcpy(device)"
+        >
+          打开窗口
+        </button>
+        <button
+          v-if="deviceSessions.length"
+          type="button"
+          class="btn-secondary h-7 px-2.5 text-[11px]"
+          @click="stopScrcpy(device)"
+        >
+          关闭窗口
+        </button>
+      </div>
     </div>
   </article>
 </template>

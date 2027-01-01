@@ -28,6 +28,9 @@ extraResources:
     filter:
       - server.crt
       - server.key
+  # 项目自带的 scrcpy / adb / scrcpy-server / 动态库（不依赖用户电脑本地安装）
+  - from: vendor/scrcpy
+    to: scrcpy
 
 # 未配置 Developer ID 证书时的 macOS ad-hoc 签名兜底（见 build/after-pack.mjs）
 afterPack: ./build/after-pack.mjs

@@ -1,0 +1,573 @@
+// @vitest-environment node
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildScrcpyArgs,
+  createScrcpyManager,
+  matchAdbSerial,
+  parseAdbDevices,
+  parseAdbVersion,
+  parseMdnsServiceForHost,
+  parseScrcpyVersion,
+  scrcpySessionKey,
+} from '../src/main/scrcpy';
+
+const ADB_DEVICES_OUTPUT = `List of devices attached
+192.168.1.20:5555      device product:pixel model:Pixel_9 device:pixel transport_id:1
+R58M12345              unauthorized usb:1-1 transport_id:2
+emulator-5554          device product:sdk model:sdk_gphone64_arm64 device:emu64xa transport_id:3
+`;
+
+function makeFakeSpawnSync(output = ADB_DEVICES_OUTPUT) {
+  return vi.fn((_file, args) => {
+    if (args.includes('--version')) {
+      return {
+        status: 0,
+        stdout: 'scrcpy 4.0 <https://github.com/Genymobile/scrcpy>\nDependencies...\n',
+        stderr: '',
+      };
+    }
+    if (args[0] === 'version') {
+      return {
+        status: 0,
+        stdout: 'Android Debug Bridge version 1.0.41\nVersion 35.0.2-12345678\n',
+        stderr: '',
+      };
+    }
+    if (args[0] === 'devices') {
+      return { status: 0, stdout: output, stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: 'unexpected args' };
+  });
+}
+
+function makeFakeChild() {
+  const child = new EventEmitter();
+  child.pid = 4321;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = vi.fn(() => {
+    child.emit('exit', 0, 'SIGTERM');
+    return true;
+  });
+  return child;
+}
+
+// 使用真实存在的可执行文件路径作为覆盖，配合假的 spawn / spawnSync，避免依赖本机安装
+const FAKE_ENV = {
+  PATH: '',
+  ECHO_SCRCPY_PATH: process.execPath,
+  ECHO_ADB_PATH: process.execPath,
+};
+
+function createManager(overrides = {}) {
+  const child = overrides.child ?? makeFakeChild();
+  const spawn = overrides.spawn ?? vi.fn(() => child);
+  const spawnSync = overrides.spawnSync ?? makeFakeSpawnSync(overrides.adbOutput);
+  const onChange = overrides.onChange ?? vi.fn();
+  const manager = createScrcpyManager({
+    spawn,
+    spawnSync,
+    env: overrides.env ?? FAKE_ENV,
+    platform: 'freebsd',
+    onChange,
+  });
+  return { manager, child, spawn, spawnSync, onChange };
+}
+
+const DEVICE = {
+  id: 'd1',
+  name: 'Pixel 9',
+  address: '192.168.1.20',
+  casting: ['com.a', 'com.b'],
+  apps: [
+    { id: 'com.a', name: '应用 A' },
+    { id: 'com.b', name: '应用 B' },
+  ],
+};
+
+describe('scrcpy 参数与 adb 解析', () => {
+  it('解析版本号与 adb 设备列表（忽略未授权设备）', () => {
+    expect(parseScrcpyVersion('scrcpy 4.0 <https://github.com/Genymobile/scrcpy>')).toBe('4.0');
+    expect(parseScrcpyVersion('')).toBe('');
+    expect(parseAdbVersion('Android Debug Bridge version 1.0.41')).toBe('1.0.41');
+    expect(parseAdbDevices(ADB_DEVICES_OUTPUT)).toEqual([
+      { serial: '192.168.1.20:5555', model: 'Pixel_9' },
+      { serial: 'emulator-5554', model: 'sdk_gphone64_arm64' },
+    ]);
+  });
+
+  it('按 IP:port、机型名与单设备依次匹配 adb 序列号', () => {
+    const devices = parseAdbDevices(ADB_DEVICES_OUTPUT);
+    // 无线调试：序列号为 <手机 IP>:<端口>
+    expect(matchAdbSerial({ address: '192.168.1.20', name: '其他名称' }, devices)).toBe(
+      '192.168.1.20:5555',
+    );
+    // 机型名匹配（空格归一化为下划线，忽略大小写）
+    expect(matchAdbSerial({ address: '192.168.1.99', name: 'Pixel 9' }, devices)).toBe(
+      '192.168.1.20:5555',
+    );
+    // 多个设备且无法匹配时返回 null
+    expect(matchAdbSerial({ address: '192.168.1.99', name: '未知手机' }, devices)).toBeNull();
+    // 只有一个 adb 设备时直接兜底
+    expect(matchAdbSerial({ address: '192.168.1.99', name: '未知手机' }, [devices[0]])).toBe(
+      '192.168.1.20:5555',
+    );
+    expect(matchAdbSerial({ address: '192.168.1.20' }, [])).toBeNull();
+  });
+
+  it('解析 adb mdns services 输出，优先匹配目标手机 IP 的无线调试服务', () => {
+    const output = `List of discovered mdns services
+adb-abc._adb-tls-connect._tcp	192.168.1.20:37000
+adb-def._adb-tls-connect._tcp	192.168.1.30:38000
+`;
+    expect(parseMdnsServiceForHost(output, '192.168.1.20')).toBe('192.168.1.20:37000');
+    expect(parseMdnsServiceForHost(output, '192.168.1.30')).toBe('192.168.1.30:38000');
+    expect(parseMdnsServiceForHost(output, '192.168.1.99')).toBe('');
+    expect(parseMdnsServiceForHost('', '192.168.1.20')).toBe('');
+  });
+
+  it('打开 App 时使用 --new-display 创建虚拟屏幕并在其中启动 App', () => {
+    expect(
+      buildScrcpyArgs({ name: '小米 15' }, '192.168.1.20:5555', 'com.demo.douyin', '抖音'),
+    ).toEqual([
+      '--serial=192.168.1.20:5555',
+      '--window-title=Echo · 小米 15 · 抖音',
+      '--stay-awake',
+      '--no-audio',
+      '--new-display',
+      '--start-app=+com.demo.douyin',
+    ]);
+    // 未指定 App（整机镜像）时不创建虚拟屏幕
+    expect(buildScrcpyArgs({ name: '小米 15' }, 'serial-1', null)).toEqual([
+      '--serial=serial-1',
+      '--window-title=Echo · 小米 15',
+      '--stay-awake',
+      '--no-audio',
+    ]);
+    expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
+    expect(scrcpySessionKey('d1', 'com.a')).toBe('d1::com.a');
+    expect(scrcpySessionKey('d1', null)).toBe('d1');
+  });
+});
+
+describe('scrcpy 管理器', () => {
+  it('刷新时探测 scrcpy / adb 版本与 adb 设备列表', () => {
+    const { manager, onChange } = createManager();
+    const status = manager.refresh();
+    expect(status).toMatchObject({
+      available: true,
+      scrcpyPath: process.execPath,
+      adbPath: process.execPath,
+      version: '4.0',
+      adbVersion: '1.0.41',
+      error: '',
+    });
+    expect(status.adbDevices).toHaveLength(2);
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it('优先使用项目内置 scrcpy / adb / scrcpy-server，不依赖系统 PATH', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-bundle-'));
+    try {
+      fs.symlinkSync(process.execPath, path.join(dir, 'scrcpy'));
+      fs.symlinkSync(process.execPath, path.join(dir, 'adb'));
+      fs.writeFileSync(path.join(dir, 'scrcpy-server'), 'fake-server');
+      const children = [makeFakeChild(), makeFakeChild()];
+      const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
+      const manager = createScrcpyManager({
+        spawn,
+        spawnSync: makeFakeSpawnSync(),
+        env: { PATH: '' },
+        platform: 'freebsd',
+        bundleDirs: [dir],
+        onChange: vi.fn(),
+      });
+      const status = manager.refresh();
+      expect(status).toMatchObject({
+        available: true,
+        scrcpyPath: path.join(dir, 'scrcpy'),
+        adbPath: path.join(dir, 'adb'),
+        scrcpyServerPath: path.join(dir, 'scrcpy-server'),
+        version: '4.0',
+        adbVersion: '1.0.41',
+      });
+
+      manager.syncDevice(DEVICE);
+      expect(spawn).toHaveBeenCalledTimes(2);
+      const options = spawn.mock.calls[0][2];
+      expect(options.env.ADB).toBe(path.join(dir, 'adb'));
+      expect(options.env.SCRCPY_SERVER_PATH).toBe(path.join(dir, 'scrcpy-server'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('未找到内置 scrcpy 时返回不可用状态，启动会话记录错误但不抛异常', () => {
+    const { manager } = createManager({ env: { PATH: '' } });
+    const status = manager.refresh();
+    expect(status.available).toBe(false);
+    expect(status.error).toContain('scrcpy');
+
+    const result = manager.start(DEVICE, 'com.a', '应用 A');
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('scrcpy');
+    expect(manager.getStatus().sessions['d1::com.a']).toMatchObject({
+      status: 'error',
+      deviceId: 'd1',
+      appId: 'com.a',
+    });
+  });
+
+  it('为每个投屏 App 创建独立虚拟屏幕窗口，取消投屏只关闭对应窗口', () => {
+    const children = [makeFakeChild(), makeFakeChild()];
+    const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
+    const { manager } = createManager({ spawn });
+    manager.refresh();
+
+    // 两个投屏 App → 两个独立 scrcpy 进程，各自使用 --new-display 创建虚拟屏幕
+    manager.syncDevice(DEVICE);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[0][0]).toBe(process.execPath);
+    expect(spawn.mock.calls[0][1]).toEqual([
+      '--serial=192.168.1.20:5555',
+      '--window-title=Echo · Pixel 9 · 应用 A',
+      '--stay-awake',
+      '--no-audio',
+      '--new-display',
+      '--start-app=+com.a',
+    ]);
+    expect(spawn.mock.calls[1][1]).toEqual([
+      '--serial=192.168.1.20:5555',
+      '--window-title=Echo · Pixel 9 · 应用 B',
+      '--stay-awake',
+      '--no-audio',
+      '--new-display',
+      '--start-app=+com.b',
+    ]);
+    expect(manager.getStatus().sessions['d1::com.a']).toMatchObject({
+      status: 'starting',
+      serial: '192.168.1.20:5555',
+      appId: 'com.a',
+      appName: '应用 A',
+      pid: 4321,
+    });
+    expect(manager.getStatus().sessions['d1::com.b']).toMatchObject({
+      status: 'starting',
+      appId: 'com.b',
+      appName: '应用 B',
+    });
+
+    children[0].emit('spawn');
+    children[1].emit('spawn');
+    expect(manager.getStatus().sessions['d1::com.a'].status).toBe('running');
+    expect(manager.getStatus().sessions['d1::com.b'].status).toBe('running');
+
+    // 投屏列表未变化：不重复启动
+    manager.syncDevice(DEVICE);
+    expect(spawn).toHaveBeenCalledTimes(2);
+
+    // 取消 com.b：只关闭 com.b 的窗口，com.a 保留
+    manager.syncDevice({ ...DEVICE, casting: ['com.a'] });
+    expect(children[1].kill).toHaveBeenCalled();
+    expect(children[0].kill).not.toHaveBeenCalled();
+    expect(manager.getStatus().sessions['d1::com.b']).toBeUndefined();
+    expect(manager.getStatus().sessions['d1::com.a'].status).toBe('running');
+
+    // 停止全部投屏：关闭剩余窗口
+    manager.syncDevice({ ...DEVICE, casting: [] });
+    expect(children[0].kill).toHaveBeenCalled();
+    expect(manager.getStatus().sessions).toEqual({});
+  });
+
+  it('scrcpy 异常退出时保留错误状态，不自动反复重启；取消后重新投屏可再次启动', () => {
+    const children = [makeFakeChild(), makeFakeChild()];
+    const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
+    const { manager } = createManager({ spawn });
+    manager.refresh();
+    const single = { ...DEVICE, casting: ['com.a'] };
+
+    manager.syncDevice(single);
+    const first = children[0];
+    first.stderr.write('ERROR: Could not find device\n');
+    first.emit('exit', 1, null);
+    const session = manager.getStatus().sessions['d1::com.a'];
+    expect(session.status).toBe('error');
+    expect(session.error).toContain('scrcpy 已退出');
+    expect(session.error).toContain('ERROR: Could not find device');
+
+    // 投屏状态未变化时不会自动重启
+    manager.syncDevice(single);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    // 取消投屏清除错误状态，再次投屏重新启动
+    manager.syncDevice({ ...single, casting: [] });
+    expect(manager.getStatus().sessions['d1::com.a']).toBeUndefined();
+    manager.syncDevice(single);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(manager.getStatus().sessions['d1::com.a'].status).toBe('starting');
+  });
+
+  it('找不到匹配的 adb 设备时给出明确错误提示', () => {
+    const { manager } = createManager({
+      adbOutput: `List of devices attached\nserial-a device model:A\nserial-b device model:B\n`,
+    });
+    manager.refresh();
+    const result = manager.start(DEVICE, 'com.a', '应用 A');
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('未找到与该手机匹配的 adb 设备');
+
+    const { manager: emptyManager } = createManager({
+      adbOutput: 'List of devices attached\n',
+    });
+    emptyManager.refresh();
+    const empty = emptyManager.start(DEVICE, 'com.a', '应用 A');
+    expect(empty.ok).toBe(false);
+    expect(empty.error).toContain('未检测到已连接的 adb 设备');
+  });
+
+  it('ADB 无线调试配对 / 连接 / 断开并刷新 adb 设备列表', () => {
+    let devicesOutput = 'List of devices attached\n';
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return {
+          status: 0,
+          stdout: 'scrcpy 4.0 <https://github.com/Genymobile/scrcpy>',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'pair') {
+        return { status: 0, stdout: `Successfully paired to ${args[1]} [guid=abc]`, stderr: '' };
+      }
+      if (args[0] === 'connect') {
+        devicesOutput = `List of devices attached\n${args[1]}\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n`;
+        return { status: 0, stdout: `connected to ${args[1]}`, stderr: '' };
+      }
+      if (args[0] === 'disconnect') {
+        devicesOutput = 'List of devices attached\n';
+        return { status: 0, stdout: `disconnected ${args[1]}`, stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: devicesOutput, stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected args' };
+    });
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+
+    const paired = manager.pair('192.168.1.20:37123', '123456');
+    expect(paired.ok).toBe(true);
+    expect(spawnSync).toHaveBeenCalledWith(
+      process.execPath,
+      ['pair', '192.168.1.20:37123', '123456'],
+      expect.objectContaining({ timeout: 15000 }),
+    );
+
+    const connected = manager.connect('192.168.1.20:37000');
+    expect(connected.ok).toBe(true);
+    expect(manager.getStatus().adbDevices).toEqual([
+      { serial: '192.168.1.20:37000', model: 'Pixel_9' },
+    ]);
+
+    const disconnected = manager.disconnect('192.168.1.20:37000');
+    expect(disconnected.ok).toBe(true);
+    expect(manager.getStatus().adbDevices).toEqual([]);
+
+    // 参数校验与失败提示
+    expect(manager.pair('', '').ok).toBe(false);
+    expect(manager.connect('').ok).toBe(false);
+    expect(manager.disconnect('').ok).toBe(false);
+  });
+
+  it('Echo App 连接后自动按 mDNS 发现无线调试地址并 adb connect，无需手动输入', () => {
+    let devicesOutput = 'List of devices attached\n';
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return {
+          status: 0,
+          stdout: 'scrcpy 4.0 <https://github.com/Genymobile/scrcpy>',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'mdns') {
+        return {
+          status: 0,
+          stdout:
+            'List of discovered mdns services\nadb-abc._adb-tls-connect._tcp\t192.168.1.20:37000\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'connect' && args[1] === '192.168.1.20:37000') {
+        devicesOutput =
+          'List of devices attached\n192.168.1.20:37000\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n';
+        return { status: 0, stdout: 'connected to 192.168.1.20:37000', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: devicesOutput, stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'failed' };
+    });
+    const onChange = vi.fn();
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange,
+    });
+    manager.refresh();
+
+    const device = { id: 'd1', name: 'Pixel 9', address: '192.168.1.20' };
+    const result = manager.autoConnect(device);
+    expect(result).toMatchObject({ ok: true, address: '192.168.1.20:37000' });
+    expect(manager.getStatus().adbDevices).toEqual([
+      { serial: '192.168.1.20:37000', model: 'Pixel_9' },
+    ]);
+    expect(manager.getStatus().adbAuto).toMatchObject({
+      status: 'connected',
+      host: '192.168.1.20',
+      address: '192.168.1.20:37000',
+    });
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it('自动连接在 mDNS 无结果时回退 5555 端口，失败时静默并节流重试', () => {
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'mdns') {
+        return { status: 0, stdout: 'List of discovered mdns services\n', stderr: '' };
+      }
+      if (args[0] === 'connect') {
+        return { status: 1, stdout: '', stderr: `failed to connect to ${args[1]}` };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: 'List of devices attached\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+    const device = { id: 'd2', name: 'Pixel 9', address: '192.168.1.21' };
+
+    const first = manager.autoConnect(device);
+    expect(first.ok).toBe(false);
+    expect(spawnSync).toHaveBeenCalledWith(
+      process.execPath,
+      ['connect', '192.168.1.21:5555'],
+      expect.anything(),
+    );
+    expect(manager.getStatus().adbAuto.status).toBe('failed');
+
+    // 15 秒节流窗口内不重复尝试
+    const callsBefore = spawnSync.mock.calls.length;
+    const second = manager.autoConnect(device);
+    expect(second).toMatchObject({ ok: false, skipped: true });
+    expect(spawnSync.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('已存在匹配的 adb 设备时自动连接直接标记已连接，不再执行 mdns / connect', () => {
+    const spawnSync = makeFakeSpawnSync(
+      'List of devices attached\n192.168.1.20:5555\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n',
+    );
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+    const result = manager.autoConnect({ id: 'd1', name: 'Pixel 9', address: '192.168.1.20' });
+    expect(result).toMatchObject({ ok: true, address: '192.168.1.20:5555' });
+    expect(spawnSync.mock.calls.some((call) => call[1][0] === 'mdns')).toBe(false);
+    expect(spawnSync.mock.calls.some((call) => call[1][0] === 'connect')).toBe(false);
+  });
+
+  it('手动 start / stop 与 stopAll 管理会话生命周期（含整机镜像回退）', () => {
+    const children = [makeFakeChild(), makeFakeChild(), makeFakeChild()];
+    const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
+    const { manager } = createManager({ spawn });
+    manager.refresh();
+
+    // 指定 App：虚拟屏幕窗口
+    expect(manager.start(DEVICE, 'com.b', '应用 B').ok).toBe(true);
+    expect(spawn.mock.calls[0][1]).toEqual(
+      expect.arrayContaining(['--new-display', '--start-app=+com.b']),
+    );
+    // 不指定 App：整机镜像窗口（不创建虚拟屏幕）
+    expect(manager.start(DEVICE, null).ok).toBe(true);
+    expect(spawn.mock.calls[1][1]).not.toContain('--new-display');
+    expect(manager.getStatus().sessions).toHaveProperty('d1');
+    expect(manager.getStatus().sessions).toHaveProperty('d1::com.b');
+
+    // 按 App 停止
+    expect(manager.stop('d1', 'com.b').ok).toBe(true);
+    expect(manager.getStatus().sessions['d1::com.b']).toBeUndefined();
+    expect(manager.getStatus().sessions.d1).toBeDefined();
+    expect(manager.stop('d1', 'com.b').ok).toBe(false);
+
+    // 不传 appId：关闭该设备全部窗口
+    expect(manager.stop('d1').ok).toBe(true);
+    expect(manager.getStatus().sessions).toEqual({});
+    expect(manager.stop('d1').ok).toBe(false);
+
+    manager.start(DEVICE, 'com.b', '应用 B');
+    manager.stopAll();
+    expect(manager.getStatus().sessions).toEqual({});
+  });
+});
+
+describe('项目内置视频组件', () => {
+  it('仓库包含内置 scrcpy / adb / scrcpy-server，打包配置包含 vendor/scrcpy', () => {
+    const root = process.cwd();
+    for (const relative of [
+      'vendor/scrcpy/darwin-arm64/scrcpy',
+      'vendor/scrcpy/darwin-arm64/adb',
+      'vendor/scrcpy/darwin-arm64/scrcpy-server',
+    ]) {
+      expect(fs.existsSync(path.join(root, relative))).toBe(true);
+    }
+    const libs = fs.readdirSync(path.join(root, 'vendor/scrcpy/darwin-arm64/lib'));
+    expect(libs.some((name) => name.endsWith('.dylib'))).toBe(true);
+
+    const builder = fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8');
+    expect(builder).toContain('from: vendor/scrcpy');
+    expect(builder).toContain('to: scrcpy');
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    expect(pkg.scripts['bundle:scrcpy']).toBe('node scripts/bundle-scrcpy.mjs');
+
+    const source = fs.readFileSync(path.join(root, 'src/main/scrcpy.js'), 'utf8');
+    expect(source).not.toContain('findExecutable');
+    expect(source).toContain('SCRCPY_SERVER_PATH');
+    expect(source).toContain('bundleDirs');
+    expect(source).toContain('--new-display');
+  });
+});

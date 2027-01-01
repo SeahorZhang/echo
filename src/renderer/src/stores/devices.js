@@ -2,8 +2,9 @@ import { computed, reactive } from 'vue';
 import { toneForApp } from '../data/devices';
 import { toast } from '../composables/useToast';
 
-// 主进程的连接服务（TCP 服务 + UDP 局域网发现），经由 preload 暴露
+// 主进程的连接服务（TLS 服务 + UDP 局域网发现）与 scrcpy 画面管理，经由 preload 暴露
 const connection = window.echo?.connection;
+const scrcpy = window.echo?.scrcpy;
 
 const state = reactive({
   // 已连接 / 连接中的手机（来自主进程真实会话）
@@ -20,6 +21,16 @@ const state = reactive({
   keyword: '',
   // 本机连接服务信息（host / 端口 / 二维码内容）
   info: null,
+  // scrcpy 视频画面状态：available / error / 每个设备的会话（deviceId -> session）
+  scrcpy: {
+    available: null,
+    error: '',
+    version: '',
+    adbVersion: '',
+    adbDevices: [],
+    adbAuto: { status: 'idle', host: '', address: '', message: '' },
+    sessions: {},
+  },
 });
 
 // 待恢复的投屏记录：设备 ID -> 之前投屏的 App id 列表（重新投屏时写入，设备重连后自动下发）
@@ -180,6 +191,22 @@ if (connection) {
   });
 }
 
+if (scrcpy) {
+  scrcpy
+    .getStatus?.()
+    .then((status) => {
+      if (status) {
+        state.scrcpy = { ...state.scrcpy, ...status };
+      }
+    })
+    .catch(() => {});
+  scrcpy.onState?.((status) => {
+    if (status) {
+      state.scrcpy = { ...state.scrcpy, ...status };
+    }
+  });
+}
+
 // 当前选中的投屏手机
 const selectedDevice = computed(
   () => state.devices.find((device) => device.id === state.selectedId) ?? null,
@@ -293,6 +320,49 @@ function disconnect(device) {
   connection?.disconnect(device.id);
 }
 
+// 手动打开 / 关闭该手机的 scrcpy 画面窗口（每个投屏 App 一个虚拟屏幕窗口）
+function startScrcpy(device, appId) {
+  if (!scrcpy || !device) {
+    return;
+  }
+  const targetAppId = appId ?? device.casting?.[0] ?? null;
+  const appName =
+    device.apps?.find((app) => app.id === targetAppId)?.name ??
+    device.apps?.find((app) => app.id === targetAppId)?.label ??
+    '';
+  scrcpy
+    .start({ id: device.id, name: device.name, address: device.address }, targetAppId, appName)
+    .then((result) => {
+      if (result && result.ok === false) {
+        toast(result.error ?? 'scrcpy 启动失败');
+      }
+    })
+    .catch(() => toast('scrcpy 启动失败'));
+}
+
+// 不传 appId 时关闭该设备的全部 scrcpy 窗口（不改变投屏状态）
+function stopScrcpy(device, appId) {
+  if (!scrcpy || !device) {
+    return;
+  }
+  scrcpy.stop(device.id, appId).catch(() => {});
+}
+
+// 重新检测 scrcpy / adb（用户安装或开启无线调试后）
+function refreshScrcpy() {
+  if (!scrcpy) {
+    return;
+  }
+  scrcpy
+    .refresh?.()
+    .then((status) => {
+      if (status) {
+        state.scrcpy = { ...state.scrcpy, ...status };
+      }
+    })
+    .catch(() => {});
+}
+
 // 最近投屏的重连：已连接则直接选中，否则按记录的地址重新连接；连接成功后按设备 ID 恢复之前的投屏 App
 function reconnect(item) {
   const existing = item.id
@@ -307,6 +377,11 @@ function reconnect(item) {
   // 兼容历史版本中通过网页连接页（via=web）接入的最近投屏记录：网页已不再支持投屏，需改用手机端 App
   if (item.via === 'web') {
     toast(`网页已不再支持投屏，请在 ${item.name} 安装 Echo 手机端 App 后重新连接`);
+    return;
+  }
+  // ADB 混合在线设备：Echo App 断开后由无线调试维持，需确认 adb 连接仍在
+  if (item.via === 'adb') {
+    toast(`请确认 ${item.name} 已开启无线调试并在电脑端保持 ADB 连接`);
     return;
   }
   if (!connection || !item.host) {
@@ -337,5 +412,8 @@ export function useDevices() {
     connectManual,
     disconnect,
     reconnect,
+    startScrcpy,
+    stopScrcpy,
+    refreshScrcpy,
   };
 }

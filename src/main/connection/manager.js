@@ -26,6 +26,7 @@ const AUTH_LOCK_MS = 5 * 60 * 1000;
 const ICON_REQUEST_LIMIT = 500;
 const PAIRED_DEVICES_FILE = 'paired-devices.json';
 const ICON_CACHE_FILE = 'icon-cache.json';
+const DEVICE_PROFILES_FILE = 'device-profiles.json';
 
 const state = {
   started: false,
@@ -44,6 +45,14 @@ const state = {
   iconCache: new Map(),
   // deviceId -> 会话令牌（首次配对后签发并持久化，后续连接免配对码）
   paired: new Map(),
+  // 设备档案缓存（Echo App 上报过的设备信息与应用列表，供 ADB 混合模式恢复设备）
+  profiles: new Map(),
+  // 通过无线调试（ADB）保持在线的设备：deviceId -> device（Echo App 退后台/断开后继续在线）
+  adbDevices: new Map(),
+  // 当前 adb 设备列表（由主进程 scrcpy / adb 管理器同步）：[{ serial, model }]
+  adbList: [],
+  // adb 断开回调（由主进程注入，用于 devices:disconnect 时断开 adb）
+  adbDisconnectHandler: null,
   // 本次运行的 6 位配对码，显示在「添加手机」弹窗中
   pairingCode: '',
   // remoteAddress -> { count, since }（配对码暴力尝试限制）
@@ -53,6 +62,46 @@ const state = {
   // 实际监听端口（默认取 utils.js 常量，测试时可通过 startConnection 参数覆盖）
   ports: null,
 };
+
+// 投屏状态变化回调（由主进程注入 scrcpy 管理器：开始投屏 App 时启动画面，停止时关闭）
+let castChangeHandler = null;
+
+export function setCastChangeHandler(handler) {
+  castChangeHandler = typeof handler === 'function' ? handler : null;
+}
+
+export function setAdbDisconnectHandler(handler) {
+  state.adbDisconnectHandler = typeof handler === 'function' ? handler : null;
+}
+
+// Echo App 设备上线回调（由主进程注入：自动尝试无线调试 adb 连接，无需用户操作）
+let deviceOnlineHandler = null;
+
+export function setDeviceOnlineHandler(handler) {
+  deviceOnlineHandler = typeof handler === 'function' ? handler : null;
+}
+
+function notifyDeviceOnline(device) {
+  if (!deviceOnlineHandler || !device) {
+    return;
+  }
+  try {
+    deviceOnlineHandler({ ...device });
+  } catch {
+    // 自动 ADB 连接失败不影响 Echo 连接
+  }
+}
+
+function notifyCastChange(device) {
+  if (!castChangeHandler || !device) {
+    return;
+  }
+  try {
+    castChangeHandler({ ...device });
+  } catch {
+    // 画面管理异常不影响连接服务
+  }
+}
 
 function notify(channel, payload) {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -71,9 +120,21 @@ function pushDiscovered() {
 }
 
 function listDevices() {
-  return [...state.sessions.values()]
-    .filter((session) => session.device)
-    .map((session) => session.device);
+  const devices = [];
+  const seen = new Set();
+  for (const session of state.sessions.values()) {
+    if (session.device && !seen.has(session.device.id)) {
+      seen.add(session.device.id);
+      devices.push(session.device);
+    }
+  }
+  for (const device of state.adbDevices.values()) {
+    if (!seen.has(device.id)) {
+      seen.add(device.id);
+      devices.push(device);
+    }
+  }
+  return devices;
 }
 
 /** 数据目录：持久化配对令牌与图标缓存（测试中通过 mock app.getPath('userData') 隔离） */
@@ -132,6 +193,219 @@ function savePairedDevices() {
   } catch {
     // 持久化失败不影响本次会话
   }
+}
+
+function loadProfiles() {
+  state.profiles = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(userDataDir(), DEVICE_PROFILES_FILE), 'utf8'));
+    if (raw && typeof raw === 'object') {
+      for (const [deviceId, profile] of Object.entries(raw)) {
+        if (profile && typeof profile === 'object' && profile.id) {
+          state.profiles.set(deviceId, {
+            ...profile,
+            apps: Array.isArray(profile.apps) ? profile.apps : [],
+          });
+        }
+      }
+    }
+  } catch {
+    // 首次运行或文件损坏时从空档案开始
+  }
+}
+
+function saveProfiles() {
+  try {
+    const dir = userDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, DEVICE_PROFILES_FILE),
+      JSON.stringify(Object.fromEntries(state.profiles)),
+    );
+  } catch {
+    // 持久化失败不影响当前会话
+  }
+}
+
+/** 记录设备档案（设备信息 + 应用列表元数据），供 Echo App 退后台后由 ADB 混合模式恢复 */
+function rememberProfile(device) {
+  if (!device?.id) {
+    return;
+  }
+  state.profiles.set(device.id, {
+    id: device.id,
+    name: device.name ?? '',
+    os: device.os ?? '',
+    platform: device.platform ?? 'android',
+    address: device.address ?? '',
+    apps: (device.apps ?? []).map((app) => ({ ...app })),
+    updatedAt: Date.now(),
+  });
+  saveProfiles();
+}
+
+/** 从 adb 序列号提取手机 IP（仅无线调试序列号形如 ip:port） */
+function adbSerialHost(serial) {
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(String(serial ?? ''));
+  return match ? match[1] : '';
+}
+
+function normalizedModel(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .toLowerCase();
+}
+
+/** 在已连接的 adb 设备列表中查找与 Echo 设备匹配的项（按 IP 或机型名） */
+function findAdbMatch(device, adbList = state.adbList) {
+  if (!device) {
+    return null;
+  }
+  const host = String(device.address ?? '');
+  const model = normalizedModel(device.name);
+  return (
+    adbList.find((item) => {
+      const itemHost = adbSerialHost(item.serial);
+      if (host && itemHost && itemHost === host) {
+        return true;
+      }
+      return Boolean(model && item.model && item.model.toLowerCase() === model);
+    }) ?? null
+  );
+}
+
+function findProfileForAdb(item, usedIds) {
+  const host = adbSerialHost(item.serial);
+  const model = String(item.model ?? '').toLowerCase();
+  const profiles = [...state.profiles.values()].filter((profile) => !usedIds.has(profile.id));
+  const latest = (list) => list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
+  const modelMatches = model
+    ? profiles.filter((profile) => normalizedModel(profile.name) === model)
+    : [];
+  if (host) {
+    const hostMatches = profiles.filter((profile) => profile.address === host);
+    const both = hostMatches.filter((profile) => normalizedModel(profile.name) === model);
+    if (both.length) {
+      return latest(both);
+    }
+    if (hostMatches.length) {
+      return latest(hostMatches);
+    }
+  }
+  return modelMatches.length ? latest(modelMatches) : null;
+}
+
+/**
+ * 同步当前 adb 无线调试设备列表（由主进程 scrcpy / adb 管理器在连接变化时调用）：
+ *  - Echo App 会话在线时以会话为准；
+ *  - 会话断开后若匹配的 adb 仍在线，则用设备档案（名称 / 应用列表 / 图标缓存）维持设备在线，
+ *    保留投屏状态与 scrcpy 虚拟屏幕窗口；
+ *  - adb 断开且无 Echo 会话时移除设备并停止画面。
+ */
+export function syncAdbDevices(adbDevices) {
+  state.adbList = Array.isArray(adbDevices)
+    ? adbDevices.map((item) => ({
+        serial: String(item?.serial ?? ''),
+        model: String(item?.model ?? ''),
+      }))
+    : [];
+
+  const activeSessions = [...state.sessions.values()].filter((session) => session.device);
+  const activeIds = new Set(activeSessions.map((session) => session.device.id));
+  const prevAdb = state.adbDevices;
+  const nextAdb = new Map();
+  const usedIds = new Set(activeIds);
+
+  for (const item of state.adbList) {
+    if (!item.serial) {
+      continue;
+    }
+    const host = adbSerialHost(item.serial);
+    const model = item.model.toLowerCase();
+    const sessionMatch = activeSessions.find(
+      (session) =>
+        (host && session.device.address === host) ||
+        (model && normalizedModel(session.device.name) === model),
+    );
+    if (sessionMatch) {
+      continue;
+    }
+    const existing = [...prevAdb.values()].find((device) => device.adbSerial === item.serial);
+    if (existing) {
+      nextAdb.set(existing.id, {
+        ...existing,
+        address: host || existing.address,
+        adbSerial: item.serial,
+      });
+      usedIds.add(existing.id);
+      continue;
+    }
+    const profile = findProfileForAdb(item, usedIds);
+    if (!profile) {
+      continue;
+    }
+    const previous = prevAdb.get(profile.id);
+    nextAdb.set(profile.id, {
+      id: profile.id,
+      name: profile.name || 'Android 手机',
+      os: profile.os ?? '',
+      platform: profile.platform ?? 'android',
+      connection: 'wifi',
+      via: 'adb',
+      address: host || profile.address || '',
+      port: state.ports?.phone ?? PHONE_PORT,
+      status: 'connected',
+      apps: (profile.apps ?? []).map((app) => ({ ...app })),
+      casting: previous?.casting ? [...previous.casting] : [],
+      battery: null,
+      resolution: null,
+      fps: null,
+      latency: null,
+      connectedAt: previous?.connectedAt ?? Date.now(),
+      adbSerial: item.serial,
+    });
+    usedIds.add(profile.id);
+  }
+
+  const removed = [...prevAdb.values()].filter((device) => !nextAdb.has(device.id));
+  const changed =
+    removed.length > 0 ||
+    nextAdb.size !== prevAdb.size ||
+    [...nextAdb.values()].some((device) => !prevAdb.has(device.id));
+  state.adbDevices = nextAdb;
+
+  // 新上线的 ADB 设备：把缓存的图标推送给渲染层
+  for (const device of nextAdb.values()) {
+    if (prevAdb.has(device.id)) {
+      continue;
+    }
+    const cache = state.iconCache.get(device.id);
+    if (!cache) {
+      continue;
+    }
+    const icons = {};
+    for (const app of device.apps) {
+      const entry = cache.get(app.id);
+      if (entry?.icon) {
+        icons[app.id] = entry.icon;
+      }
+    }
+    if (Object.keys(icons).length) {
+      notify('connection:icons', { deviceId: device.id, icons });
+    }
+  }
+  for (const device of removed) {
+    if (activeIds.has(device.id)) {
+      // 同一设备已由 Echo App 会话接管，不停止画面
+      continue;
+    }
+    notifyCastChange({ ...device, casting: [] });
+  }
+  if (changed) {
+    pushDevices();
+  }
+  return { devices: listDevices() };
 }
 
 /**
@@ -254,17 +528,13 @@ function scheduleIconCacheSave() {
 
 function getIconsMap() {
   const result = {};
-  for (const session of state.sessions.values()) {
-    const device = session.device;
-    if (!device) {
-      continue;
-    }
+  for (const device of listDevices()) {
     const cache = state.iconCache.get(device.id);
     if (!cache) {
       continue;
     }
     const icons = {};
-    for (const app of device.apps) {
+    for (const app of device.apps ?? []) {
       const entry = cache.get(app.id);
       if (entry?.icon) {
         icons[app.id] = entry.icon;
@@ -369,9 +639,11 @@ function setCasting(session, appId, active) {
   if (active && index < 0) {
     device.casting.push(appId);
     pushDevices();
+    notifyCastChange(device);
   } else if (!active && index >= 0) {
     device.casting.splice(index, 1);
     pushDevices();
+    notifyCastChange(device);
   }
 }
 
@@ -397,11 +669,19 @@ function handleDeviceMessage(session, message) {
         timer.unref?.();
         return;
       }
-      // 同一设备重连：替换旧会话
+      // 同一设备重连：替换旧会话（保留投屏状态，避免重连瞬间关闭 scrcpy 窗口）
       const existing = state.sessions.get(id);
+      const adbPrevious = state.adbDevices.get(id);
+      const inheritedCasting = existing?.device?.casting?.length
+        ? [...existing.device.casting]
+        : adbPrevious?.casting?.length
+          ? [...adbPrevious.casting]
+          : [];
       if (existing && existing !== session) {
+        existing.replaced = true;
         destroySession(existing);
       }
+      state.adbDevices.delete(id);
 
       const apps = normalizeApps(message.apps);
       session.device = {
@@ -417,7 +697,7 @@ function handleDeviceMessage(session, message) {
         status: 'connected',
         // 设备列表不携带图标（图标走 connection:icons 单独通道），避免心跳推送重复传输大字段
         apps: apps.map(({ icon: _icon, ...rest }) => rest),
-        casting: [],
+        casting: inheritedCasting,
         battery: Number.isFinite(message.battery) ? message.battery : null,
         resolution: message.resolution ?? null,
         fps: Number.isFinite(message.fps) ? message.fps : null,
@@ -426,6 +706,7 @@ function handleDeviceMessage(session, message) {
       };
       state.sessions.set(id, session);
       clearTimeout(session.connectTimer);
+      rememberProfile(session.device);
 
       sendToSession(session, {
         type: 'welcome',
@@ -436,6 +717,11 @@ function handleDeviceMessage(session, message) {
       });
       pushDevices();
       syncDeviceIcons(session, session.device, apps);
+      if (session.device.casting.length) {
+        notifyCastChange(session.device);
+      }
+      // 手机 App 连接后自动尝试无线调试（ADB）保活
+      notifyDeviceOnline(session.device);
       break;
     }
 
@@ -482,6 +768,7 @@ function handleDeviceMessage(session, message) {
       if (typeof info.os === 'string' && info.os) device.os = info.os;
       if (info.connection === 'usb' || info.connection === 'wifi')
         device.connection = info.connection;
+      rememberProfile(device);
       pushDevices();
       break;
     }
@@ -495,8 +782,10 @@ function handleDeviceMessage(session, message) {
       device.apps = apps.map(({ icon: _icon, ...rest }) => rest);
       const available = new Set(device.apps.map((app) => app.id));
       device.casting = device.casting.filter((appId) => available.has(appId));
+      rememberProfile(device);
       syncDeviceIcons(session, device, apps);
       pushDevices();
+      notifyCastChange(device);
       break;
     }
 
@@ -548,8 +837,30 @@ function handleDeviceMessage(session, message) {
 function handleSocketClose(session) {
   state.pendingSockets.delete(session);
   if (session.device && state.sessions.get(session.device.id) === session) {
-    state.sessions.delete(session.device.id);
+    const device = session.device;
+    state.sessions.delete(device.id);
+    if (session.replaced) {
+      // 同一设备的新会话正在接管，由新 hello 统一推送与同步画面
+      return;
+    }
+    // 混合模式：若该手机已开启无线调试（adb 在线），Echo App 退后台 / 断开后转为 ADB 维持在线，
+    // 保留应用列表缓存、投屏状态与 scrcpy 虚拟屏幕窗口，不触发断开提示
+    const adbMatch = findAdbMatch(device);
+    if (adbMatch) {
+      state.adbDevices.set(device.id, {
+        ...device,
+        via: 'adb',
+        status: 'connected',
+        adbSerial: adbMatch.serial,
+        address: adbSerialHost(adbMatch.serial) || device.address,
+      });
+      rememberProfile(device);
+      pushDevices();
+      return;
+    }
     pushDevices();
+    // 设备断开：停止该设备的 scrcpy 画面窗口
+    notifyCastChange({ ...device, casting: [] });
   }
 }
 
@@ -821,15 +1132,41 @@ function registerIpc() {
     if (session) {
       destroySession(session);
     }
+    const adbDevice = state.adbDevices.get(deviceId);
+    if (adbDevice) {
+      state.adbDevices.delete(deviceId);
+      pushDevices();
+      notifyCastChange({ ...adbDevice, casting: [] });
+      // 断开该设备的无线调试连接，避免被 ADB 同步立即重新加入
+      if (adbDevice.adbSerial) {
+        state.adbDisconnectHandler?.(adbDevice.adbSerial);
+      }
+    }
   });
   ipcMain.handle('devices:cast', (_event, deviceId, appId, active) => {
     const session = state.sessions.get(deviceId);
-    if (!session?.device) {
+    if (session?.device) {
+      setCasting(session, appId, Boolean(active));
+      // 下发给手机端执行（手机端投屏能力接入后生效）
+      sendToSession(session, { type: 'cast-request', appId, active: Boolean(active) });
       return;
     }
-    setCasting(session, appId, Boolean(active));
-    // 下发给手机端执行（手机端投屏能力接入后生效）
-    sendToSession(session, { type: 'cast-request', appId, active: Boolean(active) });
+    // ADB 混合模式：Echo App 不在线时仍可在桌面端投屏，由 scrcpy 虚拟屏幕显示
+    const adbDevice = state.adbDevices.get(deviceId);
+    if (!adbDevice || !appId) {
+      return;
+    }
+    const appIdText = String(appId);
+    const index = adbDevice.casting.indexOf(appIdText);
+    if (active && index < 0) {
+      adbDevice.casting.push(appIdText);
+    } else if (!active && index >= 0) {
+      adbDevice.casting.splice(index, 1);
+    } else {
+      return;
+    }
+    pushDevices();
+    notifyCastChange(adbDevice);
   });
 }
 
@@ -853,9 +1190,12 @@ export function startConnection(options = {}) {
     webPort: ports.web,
   };
 
-  // 鉴权与本地缓存：配对令牌、图标缓存从 userData 恢复；每次启动生成新的 6 位配对码
+  // 鉴权与本地缓存：配对令牌、图标缓存、设备档案从 userData 恢复；每次启动生成新的 6 位配对码
   loadPairedDevices();
   loadIconCache();
+  loadProfiles();
+  state.adbDevices = new Map();
+  state.adbList = [];
   state.pairingCode = generatePairingCode();
   state.authFailures.clear();
 
@@ -943,6 +1283,12 @@ export function startConnection(options = {}) {
         destroySession(session);
       }
     }
+    // 定期重试自动无线调试连接（内部按 15 秒节流，失败静默）
+    for (const session of state.sessions.values()) {
+      if (session.device) {
+        notifyDeviceOnline(session.device);
+      }
+    }
   }, HEARTBEAT_INTERVAL_MS);
 }
 
@@ -956,9 +1302,13 @@ export function stopConnection() {
   for (const session of [...state.sessions.values(), ...state.pendingSockets]) {
     destroySession(session);
   }
-  // 落盘图标缓存（若有待写入的防抖任务则立即写出），便于下次启动直接复用
+  // 落盘图标缓存与设备档案，便于下次启动直接复用
   saveIconCache();
+  saveProfiles();
   state.authFailures.clear();
+  state.adbDevices = new Map();
+  state.adbList = [];
+  state.adbDisconnectHandler = null;
   state.pairingCode = '';
   state.httpServer?.close();
   state.tcpServer?.close();

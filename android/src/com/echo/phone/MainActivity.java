@@ -1,5 +1,6 @@
 package com.echo.phone;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -198,6 +199,18 @@ public class MainActivity extends Activity {
 
         setContentView(buildContentView());
 
+        // 请求通知权限（Android 13+），用于显示连接保活前台服务通知
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 100);
+            } catch (Exception ignored) {
+            }
+        }
+        // 启动前台服务 + WifiLock：切到其他 App（如 scrcpy 投屏画面）或息屏时保持连接不断开
+        startKeepAliveService();
+
         // 监听 53620：电脑端可通过「局域网发现 / 手动输入 IP / 最近投屏重新投屏」主动连入
         startPhoneServer();
 
@@ -220,6 +233,26 @@ public class MainActivity extends Activity {
                 startUdpDiscovery();
             }
         }).start();
+    }
+
+    private void startKeepAliveService() {
+        try {
+            Intent intent = new Intent(this, EchoKeepAliveService.class);
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception ignored) {
+            // 启动失败不影响局域网连接功能
+        }
+    }
+
+    private void stopKeepAliveService() {
+        try {
+            stopService(new Intent(this, EchoKeepAliveService.class));
+        } catch (Exception ignored) {
+        }
     }
 
     private void updateResolution() {
@@ -1737,6 +1770,7 @@ public class MainActivity extends Activity {
         running = false;
         cancelPendingReconnect();
         closeSocket();
+        stopKeepAliveService();
         if (udpRef != null) {
             try {
                 udpRef.close();
