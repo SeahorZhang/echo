@@ -248,19 +248,21 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 - **Prettier**：`pnpm format` 格式化全项目，`pnpm format:check` 仅校验。`prettier-plugin-tailwindcss` 会按 Tailwind 推荐的类名顺序自动排序，并读取 `tailwindStylesheet` 指向的入口以识别自定义工具类。
 - **深色模式**：Tailwind v4 默认使用 `prefers-color-scheme` 媒体查询，模板已使用 `dark:` 变体适配系统主题；如需手动切换，可在 `app.css` 中启用 `@custom-variant dark`。
 
-| 命令                 | 说明                                                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `pnpm dev`           | 启动开发模式（HMR）                                                                                                |
-| `pnpm build`         | 构建 `out/` 下的主进程 / 预加载 / 渲染产物                                                                         |
-| `pnpm test`          | 运行 Vitest 自动化测试                                                                                             |
-| `pnpm test:watch`    | 监听模式运行测试                                                                                                   |
-| `pnpm icons`         | 从 `src/assets/img/icon.svg` 重新生成各端 PNG 图标（需 `rsvg-convert`）                                            |
-| `pnpm bundle:scrcpy` | 重新生成 `vendor/scrcpy/<platform>-<arch>/` 内置 scrcpy / adb（macOS 需本机已安装 scrcpy，adb 自动下载或复用本地） |
-| `pnpm format`        | 使用 Prettier 格式化项目（含类名排序）                                                                             |
-| `pnpm format:check`  | 检查格式是否符合规范                                                                                               |
-| `pnpm version:check` | 校验桌面端 / Android / tag 版本号是否一致                                                                          |
-| `pnpm version:set`   | 同时设置桌面端与 Android 版本号                                                                                    |
-| `pnpm version:bump`  | 递增版本号（`patch` / `minor` / `major`）                                                                          |
+| 命令                        | 说明                                                                                                               |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `pnpm dev`                  | 启动开发模式（HMR）                                                                                                |
+| `pnpm build`                | 构建 `out/` 下的主进程 / 预加载 / 渲染产物                                                                         |
+| `pnpm test`                 | 运行 Vitest 自动化测试                                                                                             |
+| `pnpm test:watch`           | 监听模式运行测试                                                                                                   |
+| `pnpm icons`                | 从 `src/assets/img/icon.svg` 重新生成各端 PNG 图标（需 `rsvg-convert`）                                            |
+| `pnpm bundle:scrcpy`        | 重新生成 `vendor/scrcpy/<platform>-<arch>/` 内置 scrcpy / adb（macOS 需本机已安装 scrcpy，adb 自动下载或复用本地） |
+| `pnpm format`               | 使用 Prettier 格式化项目（含类名排序）                                                                             |
+| `pnpm format:check`         | 检查格式是否符合规范                                                                                               |
+| `pnpm version:check`        | 校验桌面端版本、Android 版本格式与发布 tag 是否匹配（两端版本独立）                                                |
+| `pnpm version:set`          | 仅设置桌面端版本号（`package.json`）                                                                               |
+| `pnpm version:bump`         | 仅递增桌面端版本号（`patch` / `minor` / `major`）                                                                  |
+| `pnpm android:version:set`  | 仅设置 Android 版本号（`AndroidManifest.xml`，`versionCode` 自动加 1）                                             |
+| `pnpm android:version:bump` | 仅递增 Android 版本号（`patch` / `minor` / `major`）                                                               |
 
 ## 自动化测试
 
@@ -312,30 +314,38 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 
 ### 发版流程
 
-已配置 GitHub Actions 工作流 `.github/workflows/release.yml`，打标签即可自动完成多平台构建与发布。桌面端 `package.json`、Android `AndroidManifest.xml` 与 git tag 共用同一版本号，由 `scripts/version.mjs` 统一维护：
+已配置 GitHub Actions 工作流 `.github/workflows/release.yml`，打标签即可自动完成构建与发布。**桌面端版本与 Android 版本彼此独立**：
 
-1. 递增并同步版本号（同时更新 `package.json` 与 `AndroidManifest.xml` 的 `versionName`，Android `versionCode` 自动加 1）：
+- 桌面端版本位于 `package.json`，由 `pnpm version:bump` / `pnpm version:set` 维护，发布 tag 为 `v<桌面端版本>`；
+- Android 版本位于 `android/AndroidManifest.xml` 的 `versionName` / `versionCode`，由 `pnpm android:version:bump` / `pnpm android:version:set` 单独维护，只在 Android 端有改动时递增。
+
+发版步骤：
+
+1. 递增桌面端版本号（不会修改 Android 版本号）：
 
    ```bash
    pnpm version:bump patch   # 或 minor / major；也可 pnpm version:set 0.2.0 指定版本
    ```
 
-2. 重新构建 Android 安装包（`android/EchoPhone-<version>.apk`）并一起提交：
+2. 仅当 Android 端有改动时，递增 Android 版本号并重建安装包（`android/EchoPhone-<Android版本>.apk`）：
 
    ```bash
+   pnpm android:version:bump patch   # 或 pnpm android:version:set 0.3.0
    ./android/build.sh
-   git add -A && git commit -m "chore(release): 版本号升至 0.2.0"
    ```
 
-3. 创建与版本号一致的标签并推送：
+   Android 没有改动时不需要改 `AndroidManifest.xml`，也不用重新构建 APK：发布工作流会自动复用上一版本 GitHub Release 中已签名的 APK，并跳过 Android 构建。
+
+3. 提交改动并创建与桌面端版本一致的标签推送：
 
    ```bash
+   git add -A && git commit -m "chore(release): 版本号升至 0.2.0"
    git tag v0.2.0
    git push origin v0.2.0
    ```
 
 4. Actions 依次执行以下 job，令牌使用内置的 `secrets.GITHUB_TOKEN`，无需手动配置 `GH_TOKEN`：
-   - `android`：校验 `tag` 与版本一致 → 对比上一个 tag 判断 `android/` 是否有实际改动（忽略 `AndroidManifest.xml` 中仅 `versionCode` / `versionName` 的版本变化与仓库内 APK 文件）：无改动时直接从上一版本 GitHub Release 下载已发布的 release 签名 APK 复用并跳过 JDK / Android SDK 安装与构建；有改动或无法复用时才安装 JDK 17 与 Android SDK 34（缓存 Android 34 平台与 build-tools）→ 从 Secrets 解码 release keystore → 以 `ECHO_APK_REQUIRE_RELEASE=1` 运行 `android/build.sh` 构建 release 签名 APK，并上传 `android-apk` 构建产物；
+   - `android`：校验 `tag` 与桌面端版本一致 → 对比上一个 tag 判断 `android/`（含 `AndroidManifest.xml` 版本号，排除仓库内 APK 文件）是否有改动：无改动时直接从上一版本 GitHub Release 下载已发布的 release 签名 APK 复用并跳过 JDK / Android SDK 安装与构建；有改动或无法复用时才安装 JDK 17 与 Android SDK 34（缓存 Android 34 平台与 build-tools）→ 从 Secrets 解码 release keystore → 以 `ECHO_APK_REQUIRE_RELEASE=1` 运行 `android/build.sh` 构建 release 签名 APK，并上传 `android-apk` 构建产物；
    - `release`（目前仅 macOS；Windows / Linux 安装包构建暂时从工作流矩阵中注释屏蔽，需要时取消注释即可恢复）：校验版本 → 安装依赖（缓存 pnpm store、Electron 与 electron-builder 下载）→ 用 `android` job 产出的 release 签名 APK 替换仓库中的调试签名包（随 `extraResources` 打入安装包）→ 以 `--publish never` 构建安装包并生成 `latest*.yml` → 上传构建产物；
    - `publish`：等 `android` 与桌面端构建全部完成后，由一个 job 统一创建 / 更新 GitHub Release，上传桌面端产物与 `EchoPhone-<version>.apk`。
 5. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新；Android 手机端连接后若发现电脑端携带更新版本的 APK，会在状态卡片提示「发现新版本…点击更新」，点击后在 App 内直接下载并拉起系统安装界面（首次需允许 Echo 安装未知应用）。
@@ -352,7 +362,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 
 - **应用图标**：正式版使用 `src/assets/img/icon.svg` 渲染的深色图标；开发模式 / 未打包运行（`pnpm dev`、`pnpm start`）使用 `src/assets/img/icon-dev.svg` 渲染的蓝色 + 橙色「DEV」标记图标，便于与已安装的正式版区分；`pnpm icons` 会同时生成 `icon.png`、`icon-dev.png` 与 Android 图标
 - **应用标识**：`electron-builder.yml` 中的 `appId`（当前为 `com.echo.desktop`），正式发布前请改为自有域名反写
-- **版本号**：使用 `pnpm version:bump` / `pnpm version:set` 统一修改桌面端 `package.json` 与 Android `AndroidManifest.xml`，并同步重建 APK、打 `v<version>` 标签；安装包与 APK 文件名会自动引用该版本号
+- **版本号**：桌面端（`package.json`）与 Android（`AndroidManifest.xml`）版本号完全独立；`pnpm version:bump` / `pnpm version:set` 只修改桌面端版本，`pnpm android:version:bump` / `pnpm android:version:set` 只修改 Android 版本（`versionCode` 自动加 1）。桌面端安装包文件名使用桌面端版本，APK 文件名与 `/api/info` 的 `apkVersion` 使用 Android 版本；Android 端有改动时请同步递增 Android 版本，否则手机端不会提示更新
 - **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等）；未配置时 macOS 产物默认做 ad-hoc 签名兜底（见 `build/after-pack.mjs`），签名完整但首次运行仍需 `xattr -cr`，适合本地调试与内部分发
 - **自动更新**：已接入 electron-updater，详见上文「自动更新」章节
 
@@ -373,7 +383,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 ```
 
 - 两个版本使用不同的 `applicationId`（`com.echo.phone` / `com.echo.phone.dev`）与 `UpdateFileProvider` authority（`com.echo.phone.updates` / `com.echo.phone.dev.updates`），**可以在同一台手机上同时安装**；开发版启动器名称为「Echo 手机端 Dev」、使用蓝色 +「DEV」标记图标，正式版保持「Echo 手机端」与标准图标。
-- 正式版产物输出到 `android/EchoPhone-<version>.apk`（版本号取自 `AndroidManifest.xml` 的 `versionName`，重建时自动清理旧版本），桌面端打包时通过 `extraResources` 携带，并由连接服务 `/app.apk` 以带版本号的文件名提供下载；开发版位于 `android/dev/`（已忽略不入库），桌面端未打包运行时（`pnpm dev` / `pnpm start`）的 `/app.apk` 会优先提供开发版，方便开发版 App 在 App 内直接升级；打包后的正式版只提供正式版 APK。
+- 正式版产物输出到 `android/EchoPhone-<Android版本>.apk`（版本号取自 `AndroidManifest.xml` 的 `versionName`，与桌面端版本独立，重建时自动清理旧版本），桌面端打包时通过 `extraResources` 携带，并由连接服务 `/app.apk` 以带版本号的文件名提供下载；开发版位于 `android/dev/`（已忽略不入库），桌面端未打包运行时（`pnpm dev` / `pnpm start`）的 `/app.apk` 会优先提供开发版，方便开发版 App 在 App 内直接升级；打包后的正式版只提供正式版 APK。
 
 #### APK 签名与密钥管理
 

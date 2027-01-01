@@ -35,8 +35,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: node scripts/version.mjs check --tag "${{ github.ref_name }}"
 
-      # 若相对上一个 tag 只有版本号变化（Android 源码 / 资源 / 构建脚本未改），复用上一版本 Release 中已签名的 APK，
-      # 跳过 JDK / Android SDK 安装与打包；找不到可用 APK 或源码有改动时照常重新构建
+      # Android 版本独立于桌面端：若相对上一个 tag，android/ 下没有任何改动（桌面端版本号变化不再改 AndroidManifest），
+      # 复用上一版本 Release 中已签名的 APK 并跳过 JDK / Android SDK 安装与打包；Android 有改动或无法复用时照常重新构建
       - name: Decide whether to rebuild Android APK
         id: apk-check
         env:
@@ -55,19 +55,14 @@ jobs:
             echo "rebuild=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          MANIFEST_CHANGES="$(git diff "$PREV_TAG" "$GITHUB_SHA" -- android/AndroidManifest.xml | grep -E '^[+-][^+-]' | grep -Ev 'android:(versionCode|versionName)=' || true)"
-          OTHER_CHANGED=0
+          # Android 版本独立于桌面端：只有 android/ 下文件（含 AndroidManifest 版本号）相对上一 tag 有改动时才重新构建
           if ! git diff --quiet "$PREV_TAG" "$GITHUB_SHA" -- android/ \
-            ':(exclude)android/AndroidManifest.xml' \
             ':(exclude)android/EchoPhone-*.apk'; then
-            OTHER_CHANGED=1
-          fi
-          if [ "$OTHER_CHANGED" = "1" ] || [ -n "$MANIFEST_CHANGES" ]; then
-            echo "检测到 android/ 相对 $PREV_TAG 有实际改动，重新构建 APK"
+            echo "检测到 android/ 相对 $PREV_TAG 有改动，重新构建 APK"
             echo "rebuild=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "相对 $PREV_TAG 未改动 Android 源码，尝试复用已发布的 release 签名 APK"
+          echo "相对 $PREV_TAG 未改动 Android，尝试复用已发布的 release 签名 APK"
           mkdir -p "$RUNNER_TEMP/apk-reuse"
           if gh release download "$PREV_TAG" --pattern 'EchoPhone-*.apk' --dir "$RUNNER_TEMP/apk-reuse" --clobber; then
             APK_COUNT="$(find "$RUNNER_TEMP/apk-reuse" -maxdepth 1 -name 'EchoPhone-*.apk' | wc -l | tr -d ' ')"
@@ -80,7 +75,7 @@ jobs:
               echo "reused_apk=$REUSED" >> "$GITHUB_OUTPUT"
               {
                 echo "### Android APK"
-                echo "Android 源码相对 \`$PREV_TAG\` 未变化，复用已发布 release 签名 APK：\`$REUSED\`（跳过重新构建）"
+                echo "Android 相对 \`$PREV_TAG\` 未变化，复用已发布 release 签名 APK：\`$REUSED\`（跳过重新构建）"
               } >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi

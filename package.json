@@ -30,6 +30,8 @@
     "version:check": "node scripts/version.mjs check",
     "version:set": "node scripts/version.mjs set",
     "version:bump": "node scripts/version.mjs bump",
+    "android:version:set": "node scripts/version.mjs android set",
+    "android:version:bump": "node scripts/version.mjs android bump",
     "prepack": "npm run build",
     "pack": "electron-builder --dir",
     "predist": "npm run build",

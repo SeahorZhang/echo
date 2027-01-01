@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
- * 版本号统一脚本：桌面端 package.json 与 Android 端 AndroidManifest.xml 共用同一版本号，
- * 发布 tag 必须为 v<version>。
+ * 版本号脚本：桌面端与 Android 端版本号互相独立。
+ * - 桌面端版本号位于 package.json，发布 tag 必须为 v<桌面端版本号>；
+ * - Android 版本号位于 android/AndroidManifest.xml 的 versionName / versionCode，仅在 Android 端改动时单独递增。
  *
  * 用法：
- *   node scripts/version.mjs check [--tag v0.2.0]   # 校验三处版本一致（发布流水线使用）
- *   node scripts/version.mjs set 0.2.0              # 同时写入 package.json 与 AndroidManifest.xml
- *   node scripts/version.mjs bump patch|minor|major # 在当前版本上递增并同步
+ *   node scripts/version.mjs check [--tag v0.2.0]           # 校验桌面端 / Android 版本格式与发布 tag
+ *   node scripts/version.mjs set 0.2.0                      # 仅设置桌面端版本号（package.json）
+ *   node scripts/version.mjs bump patch|minor|major         # 仅递增桌面端版本号
+ *   node scripts/version.mjs android set 0.3.0 [--version-code N]  # 仅设置 Android 版本号（versionCode 自动加 1）
+ *   node scripts/version.mjs android bump patch|minor|major # 仅递增 Android 版本号
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,23 +39,49 @@ function readManifestVersion(xml) {
   return { name, code };
 }
 
-function parseVersion(version) {
-  const match = SEMVER_RE.exec(String(version).trim());
+function parseVersion(version, label = '版本号') {
+  const match = SEMVER_RE.exec(String(version ?? '').trim());
   if (!match) {
-    fail(`版本号格式无效「${version}」，应为 x.y.z`);
+    fail(`${label}格式无效「${version}」，应为 x.y.z`);
   }
   return match.slice(1).map(Number);
 }
 
-/** 把版本号写入 package.json 与 AndroidManifest.xml（versionCode 自动加 1，可用参数覆盖） */
-function applyVersion(nextVersion, versionCode) {
-  const [major, minor, patch] = parseVersion(nextVersion);
+function parseVersionCode(args) {
+  const codeIndex = args.indexOf('--version-code');
+  if (codeIndex < 0) {
+    return undefined;
+  }
+  const code = Number(args[codeIndex + 1]);
+  if (!Number.isInteger(code) || code <= 0) {
+    fail('--version-code 必须为正整数');
+  }
+  return code;
+}
+
+/** 仅写入桌面端 package.json；Android 版本独立维护，不受影响 */
+function applyDesktopVersion(nextVersion) {
+  const [major, minor, patch] = parseVersion(nextVersion, '桌面端版本号');
   const normalized = `${major}.${minor}.${patch}`;
 
   const pkg = readPackage();
   const previous = pkg.version;
   pkg.version = normalized;
   fs.writeFileSync(PACKAGE_PATH, `${JSON.stringify(pkg, null, 2)}\n`);
+
+  console.log(`桌面端 package.json：${previous} → ${normalized}（Android 版本保持不变）`);
+  console.log('');
+  console.log('后续步骤：');
+  console.log(
+    `  1. 提交并打标签：git commit -am "chore(release): 版本号升至 ${normalized}" && git tag v${normalized}`,
+  );
+  console.log('  2. 推送标签触发发布：git push && git push --tags');
+}
+
+/** 仅写入 Android AndroidManifest.xml（versionCode 自动加 1，可用参数覆盖） */
+function applyAndroidVersion(nextVersion, versionCode) {
+  const [major, minor, patch] = parseVersion(nextVersion, 'Android 版本号');
+  const normalized = `${major}.${minor}.${patch}`;
 
   const xml = readManifest();
   const manifest = readManifestVersion(xml);
@@ -62,17 +91,13 @@ function applyVersion(nextVersion, versionCode) {
     .replace(/android:versionName="[^"]*"/, `android:versionName="${normalized}"`);
   fs.writeFileSync(MANIFEST_PATH, updated);
 
-  console.log(`桌面端 package.json：${previous} → ${normalized}`);
   console.log(
-    `Android AndroidManifest.xml：${manifest.name} → ${normalized}（versionCode ${nextCode}）`,
+    `Android AndroidManifest.xml：${manifest.name} → ${normalized}（versionCode ${manifest.code} → ${nextCode}；桌面端版本保持不变）`,
   );
   console.log('');
   console.log('后续步骤：');
   console.log('  1. 重新构建手机端 APK：./android/build.sh');
-  console.log(
-    `  2. 提交并打标签：git commit -am "chore(release): 版本号升至 ${normalized}" && git tag v${normalized}`,
-  );
-  console.log('  3. 推送标签触发发布：git push && git push --tags');
+  console.log('  2. 提交改动并随下一次桌面端发布一起打 tag 推送');
 }
 
 function check(args) {
@@ -85,10 +110,8 @@ function check(args) {
   if (!SEMVER_RE.test(pkgVersion)) {
     problems.push(`package.json 版本号格式无效：${pkgVersion}`);
   }
-  if (manifest.name !== pkgVersion) {
-    problems.push(
-      `AndroidManifest.xml versionName（${manifest.name}）与 package.json（${pkgVersion}）不一致，请执行 node scripts/version.mjs set ${pkgVersion}`,
-    );
+  if (!SEMVER_RE.test(manifest.name)) {
+    problems.push(`AndroidManifest.xml versionName 格式无效：${manifest.name}`);
   }
   if (manifest.code <= 0) {
     problems.push('AndroidManifest.xml 缺少有效的 versionCode');
@@ -104,15 +127,26 @@ function check(args) {
     process.exit(1);
   }
   console.log(
-    `版本一致：v${pkgVersion}（Android versionCode ${manifest.code}${tag ? `，tag ${tag}` : ''}）`,
+    `版本校验通过：桌面端 v${pkgVersion}${tag ? `（tag ${tag}）` : ''}；Android v${manifest.name}（versionCode ${manifest.code}），两端版本独立维护`,
   );
 }
 
-function bump(kind) {
-  const [major, minor, patch] = parseVersion(readPackage().version);
-  if (kind === 'major') return applyVersion(`${major + 1}.0.0`);
-  if (kind === 'minor') return applyVersion(`${major}.${minor + 1}.0`);
-  if (kind === 'patch') return applyVersion(`${major}.${minor}.${patch + 1}`);
+function bumpDesktop(kind) {
+  const [major, minor, patch] = parseVersion(readPackage().version, '桌面端版本号');
+  if (kind === 'major') return applyDesktopVersion(`${major + 1}.0.0`);
+  if (kind === 'minor') return applyDesktopVersion(`${major}.${minor + 1}.0`);
+  if (kind === 'patch') return applyDesktopVersion(`${major}.${minor}.${patch + 1}`);
+  fail(`未知的递增类型「${kind ?? ''}」，可选 patch / minor / major`);
+}
+
+function bumpAndroid(kind) {
+  const [major, minor, patch] = parseVersion(
+    readManifestVersion(readManifest()).name,
+    'Android 版本号',
+  );
+  if (kind === 'major') return applyAndroidVersion(`${major + 1}.0.0`);
+  if (kind === 'minor') return applyAndroidVersion(`${major}.${minor + 1}.0`);
+  if (kind === 'patch') return applyAndroidVersion(`${major}.${minor}.${patch + 1}`);
   fail(`未知的递增类型「${kind ?? ''}」，可选 patch / minor / major`);
 }
 
@@ -125,17 +159,27 @@ if (command === 'check') {
   if (!version) {
     fail('缺少版本号，用法：node scripts/version.mjs set 0.2.0');
   }
-  const codeIndex = rest.indexOf('--version-code');
-  const code = codeIndex >= 0 ? Number(rest[codeIndex + 1]) : undefined;
-  if (codeIndex >= 0 && (!Number.isInteger(code) || code <= 0)) {
-    fail('--version-code 必须为正整数');
-  }
-  applyVersion(version, code);
+  applyDesktopVersion(version);
 } else if (command === 'bump') {
-  bump(rest[0]);
+  bumpDesktop(rest[0]);
+} else if (command === 'android') {
+  const [sub, ...args] = rest;
+  if (sub === 'set') {
+    const version = args.find((arg) => !arg.startsWith('--'));
+    if (!version) {
+      fail('缺少 Android 版本号，用法：node scripts/version.mjs android set 0.3.0');
+    }
+    applyAndroidVersion(version, parseVersionCode(args));
+  } else if (sub === 'bump') {
+    bumpAndroid(args[0]);
+  } else {
+    fail(
+      '用法：node scripts/version.mjs android <set <x.y.z> [--version-code N] | bump patch|minor|major>',
+    );
+  }
 } else {
   console.log(
-    '用法：node scripts/version.mjs <check [--tag vX.Y.Z] | set <x.y.z> | bump <patch|minor|major>>',
+    '用法：node scripts/version.mjs <check [--tag vX.Y.Z] | set <x.y.z> | bump <patch|minor|major> | android <set <x.y.z> [--version-code N] | bump <patch|minor|major>>>',
   );
   process.exit(command ? 1 : 0);
 }
