@@ -1,0 +1,43 @@
+appId: com.echo.desktop
+productName: Echo
+copyright: Copyright © 2027 Echo
+
+directories:
+  buildResources: src/assets/img
+  output: dist
+
+files:
+  - src/**/*
+  - package.json
+
+asar: true
+
+mac:
+  category: public.app-category.productivity
+  icon: src/assets/img/icon.png
+  target:
+    - dmg
+    - zip
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+win:
+  icon: src/assets/img/icon.png
+  target:
+    - nsis
+  artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Echo
+
+linux:
+  icon: src/assets/img/icon.png
+  category: Utility
+  target:
+    - AppImage
+    - deb
+  artifactName: ${productName}-${version}-${arch}.${ext}

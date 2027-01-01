@@ -1,0 +1,38 @@
+{
+  "name": "echo",
+  "version": "0.1.0",
+  "description": "Echo desktop application built with Electron and electron-builder",
+  "main": "src/main/index.js",
+  "author": "echo",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "prestart": "npm run css:build",
+    "start": "electron .",
+    "predev": "npm run css:build",
+    "dev": "electron .",
+    "css:build": "tailwindcss -i ./src/renderer/app.css -o ./src/renderer/styles.css --minify",
+    "css:watch": "tailwindcss -i ./src/renderer/app.css -o ./src/renderer/styles.css --watch",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepack": "npm run css:build",
+    "pack": "electron-builder --dir",
+    "predist": "npm run css:build",
+    "dist": "electron-builder",
+    "predist:mac": "npm run css:build",
+    "dist:mac": "electron-builder --mac",
+    "predist:win": "npm run css:build",
+    "dist:win": "electron-builder --win",
+    "predist:linux": "npm run css:build",
+    "dist:linux": "electron-builder --linux",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "prettier": "^3.10.3",
+    "prettier-plugin-tailwindcss": "^0.8.1",
+    "tailwindcss": "^4.3.5"
+  }
+}
