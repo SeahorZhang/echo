@@ -84,12 +84,12 @@ export function setDeviceOnlineHandler(handler) {
   deviceOnlineHandler = typeof handler === 'function' ? handler : null;
 }
 
-function notifyDeviceOnline(device) {
+function notifyDeviceOnline(device, fresh = false) {
   if (!deviceOnlineHandler || !device) {
     return;
   }
   try {
-    deviceOnlineHandler({ ...device });
+    deviceOnlineHandler({ ...device }, { fresh });
   } catch {
     // 自动 ADB 连接失败不影响 Echo 连接
   }
@@ -242,6 +242,24 @@ function revokePairedDevice(deviceId) {
 }
 
 /** 由 scrcpy 管理器推送真实编码帧率（无运行中的投屏窗口时传 null 清空） */
+/** 通知渲染层手机 App 正在通过 ADB 更新 / 更新结束 */
+export function setDevicePhoneAppUpdating(deviceId, updating) {
+  const id = String(deviceId ?? '');
+  if (!id) {
+    return;
+  }
+  const device = state.sessions.get(id)?.device ?? state.adbDevices.get(id);
+  if (!device) {
+    return;
+  }
+  const value = Boolean(updating);
+  if (device.phoneAppUpdating === value) {
+    return;
+  }
+  device.phoneAppUpdating = value;
+  notify('connection:status', { deviceId: id, patch: { phoneAppUpdating: value } });
+}
+
 export function setScrcpyFps(deviceId, fps) {
   const id = String(deviceId ?? '');
   if (!id) {
@@ -275,6 +293,8 @@ function loadProfiles() {
   }
 }
 
+let profilesSaveTimer = null;
+
 function saveProfiles() {
   try {
     const dir = userDataDir();
@@ -286,6 +306,18 @@ function saveProfiles() {
   } catch {
     // 持久化失败不影响当前会话
   }
+}
+
+/** 电量等指标变化较频繁，延迟合并落盘，避免频繁同步写文件 */
+function scheduleSaveProfiles() {
+  if (profilesSaveTimer) {
+    return;
+  }
+  profilesSaveTimer = setTimeout(() => {
+    profilesSaveTimer = null;
+    saveProfiles();
+  }, 1500);
+  profilesSaveTimer.unref?.();
 }
 
 /** 记录设备档案（设备信息 + 应用列表元数据），供 Echo App 退后台后由 ADB 混合模式恢复 */
@@ -324,7 +356,7 @@ function updateProfileMetrics(device, persist = false) {
   profile.resolution = device.resolution ?? null;
   profile.latency = device.latency ?? null;
   if (persist) {
-    saveProfiles();
+    scheduleSaveProfiles();
   }
 }
 
@@ -1060,8 +1092,8 @@ function acceptHello(session, message, id) {
   }
   // 连接建立后立即测一次端到端往返延迟
   sendToSession(session, { type: 'ping', t: Date.now() });
-  // 手机 App 连接后自动尝试无线调试（ADB）保活
-  notifyDeviceOnline(session.device);
+  // 手机 App 连接后自动尝试无线调试（ADB）保活，并触发一次手机 App 更新检查
+  notifyDeviceOnline(session.device, true);
 }
 
 function handleDeviceMessage(session, message) {
@@ -1323,6 +1355,10 @@ function setupSocket(socket, direction) {
  *  - 开发版位于项目 android/dev/ 下，文件名 EchoPhone-dev-<version>.apk；
  *  - 未打包的开发环境优先提供开发版 APK（没有时回退正式版），打包后的正式版只提供正式版 APK。
  */
+export function getPhoneApkInfo() {
+  return resolvePhoneApk();
+}
+
 function resolvePhoneApk() {
   const candidates = [];
   if (!app.isPackaged) {
@@ -1345,12 +1381,15 @@ function resolvePhoneApk() {
         const match = matcher.exec(file);
         const fullPath = path.join(dir, file);
         let size = 0;
+        let mtimeMs = 0;
         try {
-          size = fs.statSync(fullPath).size;
+          const stat = fs.statSync(fullPath);
+          size = stat.size;
+          mtimeMs = stat.mtimeMs;
         } catch {
           // 读取失败时保持 0，仅用于页面展示
         }
-        return { path: fullPath, name: file, version: match?.[1] ?? '', size, flavor };
+        return { path: fullPath, name: file, version: match?.[1] ?? '', size, mtimeMs, flavor };
       }
     } catch {
       // 目录不存在时继续尝试下一个位置
@@ -1804,6 +1843,10 @@ export function stopConnection() {
   }
   // 落盘图标缓存与设备档案，便于下次启动直接复用
   saveIconCache();
+  if (profilesSaveTimer) {
+    clearTimeout(profilesSaveTimer);
+    profilesSaveTimer = null;
+  }
   saveProfiles();
   clearPendingPairings();
   state.manuallyDisconnected.clear();

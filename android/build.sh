@@ -96,12 +96,9 @@ XML
     -e 's/package="com\.echo\.phone"/package="com.echo.phone.dev"/' \
     -e 's/android:name="\.MainActivity"/android:name="com.echo.phone.MainActivity"/' \
     -e 's/android:name="\.EchoKeepAliveService"/android:name="com.echo.phone.EchoKeepAliveService"/' \
-    -e 's/android:name="\.UpdateFileProvider"/android:name="com.echo.phone.UpdateFileProvider"/' \
-    -e 's/android:authorities="com\.echo\.phone\.updates"/android:authorities="com.echo.phone.dev.updates"/' \
     "$ROOT/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
-  if ! grep -q 'package="com.echo.phone.dev"' "$OUT/AndroidManifest.xml" \
-    || ! grep -q 'android:authorities="com.echo.phone.dev.updates"' "$OUT/AndroidManifest.xml"; then
-    echo "生成开发版清单失败（package / provider authority 未替换）" >&2
+  if ! grep -q 'package="com.echo.phone.dev"' "$OUT/AndroidManifest.xml"; then
+    echo "生成开发版清单失败（package 未替换）" >&2
     exit 1
   fi
 else

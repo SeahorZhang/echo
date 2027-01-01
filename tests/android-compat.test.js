@@ -65,14 +65,10 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('"pair-pending".equals(type)');
     expect(java).toContain('"pair-rejected".equals(type)');
     expect(java).toContain('"disconnect".equals(type)');
-    expect(java).toContain('canRequestPackageInstalls');
-    expect(java).toContain('ACTION_MANAGE_UNKNOWN_APP_SOURCES');
-    expect(java).toContain('UpdateFileProvider.authority(this)');
+    expect(java).not.toContain('canRequestPackageInstalls');
+    expect(java).not.toContain('ACTION_MANAGE_UNKNOWN_APP_SOURCES');
+    expect(java).not.toContain('UpdateFileProvider');
     expect(java).not.toContain('openDownload');
-    const provider = read('android/src/com/echo/phone/UpdateFileProvider.java');
-    expect(provider).toContain('ParcelFileDescriptor.open');
-    expect(provider).toContain('getPackageName() + ".updates"');
-    expect(provider).toContain('application/vnd.android.package-archive');
     expect(java).toContain('pairRejected');
     expect(java).toContain('desktopDisconnected');
     expect(java).not.toContain('秒后重连');
@@ -105,26 +101,30 @@ describe('安全与 Android 兼容性配置', () => {
     // 手机端不再展示延迟
     expect(java).not.toContain('latencyMs');
     expect(java).not.toContain('延迟');
+    // 手机端不再自带更新检测与下载，统一由桌面端通过 ADB 覆盖安装
+    expect(java).not.toContain('checkForUpgrade');
+    expect(java).not.toContain('checkUpdate(');
+    expect(java).not.toContain('downloadUpdate');
+    expect(java).not.toContain('检查更新');
   });
 
   it('Android 开发版与正式版使用不同 applicationId / Provider authority / 名称与图标，可同时安装', () => {
     const buildScript = read('android/build.sh');
     expect(buildScript).toContain('--dev');
     expect(buildScript).toContain('com.echo.phone.dev');
-    expect(buildScript).toContain('com.echo.phone.dev.updates');
     expect(buildScript).toContain('EchoPhone-dev-$VERSION.apk');
     expect(buildScript).toContain('Echo 手机端 Dev');
     expect(buildScript).toContain('ic_launcher_dev.png');
     expect(buildScript).toContain('--custom-package com.echo.phone');
     expect(buildScript).toContain('android:name="com.echo.phone.MainActivity"');
     expect(buildScript).toContain('android:name="com.echo.phone.EchoKeepAliveService"');
-    expect(buildScript).toContain('android:name="com.echo.phone.UpdateFileProvider"');
 
     // 正式版清单使用资源中的应用名（主界面 / 通知栏同步读取），开发版构建时覆盖为带 Dev 的名称
     const manifest = read('android/AndroidManifest.xml');
     expect(manifest).toContain('package="com.echo.phone"');
     expect(manifest).toContain('android:label="@string/app_name"');
-    expect(manifest).toContain('android:authorities="com.echo.phone.updates"');
+    expect(manifest).not.toContain('REQUEST_INSTALL_PACKAGES');
+    expect(manifest).not.toContain('UpdateFileProvider');
     const strings = read('android/res/values/strings.xml');
     expect(strings).toContain('name="app_name">Echo 手机端</string>');
     expect(fs.existsSync(path.join(root, 'android/res/mipmap-xxhdpi/ic_launcher_dev.png'))).toBe(

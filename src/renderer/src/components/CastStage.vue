@@ -10,12 +10,30 @@ const props = defineProps({
     type: Object,
     required: true,
   },
+  selectable: {
+    type: Boolean,
+    default: false,
+  },
+  active: {
+    type: Boolean,
+    default: false,
+  },
 });
+
+const emit = defineEmits(['select']);
 
 const { state, toggleApp, startScrcpy, stopScrcpy, disconnect } = useDevices();
 
 function handleDisconnect() {
   disconnect(props.device);
+}
+
+// 多设备卡片可点击切换当前投屏手机；卡片内的按钮保持自己的操作语义
+function handleCardClick(event) {
+  if (!props.selectable || event.target?.closest?.('button')) {
+    return;
+  }
+  emit('select');
 }
 
 const orDash = (value) => value ?? '—';
@@ -46,9 +64,17 @@ const castingApps = computed(() =>
 </script>
 
 <template>
-  <article class="rounded-2xl border border-line bg-surface px-4 py-3">
-    <!-- 顶行：左侧连接信息可独立换行，右侧断开按钮固定 -->
-    <div class="flex items-start justify-between gap-3 text-[11px] text-muted">
+  <article
+    class="rounded-2xl border border-line bg-surface px-4 py-3 transition"
+    :class="[
+      selectable ? 'cursor-pointer hover:border-accent/40' : '',
+      active ? 'border-accent/60 ring-2 ring-accent/15' : '',
+    ]"
+    :aria-current="selectable && active ? 'true' : undefined"
+    @click="handleCardClick"
+  >
+    <!-- 顶行：左侧连接信息可独立换行，右侧断开按钮固定并垂直居中 -->
+    <div class="flex items-center justify-between gap-3 text-[11px] text-muted">
       <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
         <span v-if="device.os" class="font-medium text-[#16181d] dark:text-[#e8ecf3]">
           {{ device.os }}
@@ -68,6 +94,14 @@ const castingApps = computed(() =>
           title="Echo App 已退后台，设备通过无线调试（ADB）保持在线"
         >
           ADB 保活
+        </span>
+        <span
+          v-if="device.phoneAppUpdating"
+          class="chip bg-accent/10 text-accent"
+          title="正在通过 ADB 更新手机端 App"
+        >
+          <Icon icon="lucide:loader-circle" class="h-3 w-3 animate-spin" />
+          更新手机 App
         </span>
         <span
           v-if="device.status === 'connecting'"

@@ -57,9 +57,9 @@ async function setup(device) {
   return { store, CastStage, AppPicker, RecentView, api, listeners };
 }
 
-function mountStage(CastStage, device) {
+function mountStage(CastStage, device, extraProps = {}) {
   return mount(CastStage, {
-    props: { device },
+    props: { device, ...extraProps },
     global: { stubs: { AppTooltip: TOOLTIP_STUB } },
   });
 }
@@ -507,5 +507,21 @@ describe('SettingsView 已配对设备管理', () => {
     expect(api.revokePairedDevice).toHaveBeenCalledWith('d1');
     expect(wrapper.text()).toContain('暂无已配对设备');
     delete window.echo;
+  });
+});
+
+describe('多设备卡片', () => {
+  it('多设备卡片可点击选中，点击卡片内按钮不会触发选中', async () => {
+    const { store, CastStage } = await setup(makeDevice());
+    const wrapper = mountStage(CastStage, store.selectedDevice.value, {
+      selectable: true,
+      active: true,
+    });
+    expect(wrapper.find('article').classes()).toContain('border-accent/60');
+    await wrapper.find('article').trigger('click');
+    expect(wrapper.emitted('select')).toHaveLength(1);
+
+    await wrapper.find('button[aria-label="断开连接"]').trigger('click');
+    expect(wrapper.emitted('select')).toHaveLength(1);
   });
 });

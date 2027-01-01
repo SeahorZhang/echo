@@ -42,6 +42,21 @@ function pickDevice(id) {
   selectDevice(id);
   emit('update:view', 'devices');
 }
+
+const statusLabel = (device) => {
+  if (device.status !== 'connected') {
+    return '连接中…';
+  }
+  if (device.casting?.length) {
+    return `投屏 ${device.casting.length} 个 App`;
+  }
+  return '已连接';
+};
+
+const statusMeta = (device) =>
+  [statusLabel(device), device.battery != null ? `${device.battery}%` : '']
+    .filter(Boolean)
+    .join(' · ');
 </script>
 
 <template>
@@ -65,7 +80,16 @@ function pickDevice(id) {
           aria-label="选择投屏手机"
           class="flex h-8 min-w-0 flex-1 items-center justify-between gap-1 rounded-lg border border-line bg-surface px-2 text-xs transition outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 disabled:pointer-events-none disabled:opacity-50 data-[placeholder]:text-muted"
         >
-          <SelectValue placeholder="暂无手机">{{ selectedName || '暂无手机' }}</SelectValue>
+          <span class="flex min-w-0 items-center gap-1.5">
+            <span
+              v-if="selectedDevice"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :class="selectedDevice.status === 'connected' ? 'bg-accent' : 'bg-amber-500'"
+            ></span>
+            <SelectValue class="truncate" placeholder="暂无手机">
+              {{ selectedName || '暂无手机' }}
+            </SelectValue>
+          </span>
           <SelectIcon as-child>
             <Icon icon="lucide:chevron-down" class="h-3.5 w-3.5 shrink-0 text-muted" />
           </SelectIcon>
@@ -82,9 +106,26 @@ function pickDevice(id) {
                 v-for="device in state.devices"
                 :key="device.id"
                 :value="device.id"
-                class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[#16181d] outline-none data-[highlighted]:bg-accent/10 data-[highlighted]:text-accent dark:text-[#e8ecf3]"
+                class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-[#16181d] outline-none data-[highlighted]:bg-accent/10 data-[highlighted]:text-accent dark:text-[#e8ecf3]"
               >
-                <SelectItemText>{{ device.name }}</SelectItemText>
+                <span class="flex min-w-0 items-center gap-2">
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    :class="
+                      device.status === 'connected'
+                        ? device.casting?.length
+                          ? 'bg-accent'
+                          : 'bg-emerald-500'
+                        : 'bg-amber-500'
+                    "
+                  ></span>
+                  <span class="flex min-w-0 flex-col">
+                    <SelectItemText class="truncate font-medium">{{ device.name }}</SelectItemText>
+                    <span class="mt-0.5 truncate text-[10px] text-muted">
+                      {{ statusMeta(device) }}
+                    </span>
+                  </span>
+                </span>
                 <SelectItemIndicator as-child>
                   <Icon icon="lucide:check" class="h-3 w-3 shrink-0 text-accent" />
                 </SelectItemIndicator>

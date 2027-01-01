@@ -49,6 +49,33 @@ export function parseAdbMetrics(output) {
   return { battery, resolution };
 }
 
+/** 解析 `adb shell dumpsys package <pkg>` 输出中的版本号与安装 / 更新时间 */
+export function parseInstalledAppInfo(output) {
+  const text = String(output ?? '');
+  const versionMatch = /versionName=([^\s]+)/.exec(text);
+  const timeMatch = /lastUpdateTime=(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})/.exec(text);
+  let updatedAt = null;
+  if (timeMatch) {
+    updatedAt = new Date(
+      Number(timeMatch[1]),
+      Number(timeMatch[2]) - 1,
+      Number(timeMatch[3]),
+      Number(timeMatch[4]),
+      Number(timeMatch[5]),
+      Number(timeMatch[6]),
+    ).getTime();
+    if (!Number.isFinite(updatedAt)) {
+      updatedAt = null;
+    }
+  }
+  return { version: versionMatch ? versionMatch[1] : '', updatedAt };
+}
+
+/** 解析 `adb shell dumpsys package <pkg>` 输出中的 versionName */
+export function parseInstalledAppVersion(output) {
+  return parseInstalledAppInfo(output).version;
+}
+
 /** 解析 `adb devices -l` 输出，仅保留状态为 device 的设备 */
 export function parseAdbDevices(output) {
   const devices = [];
@@ -232,6 +259,56 @@ export function createScrcpyManager({
     }
   }
 
+  /** 异步执行 adb / 外部命令，避免阻塞 Electron 主进程 */
+  function runAsync(file, args, timeout = 4000) {
+    return new Promise((resolve) => {
+      let child;
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      let timer = null;
+      const finish = (result) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+        }
+        resolve(result);
+      };
+      try {
+        child = spawn(file, args, {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...env, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
+        });
+      } catch (error) {
+        finish({ ok: false, stdout: '', stderr: String(error?.message ?? error) });
+        return;
+      }
+      timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // 忽略超时终止异常
+        }
+        finish({ ok: false, stdout, stderr: stderr || '命令执行超时' });
+      }, timeout);
+      child.stdout?.on('data', (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr?.on('data', (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on('error', (error) => {
+        finish({ ok: false, stdout, stderr: String(error?.message ?? error) });
+      });
+      child.on('close', (code) => {
+        finish({ ok: code === 0, stdout, stderr });
+      });
+    });
+  }
+
   function resolveBinary(envKey, name) {
     const override = env[envKey];
     if (override) {
@@ -270,6 +347,45 @@ export function createScrcpyManager({
       metrics.resolution = parsed.resolution;
     }
     return metrics;
+  }
+
+  /** 异步查询电量 / 分辨率（轮询使用，不阻塞主进程） */
+  async function queryAdbMetricsAsync(adbPath, serial, includeResolution) {
+    const command = includeResolution ? 'dumpsys battery; wm size' : 'dumpsys battery';
+    const result = await runAsync(adbPath, ['-s', serial, 'shell', command], 2500);
+    if (!result.ok) {
+      return {};
+    }
+    const parsed = parseAdbMetrics(result.stdout);
+    const metrics = {};
+    if (Number.isFinite(parsed.battery)) {
+      metrics.battery = parsed.battery;
+    }
+    if (includeResolution && parsed.resolution) {
+      metrics.resolution = parsed.resolution;
+    }
+    return metrics;
+  }
+
+  async function withAdbMetricsAsync(adbPath, devices, previous = []) {
+    const previousBySerial = new Map(previous.map((item) => [item.serial, item]));
+    return Promise.all(
+      devices.map(async (item) => {
+        const prev = previousBySerial.get(item.serial);
+        const includeResolution = !prev?.resolution;
+        const metrics = await queryAdbMetricsAsync(adbPath, item.serial, includeResolution);
+        const merged = { ...item };
+        const battery = Number.isFinite(metrics.battery) ? metrics.battery : prev?.battery;
+        const resolution = metrics.resolution || prev?.resolution;
+        if (Number.isFinite(battery)) {
+          merged.battery = battery;
+        }
+        if (resolution) {
+          merged.resolution = resolution;
+        }
+        return merged;
+      }),
+    );
   }
 
   function withAdbMetrics(adbPath, devices, previous = []) {
@@ -347,22 +463,142 @@ export function createScrcpyManager({
     return snapshot();
   }
 
-  /** 轮询刷新 adb 设备列表与电量 / 分辨率，用于 ADB 保活期间持续更新信息 */
-  function refreshAdbDevices() {
+  /** 异步查询手机上已安装的指定包名版本号与更新时间 */
+  async function getInstalledAppInfo(serial, packageName) {
+    const adbPath = state.adbPath;
+    if (!adbPath || !serial || !packageName) {
+      return { version: '', updatedAt: null };
+    }
+    const result = await runAsync(
+      adbPath,
+      ['-s', serial, 'shell', 'dumpsys', 'package', packageName],
+      4000,
+    );
+    if (!result.ok) {
+      return { version: '', updatedAt: null };
+    }
+    return parseInstalledAppInfo(result.stdout);
+  }
+
+  /** 异步查询手机上已安装的指定包名版本号（未安装时返回空字符串） */
+  async function getInstalledAppVersion(serial, packageName) {
+    return (await getInstalledAppInfo(serial, packageName)).version;
+  }
+
+  /** 通过 adb 直接覆盖安装 APK，成功后自动拉起手机端界面 */
+  function installApk(serial, apkPath, packageName) {
+    const adbPath = state.adbPath;
+    if (!adbPath) {
+      return Promise.resolve({ ok: false, error: '未找到内置 adb' });
+    }
+    if (!serial || !apkPath || !fs.existsSync(apkPath)) {
+      return Promise.resolve({ ok: false, error: 'APK 文件不存在' });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let output = '';
+      let timer = null;
+      const finish = (result) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+        }
+        resolve(result);
+      };
+      let child;
+      try {
+        child = spawn(adbPath, ['-s', serial, 'install', '-r', apkPath], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (error) {
+        finish({ ok: false, error: error?.message || 'adb 安装失败' });
+        return;
+      }
+      timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // 忽略超时终止异常
+        }
+        finish({ ok: false, error: 'adb 安装超时' });
+      }, 60000);
+      child.stdout?.on('data', (chunk) => {
+        output += String(chunk);
+      });
+      child.stderr?.on('data', (chunk) => {
+        output += String(chunk);
+      });
+      child.on('error', (error) => {
+        finish({ ok: false, error: error?.message || 'adb 安装失败' });
+      });
+      child.on('close', (code) => {
+        if (settled) {
+          return;
+        }
+        if (code === 0 && /Success/i.test(output)) {
+          if (!packageName) {
+            finish({ ok: true });
+            return;
+          }
+          // 通过 LAUNCHER intent 拉起手机端，避免写死 MainActivity 类名
+          runAsync(
+            adbPath,
+            [
+              '-s',
+              serial,
+              'shell',
+              'monkey',
+              '-p',
+              packageName,
+              '-c',
+              'android.intent.category.LAUNCHER',
+              '1',
+            ],
+            4000,
+          )
+            .catch(() => {})
+            .finally(() => finish({ ok: true }));
+          return;
+        }
+        finish({ ok: false, error: output.trim() || `adb install 退出码 ${code}` });
+      });
+    });
+  }
+
+  /** 轮询刷新 adb 设备列表与电量 / 分辨率（异步，避免阻塞主进程；并发调用会复用同一请求） */
+  let adbRefreshPromise = null;
+  async function refreshAdbDevices() {
+    if (adbRefreshPromise) {
+      return adbRefreshPromise;
+    }
     const adbPath = state.adbPath;
     if (!adbPath) {
       return snapshot();
     }
-    const result = run(adbPath, ['devices', '-l'], 3000);
-    if (!result.ok) {
+    adbRefreshPromise = (async () => {
+      const result = await runAsync(adbPath, ['devices', '-l'], 3000);
+      if (!result.ok) {
+        return snapshot();
+      }
+      const next = await withAdbMetricsAsync(
+        adbPath,
+        parseAdbDevices(result.stdout),
+        state.adbDevices,
+      );
+      if (JSON.stringify(next) !== JSON.stringify(state.adbDevices)) {
+        state.adbDevices = next;
+        emit();
+      }
       return snapshot();
+    })();
+    try {
+      return await adbRefreshPromise;
+    } finally {
+      adbRefreshPromise = null;
     }
-    const next = withAdbMetrics(adbPath, parseAdbDevices(result.stdout), state.adbDevices);
-    if (JSON.stringify(next) !== JSON.stringify(state.adbDevices)) {
-      state.adbDevices = next;
-      emit();
-    }
-    return snapshot();
   }
 
   function start(device, appId, appName) {
@@ -713,11 +949,7 @@ export function createScrcpyManager({
     // 避免再次 adb connect 产生重复 transport
     const listed = run(adbPath, ['devices', '-l'], 3000);
     if (listed.ok) {
-      const current = withAdbMetrics(
-        adbPath,
-        parseAdbDevices(listed.stdout),
-        state.adbDevices,
-      );
+      const current = withAdbMetrics(adbPath, parseAdbDevices(listed.stdout), state.adbDevices);
       const changed = JSON.stringify(current) !== JSON.stringify(state.adbDevices);
       state.adbDevices = current;
       const matchedNow = matchAdbSerial(device, state.adbDevices);
@@ -778,6 +1010,9 @@ export function createScrcpyManager({
   return {
     refresh,
     refreshAdbDevices,
+    getInstalledAppInfo,
+    getInstalledAppVersion,
+    installApk,
     getStatus,
     start,
     stop,

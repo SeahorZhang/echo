@@ -11,6 +11,8 @@ import {
   matchAdbSerial,
   parseAdbDevices,
   parseAdbMetrics,
+  parseInstalledAppInfo,
+  parseInstalledAppVersion,
   parseAdbVersion,
   parseFpsFromLine,
   parseMdnsServiceForHost,
@@ -45,6 +47,22 @@ function makeFakeSpawnSync(output = ADB_DEVICES_OUTPUT) {
     }
     return { status: 1, stdout: '', stderr: 'unexpected args' };
   });
+}
+
+function makeCommandChild(stdout = '', code = 0) {
+  const child = new EventEmitter();
+  child.pid = 9000;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = vi.fn();
+  queueMicrotask(() => {
+    if (stdout) {
+      child.stdout.write(stdout);
+    }
+    child.stdout.end();
+    child.emit('close', code);
+  });
+  return child;
 }
 
 function makeFakeChild() {
@@ -101,6 +119,17 @@ describe('scrcpy 参数与 adb 解析', () => {
       { serial: '192.168.1.20:5555', model: 'Pixel_9' },
       { serial: 'emulator-5554', model: 'sdk_gphone64_arm64' },
     ]);
+  });
+
+  it('解析手机已安装 App 的 versionName 与更新时间', () => {
+    const output =
+      'Packages:\n  Package [com.echo.phone] (abc):\n    versionName=0.2.9\n    lastUpdateTime=2026-01-02 01:34:29\n';
+    expect(parseInstalledAppVersion(output)).toBe('0.2.9');
+    const info = parseInstalledAppInfo(output);
+    expect(info.version).toBe('0.2.9');
+    expect(info.updatedAt).toBe(new Date(2026, 0, 2, 1, 34, 29).getTime());
+    expect(parseInstalledAppVersion('Unable to find package: com.echo.phone.dev')).toBe('');
+    expect(parseInstalledAppInfo('')).toEqual({ version: '', updatedAt: null });
   });
 
   it('解析 adb 电量与分辨率信息（优先 Override size）', () => {
@@ -349,7 +378,7 @@ describe('scrcpy 管理器', () => {
     expect(empty.error).toContain('未检测到已连接的 adb 设备');
   });
 
-  it('ADB 保活轮询刷新设备电量与分辨率，变化时才推送', () => {
+  it('ADB 保活轮询异步刷新设备电量，变化时才推送', async () => {
     let battery = 80;
     const spawnSync = vi.fn((_file, args) => {
       if (args.includes('--version')) {
@@ -375,9 +404,22 @@ describe('scrcpy 管理器', () => {
       }
       return { status: 1, stdout: '', stderr: 'unexpected args' };
     });
+    const asyncCalls = [];
+    const spawn = vi.fn((_file, args) => {
+      asyncCalls.push(args);
+      if (args[0] === 'devices') {
+        return makeCommandChild(
+          'List of devices attached\n192.168.1.20:5555\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n',
+        );
+      }
+      if (args[0] === '-s') {
+        return makeCommandChild(`level: ${battery}\n`);
+      }
+      return makeCommandChild('', 1);
+    });
     const onChange = vi.fn();
     const manager = createScrcpyManager({
-      spawn: vi.fn(() => makeFakeChild()),
+      spawn,
       spawnSync,
       env: FAKE_ENV,
       platform: 'freebsd',
@@ -394,23 +436,85 @@ describe('scrcpy 管理器', () => {
     ]);
     onChange.mockClear();
 
-    manager.refreshAdbDevices();
+    await manager.refreshAdbDevices();
     expect(onChange).not.toHaveBeenCalled();
 
     battery = 72;
-    manager.refreshAdbDevices();
+    await manager.refreshAdbDevices();
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(manager.getStatus().adbDevices[0]).toMatchObject({
       battery: 72,
       resolution: '1080 × 2400',
     });
 
-    // 分辨率只在首次连接时查询一次，后续轮询仅获取电量
-    const shellCommands = spawnSync.mock.calls
+    // 分辨率只在首次连接时查询一次，后续轮询仅获取电量（异步执行）
+    const asyncShellCommands = asyncCalls.filter((args) => args[0] === '-s').map((args) => args[3]);
+    expect(asyncShellCommands).toEqual(['dumpsys battery', 'dumpsys battery']);
+    const syncShellCommands = spawnSync.mock.calls
       .filter((call) => call[1][0] === '-s')
       .map((call) => call[1][3]);
-    expect(shellCommands.filter((cmd) => cmd.includes('wm size'))).toHaveLength(1);
-    expect(shellCommands.filter((cmd) => cmd === 'dumpsys battery')).toHaveLength(2);
+    expect(syncShellCommands.filter((cmd) => cmd.includes('wm size'))).toHaveLength(1);
+  });
+
+  it('通过 adb 异步查询安装信息、覆盖安装 APK 并用 LAUNCHER 拉起手机端', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-apk-'));
+    const apkPath = path.join(tmpDir, 'EchoPhone-0.2.9.apk');
+    fs.writeFileSync(apkPath, 'apk');
+    let installOk = true;
+    const asyncCalls = [];
+    const spawn = vi.fn((_file, args) => {
+      asyncCalls.push(args);
+      if (args[0] === '-s' && args[2] === 'shell' && args[3] === 'dumpsys') {
+        return makeCommandChild(
+          'Packages:\n  Package [com.echo.phone.dev] (abc):\n    versionName=0.2.8\n    lastUpdateTime=2026-01-01 10:00:00\n',
+        );
+      }
+      if (args[0] === '-s' && args[2] === 'install') {
+        return makeCommandChild(
+          installOk
+            ? 'Performing Streamed Install\nSuccess\n'
+            : 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]\n',
+          installOk ? 0 : 1,
+        );
+      }
+      if (args[0] === '-s' && args[3] === 'monkey') {
+        return makeCommandChild('Events injected: 1\n');
+      }
+      return makeCommandChild('', 1);
+    });
+    const manager = createScrcpyManager({
+      spawn,
+      spawnSync: makeFakeSpawnSync(
+        'List of devices attached\n192.168.1.20:5555\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n',
+      ),
+      env: FAKE_ENV,
+      platform: 'freebsd',
+    });
+    manager.refresh();
+
+    const info = await manager.getInstalledAppInfo('192.168.1.20:5555', 'com.echo.phone.dev');
+    expect(info.version).toBe('0.2.8');
+
+    const ok = await manager.installApk('192.168.1.20:5555', apkPath, 'com.echo.phone.dev');
+    expect(ok).toEqual({ ok: true });
+    expect(
+      asyncCalls.some((args) => args[2] === 'install' && args[3] === '-r' && args[4] === apkPath),
+    ).toBe(true);
+    expect(
+      asyncCalls.some(
+        (args) =>
+          args.includes('monkey') &&
+          args.includes('com.echo.phone.dev') &&
+          args.includes('android.intent.category.LAUNCHER'),
+      ),
+    ).toBe(true);
+    expect(asyncCalls.some((args) => args.includes('com.echo.phone.MainActivity'))).toBe(false);
+
+    installOk = false;
+    const failed = await manager.installApk('192.168.1.20:5555', apkPath, 'com.echo.phone.dev');
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toContain('INSTALL_FAILED');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('ADB 无线调试配对 / 连接 / 断开并刷新 adb 设备列表', () => {

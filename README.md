@@ -1,37 +1,37 @@
 # Echo
 
-将 Android 手机上的 App 画面投屏到电脑的桌面软件，基于 Electron + Vue 3，桌面端支持 macOS / Windows / Linux，手机端仅支持 Android。
+把 Android 手机上的任意 App 投屏到电脑的桌面软件，基于 Electron + Vue 3。桌面端支持 macOS / Windows / Linux，手机端仅支持 Android。
 
-- 同一 Wi-Fi 下自动发现并连接，首次连接需电脑端确认，之后免确认
+- 同一 Wi-Fi 下自动发现并连接，首次在电脑端确认，之后免确认
 - 选择手机里的任意 App 投屏，每个 App 独立窗口，可同时投屏多个 App
 - 最近投屏一键重连并恢复之前的 App
 - 内置 scrcpy / adb，自动无线调试保活，手机退后台或息屏不掉线
-- 桌面端支持应用内自动更新；Android 手机端可在 App 内升级
+- 电脑端支持应用内自动更新；手机端连接后由电脑通过 ADB 自动更新，无需在手机上操作
 
-> 详细进度与后续规划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> 后续规划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
-## 安装
-
-> 当前 GitHub Actions 自动发布 **macOS** 与 **Android** 安装包；Windows / Linux 可按下方「本地打包」自行构建。
+## 快速开始
 
 ### 1. 安装电脑端
 
 前往 [GitHub Releases](https://github.com/SeahorZhang/echo/releases/latest) 下载对应版本：
 
-| 平台    | 下载文件                                 | 安装步骤                                                                                                 |
-| ------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| macOS   | `Echo-<版本>-arm64.dmg`（Apple Silicon） | 打开 DMG，将 Echo 拖入「应用程序」                                                                       |
-| macOS   | `Echo-<版本>-x64.dmg`（Intel）           | 同上；`ZIP` 包仅用于应用内自动更新，无需手动下载                                                         |
-| Windows | `Echo-Setup-<版本>-<架构>.exe`           | 运行安装包，按提示选择安装目录与快捷方式；未签名安装包若被 SmartScreen 拦截，点「更多信息」→「仍然运行」 |
-| Linux   | `Echo-<版本>-<架构>.AppImage` 或 `.deb`  | AppImage：`chmod +x` 后直接运行；deb：`sudo apt install ./Echo-<版本>-<架构>.deb`                        |
+| 平台    | 下载文件                                 | 安装步骤                                                                               |
+| ------- | ---------------------------------------- | -------------------------------------------------------------------------------------- |
+| macOS   | `Echo-<版本>-arm64.dmg`（Apple Silicon） | 打开 DMG，将 Echo 拖入「应用程序」                                                     |
+| macOS   | `Echo-<版本>-x64.dmg`（Intel）           | 同上；ZIP 包仅用于应用内自动更新，无需手动下载                                         |
+| Windows | `Echo-Setup-<版本>-<架构>.exe`           | 运行安装包，按提示安装；未签名安装包若被 SmartScreen 拦截，点「更多信息」→「仍然运行」 |
+| Linux   | `Echo-<版本>-<架构>.AppImage` 或 `.deb`  | AppImage：`chmod +x` 后直接运行；deb：`sudo apt install ./Echo-<版本>-<架构>.deb`      |
 
-**macOS 首次打开提示「无法验证开发者 / 已损坏」**：这是未配置 Developer ID 公证时的正常提示，执行一次即可：
+> 当前 GitHub Actions 自动发布 **macOS** 与 **Android** 安装包；Windows / Linux 可按「本地打包」自行构建。
+
+**macOS 提示「无法验证开发者 / 已损坏」**：这是未配置 Developer ID 公证时的正常提示，执行一次即可：
 
 ```bash
 xattr -cr /Applications/Echo.app
 ```
 
-也可以使用一键安装 / 更新脚本（自动退出旧进程、替换应用并清理隔离属性）：
+也可以使用一键安装脚本（自动退出旧进程、替换应用并清理隔离属性）：
 
 ```bash
 bash scripts/install-mac.sh ~/Downloads/Echo-<版本>-<架构>.dmg
@@ -40,29 +40,31 @@ bash scripts/install-mac.sh ~/Downloads/Echo-<版本>-<架构>.dmg
 ### 2. 安装手机端（Android）
 
 1. 在电脑上打开 Echo，点击左侧「连接手机」。
-2. 用 Android 手机相机或浏览器扫描弹窗中的二维码，打开下载页；点击下载 Echo 手机端 App（也可直接从 Releases 下载 `EchoPhone-<版本>.apk`）。
-3. 手机允许「安装未知来源应用」后完成安装，并打开「Echo 手机端」。
+2. 用手机相机或浏览器扫描弹窗中的二维码打开下载页，下载并安装 Echo 手机端 App（也可直接从 Releases 下载 `EchoPhone-<版本>.apk`）。
+3. 若系统提示，请允许「安装未知来源应用」，安装后打开「Echo 手机端」。
 4. 确认手机与电脑连接**同一个 Wi-Fi**。
-5. 首次连接时，电脑会弹出确认框，点击「允许并连接」；之后同一 Wi-Fi 下打开手机 App 会自动连接。也可以在电脑端「连接手机」弹窗的「附近的手机」里点击「连接」。
+5. 首次连接时，电脑端会弹出确认框，点击「允许并连接」；之后同一 Wi-Fi 下打开手机 App 会自动连接。
 
 > 画面投屏与后台保活依赖无线调试：请在手机开发者选项中开启「无线调试」，并按系统提示与电脑完成一次配对（仅首次需要）。
 
-### 3. 开始投屏
+### 3. 连接与投屏
 
-1. 电脑端「投屏」页选择已连接的手机。
-2. 点击下方任意 App 开始投屏，每个 App 会打开一个独立窗口；再次点击或点投屏胶囊上的 × 可停止。
-3. 点击顶行「断开连接」可断开当前手机（手机不会自动重连，需手动重新连接）。
-4. 「最近投屏」里点击「重新投屏」可自动重连并恢复之前投屏的 App。
+1. 打开电脑端与手机端 App，同一 Wi-Fi 下会自动连接；也可以在电脑端「连接手机」弹窗的「附近的手机」里点击连接。
+2. 在「投屏」页选择已连接的手机，点击任意 App 开始投屏，每个 App 会打开独立窗口；再次点击或点投屏胶囊上的 × 可停止。
+3. 手机端 App 退到后台或断开后，电脑端会自动尝试通过无线调试（ADB）保活，此时仍可继续投屏并显示电量等信息。
+4. 点击顶行「断开连接」可断开当前手机；断开后手机不会自动重连，需要手动重新连接。
+5. 「最近投屏」里点击「重新投屏」会自动重连并恢复之前投屏的 App。
 
-### 更新
+## 更新
 
-- **电脑端**：应用会自动检查 GitHub Releases 更新，按提示点击「重启安装」即可，后续更新不依赖 Apple Developer ID 签名。
-- **手机端**：连接电脑后，点击 App 右上角「升级」或状态卡片上的版本提示即可在 App 内下载安装新版本。
+- **电脑端**：应用会自动检查 GitHub Releases 更新，按提示确认并点击「重启安装」即可，后续更新不依赖 Apple Developer ID 签名。
+- **手机端**：无需在手机上手动操作。连接电脑后，桌面端会自动检测版本，并通过 ADB 覆盖安装最新 APK；如正在投屏会自动延后到空闲时更新，更新期间设备卡片显示「更新手机 App」。
+- 手机端开发版与正式版使用独立包名，可同时安装，互不影响；桌面端连接哪个包名就更新哪个。
 
-### 常见问题
+## 常见问题
 
-- **搜索不到手机**：确认手机与电脑在同一 Wi-Fi，关闭手机 VPN / 路由器 AP 隔离，保持手机端 App 在前台；仍搜索不到时可在电脑端「连接手机」的「附近的手机」里主动点击连接。
-- **手机连不上电脑**：确认手机已打开 Echo App，并允许系统防火墙放行 Echo（端口 TCP `53621` / `53620`、UDP `53622`）。
+- **搜索不到手机**：确认手机与电脑在同一 Wi-Fi，关闭手机 VPN / 路由器 AP 隔离，并保持手机端 App 在前台；仍搜索不到时，在电脑端「连接手机」弹窗的「附近的手机」里主动点击连接。
+- **手机连不上电脑**：确认手机已打开 Echo App，并允许系统防火墙放行 Echo（TCP `53621` / `53620`、UDP `53622`）。
 - **投屏没有画面**：手机需开启 USB 调试或无线调试；虚拟屏幕依赖 Android 15+ 系统能力，较低版本可能无法打开独立 App 窗口。
 - **Windows 提示未知发布者**：当前 Windows 安装包未签名，选择「更多信息」→「仍然运行」即可。
 
@@ -73,7 +75,7 @@ bash scripts/install-mac.sh ~/Downloads/Echo-<版本>-<架构>.dmg
 ```bash
 pnpm install       # 安装依赖
 pnpm dev           # 开发模式（支持 HMR）
-pnpm test          # 运行全部自动化测试（11 个文件 / 113 个用例）
+pnpm test          # 运行全部自动化测试（12 个文件 / 124 个用例）
 pnpm build         # 构建到 out/
 pnpm start         # 预览构建产物
 ```
@@ -93,6 +95,8 @@ pnpm start         # 预览构建产物
 | `pnpm format`              | 使用 Prettier 格式化代码                                 |
 
 Android 构建仅需 Android SDK（`platforms;android-34`、`build-tools;34.0.0`）与 JDK 17，无需 Gradle。正式发布需配置 release keystore（`ECHO_APK_KEYSTORE` / `ECHO_APK_KEYSTORE_PASSWORD` 等，见 `android/build.sh` 注释）。
+
+> 仓库当前内置的 scrcpy / adb 位于 `vendor/scrcpy/darwin-arm64`；在 Windows / Linux 打包或运行前，请先执行 `pnpm bundle:scrcpy` 或补齐对应平台的预编译组件。
 
 ### 模拟手机联调
 
@@ -114,7 +118,20 @@ git add -A && git commit -m "chore(release): 版本号升至 0.3.0"
 git tag v0.3.0 && git push origin main && git push origin v0.3.0
 ```
 
-推送 tag 后 GitHub Actions 自动构建并发布。Android 源码无改动时会复用上一版本的 release 签名 APK；当前工作流默认只构建 macOS 与 Android。
+推送 tag 后 GitHub Actions 自动构建并发布，当前默认只构建 macOS 与 Android；Android 源码无改动时会复用上一版本的 release 签名 APK。
+
+## 项目结构
+
+```text
+src/main/            # Electron 主进程：连接服务（connection/）、scrcpy、自更新器、手机 ADB 更新
+src/preload/         # contextBridge 预加载脚本
+src/renderer/        # Vue 3 渲染进程（组件、stores、样式）
+android/             # Android 手机端源码、资源、build.sh 与正式版 APK
+tests/               # Vitest 自动化测试（协议、连接、store、组件、scrcpy、更新器等）
+scripts/             # mock-phone、图标生成、scrcpy 打包、版本脚本、macOS 安装脚本
+vendor/scrcpy/       # 内置 scrcpy / adb 二进制
+docs/                # 路线图
+```
 
 ## 技术栈
 
@@ -127,25 +144,11 @@ git tag v0.3.0 && git push origin main && git push origin v0.3.0
 | 手机端   | 原生 Android（Java，无 Gradle），TLS 局域网通信                      |
 | 测试     | Vitest + happy-dom + @vue/test-utils                                 |
 
-## 项目结构
-
-```text
-src/main/            # Electron 主进程：连接服务（connection/）、scrcpy、自更新器
-src/preload/         # contextBridge 预加载脚本
-src/renderer/        # Vue 3 渲染进程（组件、stores、样式）
-android/             # Android 手机端源码、资源、build.sh 与正式版 APK
-tests/               # Vitest 自动化测试（协议、连接、store、组件、scrcpy、更新器等）
-scripts/             # mock-phone、图标生成、scrcpy 打包、版本脚本、macOS 安装脚本
-vendor/scrcpy/       # 内置 scrcpy / adb 二进制
-```
-
-## 安全说明
+## 安全与端口
 
 - 渲染进程启用 `contextIsolation`、`sandbox`，关闭 `nodeIntegration`；预加载脚本只暴露受控 API。
-- 局域网连接使用 TLS 1.2+（内置自签证书固定校验）与首次配对会话令牌；HTTP `53623` 仅提供手机端下载页与版本信息，不参与投屏。
+- 局域网连接使用 TLS 1.2+（内置自签证书固定校验）与首次配对会话令牌；HTTP `53623` 仅提供手机端下载页与安装包，不参与投屏。
 - 设置页可查看并撤销已配对设备，撤销后该手机需重新确认配对。
-
-## 端口与协议
 
 | 端口 / 协议     | 用途                                                             |
 | --------------- | ---------------------------------------------------------------- |

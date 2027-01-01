@@ -4,15 +4,18 @@ import iconPath from '../../src/assets/img/icon.png?asset';
 import devIconPath from '../../src/assets/img/icon-dev.png?asset';
 import {
   cancelDeviceCasting,
+  getPhoneApkInfo,
   setAdbDisconnectHandler,
   setCastChangeHandler,
   setDeviceOnlineHandler,
+  setDevicePhoneAppUpdating,
   setScrcpyFps,
   startConnection,
   stopConnection,
   syncAdbDevices,
 } from './connection/manager';
 import { createScrcpyManager } from './scrcpy';
+import { createPhoneUpdater } from './phone-updater';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
 // 应用图标：开发模式下 Electron 默认显示自身图标，需显式设置 Dock / 窗口图标；
@@ -31,6 +34,30 @@ let adbPollTimer = null;
 const lastScrcpyFps = new Map();
 // 上一次存在的 scrcpy 会话：窗口被用户关闭后同步取消对应 App 的投屏状态
 const activeScrcpySessions = new Map();
+// ADB 自动更新手机 App 的调度器在 scrcpy 管理器创建后初始化
+let phoneUpdater = null;
+// 已经成功连上 ADB 的设备：只在首次连接 / 新 Echo 会话 / 有待重试任务时检查更新
+const autoAdbOnlineDevices = new Set();
+// 需要继续重试更新的设备（投屏中延后、安装失败待冷却后重试）
+const phoneUpdatePending = new Set();
+
+function triggerPhoneUpdate(device, serial) {
+  if (!phoneUpdater || !device?.id || !serial) {
+    return;
+  }
+  phoneUpdater
+    .update(device, serial)
+    .then((result) => {
+      if (['deferred', 'failed', 'cooldown'].includes(result?.action)) {
+        phoneUpdatePending.add(device.id);
+      } else {
+        phoneUpdatePending.delete(device.id);
+      }
+    })
+    .catch(() => {
+      phoneUpdatePending.add(device.id);
+    });
+}
 
 function syncClosedScrcpySessions(state) {
   const next = new Map();
@@ -125,6 +152,13 @@ scrcpyBundleDirs.push(
 const scrcpy = createScrcpyManager({
   onChange: broadcastScrcpyState,
   bundleDirs: scrcpyBundleDirs,
+});
+
+phoneUpdater = createPhoneUpdater({
+  getApkInfo: getPhoneApkInfo,
+  getInstalledAppInfo: (serial, packageName) => scrcpy.getInstalledAppInfo(serial, packageName),
+  installApk: (serial, apkPath, packageName) => scrcpy.installApk(serial, apkPath, packageName),
+  onUpdating: (deviceId, updating) => setDevicePhoneAppUpdating(deviceId, updating),
 });
 
 function registerScrcpyIpc() {
@@ -364,17 +398,27 @@ app.whenReady().then(() => {
   setCastChangeHandler((device) => scrcpy.syncDevice(device));
   setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
   // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
-  setDeviceOnlineHandler((device) => scrcpy.autoConnect(device));
+  setDeviceOnlineHandler((device, meta = {}) => {
+    const result = scrcpy.autoConnect(device);
+    if (result?.ok && result.address && device?.id) {
+      const firstOnline = !autoAdbOnlineDevices.has(device.id);
+      autoAdbOnlineDevices.add(device.id);
+      if (meta.fresh || firstOnline || phoneUpdatePending.has(device.id)) {
+        triggerPhoneUpdate(device, result.address);
+      }
+    } else {
+      autoAdbOnlineDevices.delete(device?.id);
+    }
+    return result;
+  });
   startConnection();
   // 连接服务加载完设备档案后再刷新 adb 设备，便于立即恢复 ADB 混合在线设备
   scrcpy.refresh();
   // 定期刷新 adb 设备与电量 / 分辨率，ADB 保活期间持续展示设备信息
   adbPollTimer = setInterval(() => {
-    try {
-      scrcpy.refreshAdbDevices();
-    } catch {
+    scrcpy.refreshAdbDevices().catch(() => {
       // 轮询失败不影响后续重试
-    }
+    });
   }, 10000);
   adbPollTimer.unref?.();
 

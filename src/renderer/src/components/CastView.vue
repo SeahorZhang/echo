@@ -1,17 +1,40 @@
 <script setup>
 import { Icon } from '@iconify/vue';
 import AppPicker from './AppPicker.vue';
+import AppScrollArea from './AppScrollArea.vue';
 import CastStage from './CastStage.vue';
 import { useDevices } from '../stores/devices';
 
 defineEmits(['add']);
 
-const { state, selectedDevice, refreshScrcpy } = useDevices();
+const { state, selectedDevice, selectDevice, refreshScrcpy } = useDevices();
 </script>
 
 <template>
   <section v-if="state.devices.length" class="flex h-full min-h-0 flex-col gap-3">
-    <CastStage v-if="selectedDevice" :device="selectedDevice" class="shrink-0" />
+    <!-- 多台手机同时在线：用独立卡片展示每台设备状态，可分别投屏并切换当前手机 -->
+    <div v-if="state.devices.length > 1" class="shrink-0">
+      <div class="mb-2 flex items-center justify-between gap-3 px-1 text-[11px] text-muted">
+        <span>已连接 {{ state.devices.length }} 台手机，点击卡片切换当前手机</span>
+        <span class="shrink-0">每个投屏 App 为独立窗口，可同时投屏多台</span>
+      </div>
+      <AppScrollArea type="auto" class="max-h-60" viewport-class="pr-1">
+        <div
+          class="grid content-start gap-2.5"
+          :class="state.devices.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-2 xl:grid-cols-3'"
+        >
+          <CastStage
+            v-for="device in state.devices"
+            :key="device.id"
+            :device="device"
+            selectable
+            :active="device.id === state.selectedId"
+            @select="selectDevice(device.id)"
+          />
+        </div>
+      </AppScrollArea>
+    </div>
+    <CastStage v-else-if="selectedDevice" :device="selectedDevice" class="shrink-0" />
     <div
       v-if="state.scrcpy?.available === false"
       class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300"

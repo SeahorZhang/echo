@@ -15,7 +15,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
-import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -24,7 +23,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -107,8 +105,6 @@ public class MainActivity extends Activity {
     private static final int CANVAS = 0xFFF5F6F8;
     private static final int LINE = 0xFFE3E6EC;
     private static final int SOFT_ACCENT = 0xFFF0F1FF;
-    private static final int SOFT_WARN = 0xFFFEF6E7;
-    private static final int WARN_TEXT = 0xFFB45309;
     private static final int DOT_CONNECTED = 0xFF22C55E;
     private static final int DOT_ATTENTION = 0xFFF59E0B;
     private static final int DOT_IDLE = 0xFF94A3B8;
@@ -128,7 +124,7 @@ public class MainActivity extends Activity {
     private String deviceModel;
     private String deviceOs;
     private String resolution;
-    // 当前安装的 App 版本号（取自 AndroidManifest versionName），用于界面展示与检查更新
+    // 当前安装的 App 版本号（取自 AndroidManifest versionName），用于界面展示
     private String appVersion = "";
     // 配对成功后桌面端签发的会话令牌（持久化在 SharedPreferences，后续连接免确认）
     private String sessionToken = "";
@@ -164,20 +160,11 @@ public class MainActivity extends Activity {
     private View statusDot;
     private TextView detailText;
     private TextView castingText;
-    private TextView updateText;
     private TextView appsTitle;
     private AppAdapter adapter;
     private LinearLayout rootView;
     // 旋转 / 重建界面时保留的界面状态
     private String statusValue = "正在搜索电脑…";
-    private String updateMessage = "";
-    // 有新版本时可点击的 APK 下载地址与对应版本号
-    private volatile String updateUrl = "";
-    private volatile String updateVersion = "";
-    // 等待用户授予「安装未知应用」权限后继续下载的更新
-    private volatile String pendingUpdateUrl = "";
-    private volatile String pendingUpdateVersion = "";
-    private volatile boolean downloadingUpdate = false;
 
     // 监听安装 / 卸载 / 更新广播：应用列表实时同步，无需重开 App
     private final BroadcastReceiver packageChangeReceiver = new BroadcastReceiver() {
@@ -441,10 +428,6 @@ public class MainActivity extends Activity {
         if (statusText != null) {
             statusText.setText(statusValue);
         }
-        if (updateText != null && !TextUtils.isEmpty(updateMessage)) {
-            updateText.setText(updateMessage);
-            updateText.setVisibility(View.VISIBLE);
-        }
         renderCasting();
         renderDetail();
     }
@@ -474,7 +457,7 @@ public class MainActivity extends Activity {
         boolean landscape =
                 getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
 
-        // 顶部标题栏：品牌信息 + 低干扰的检查更新入口
+        // 顶部标题栏：品牌信息
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -504,30 +487,6 @@ public class MainActivity extends Activity {
         titles.addView(appName);
         titles.addView(appSub);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        // 检查更新：描边文字按钮，视觉上保持克制
-        Button upgradeButton = new Button(this);
-        upgradeButton.setText("检查更新");
-        upgradeButton.setTextColor(MUTED);
-        upgradeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        upgradeButton.setAllCaps(false);
-        upgradeButton.setBackground(rounded(Color.WHITE, 10, LINE));
-        upgradeButton.setPadding(dp(10), dp(5), dp(10), dp(5));
-        upgradeButton.setMinWidth(0);
-        upgradeButton.setMinimumWidth(0);
-        upgradeButton.setMinHeight(0);
-        upgradeButton.setMinimumHeight(0);
-        upgradeButton.setElevation(0);
-        upgradeButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                checkForUpgrade();
-            }
-        });
-        LinearLayout.LayoutParams upgradeParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        upgradeParams.leftMargin = dp(10);
-        header.addView(upgradeButton, upgradeParams);
 
         // 连接状态卡片
         LinearLayout statusCard = new LinearLayout(this);
@@ -576,27 +535,6 @@ public class MainActivity extends Activity {
         castingText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         castingBox.addView(castingText);
         statusCard.addView(castingBox, castingBoxParams);
-
-        // 新版本提示：仅在发现新版本或更新过程中出现，使用柔和的提示条
-        updateText = new TextView(this);
-        updateText.setTextColor(WARN_TEXT);
-        updateText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        updateText.setBackground(rounded(SOFT_WARN, 10, 0));
-        updateText.setPadding(dp(10), dp(8), dp(10), dp(8));
-        updateText.setVisibility(View.GONE);
-        updateText.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                String url = updateUrl;
-                if (!TextUtils.isEmpty(url)) {
-                    startUpdate(url, updateVersion);
-                }
-            }
-        });
-        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        updateParams.topMargin = dp(8);
-        statusCard.addView(updateText, updateParams);
 
         // 重新连接：断开 / 等待确认时显示，作为状态卡片内的次要操作
         retryButton = new Button(this);
@@ -1602,7 +1540,6 @@ public class MainActivity extends Activity {
             cancelPendingReconnect();
             updateRetryButton();
             postStatus("已连接 " + desktopName);
-            checkUpdate(message.optString("apkVersion", ""));
         } else if ("pair-pending".equals(type)) {
             // 首次连接：等待用户在电脑端点击「允许并连接」
             connected = false;
@@ -1725,285 +1662,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 电脑端携带的 APK 版本更新时，在状态卡片提示并支持点击下载 */
-    private void checkUpdate(final String remoteVersion) {
-        if (TextUtils.isEmpty(remoteVersion)
-                || TextUtils.isEmpty(appVersion)
-                || compareVersion(remoteVersion, appVersion) <= 0) {
-            mainHandler.post(new Runnable() {
-                @Override
-                public void run() {
-                    updateUrl = "";
-                    updateVersion = "";
-                    updateMessage = "";
-                    updateText.setVisibility(View.GONE);
-                }
-            });
-            return;
-        }
-        final String host = connectedHost;
-        if (TextUtils.isEmpty(host)) {
-            return;
-        }
-        final String url = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
-        final String text = "发现新版本 v" + remoteVersion + " · 点击更新";
-        mainHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                updateUrl = url;
-                updateVersion = remoteVersion;
-                updateMessage = text;
-                updateText.setText(text);
-                updateText.setVisibility(View.VISIBLE);
-            }
-        });
-    }
-
-    /** 手动检查升级：向电脑端 /api/info 查询最新 APK 版本，有新版本则打开下载 */
-    private void checkForUpgrade() {
-        final String host = connectedHost;
-        if (TextUtils.isEmpty(host)) {
-            Toast.makeText(this, "请先连接电脑后再升级", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                HttpURLConnection connection = null;
-                try {
-                    URL url = new URL("http://" + host + ":" + DESKTOP_WEB_PORT + "/api/info");
-                    connection = (HttpURLConnection) url.openConnection();
-                    connection.setConnectTimeout(3000);
-                    connection.setReadTimeout(3000);
-                    connection.setRequestMethod("GET");
-                    int code = connection.getResponseCode();
-                    if (code != 200) {
-                        throw new IOException("HTTP " + code);
-                    }
-                    BufferedReader reader = new BufferedReader(
-                            new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
-                    StringBuilder body = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        body.append(line);
-                    }
-                    reader.close();
-                    JSONObject info = new JSONObject(body.toString());
-                    final String remoteVersion = info.optString("apkVersion", "");
-                    if (TextUtils.isEmpty(remoteVersion)
-                            || TextUtils.isEmpty(appVersion)
-                            || compareVersion(remoteVersion, appVersion) <= 0) {
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                Toast.makeText(MainActivity.this,
-                                        "当前已是最新版本 v" + appVersion, Toast.LENGTH_SHORT).show();
-                            }
-                        });
-                        return;
-                    }
-                    final String downloadUrl = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            updateUrl = downloadUrl;
-                            updateVersion = remoteVersion;
-                            updateMessage = "发现新版本 v" + remoteVersion + " · 点击更新";
-                            updateText.setText(updateMessage);
-                            updateText.setVisibility(View.VISIBLE);
-                            startUpdate(downloadUrl, remoteVersion);
-                        }
-                    });
-                } catch (Exception e) {
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            Toast.makeText(MainActivity.this,
-                                    "检查更新失败，请确认电脑端已启动并保持连接", Toast.LENGTH_LONG).show();
-                        }
-                    });
-                } finally {
-                    if (connection != null) {
-                        connection.disconnect();
-                    }
-                }
-            }
-        }).start();
-    }
-
-    /** 开始更新：确认「安装未知应用」权限后，在 App 内下载 APK 并拉起系统安装程序 */
-    private void startUpdate(final String url, final String version) {
-        if (TextUtils.isEmpty(url)) {
-            return;
-        }
-        if (downloadingUpdate) {
-            Toast.makeText(this, "正在下载更新，请稍候…", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            pendingUpdateUrl = url;
-            pendingUpdateVersion = version;
-            Toast.makeText(this, "请允许 Echo 安装未知应用，返回后将自动下载更新", Toast.LENGTH_LONG).show();
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                pendingUpdateUrl = "";
-                pendingUpdateVersion = "";
-                Toast.makeText(this, "无法打开安装权限设置，请手动允许后重试", Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
-        downloadUpdate(url, version);
-    }
-
-    private void showUpdateMessage(final String text) {
-        updateMessage = text;
-        mainHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                if (updateText != null) {
-                    updateText.setText(text);
-                    updateText.setVisibility(View.VISIBLE);
-                }
-            }
-        });
-    }
-
-    /** 在 App 内下载最新 APK 到私有目录（不走浏览器），完成后调用系统安装界面覆盖安装 */
-    private void downloadUpdate(final String url, final String version) {
-        if (downloadingUpdate) {
-            return;
-        }
-        downloadingUpdate = true;
-        showUpdateMessage("正在下载更新 v" + version + "…");
-        Toast.makeText(this, "开始下载更新 v" + version, Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                HttpURLConnection connection = null;
-                InputStream in = null;
-                FileOutputStream out = null;
-                final File dir = new File(getFilesDir(), "updates");
-                final File target = new File(dir, "echo-update.apk");
-                final File temp = new File(dir, "echo-update.apk.part");
-                try {
-                    if (!dir.exists() && !dir.mkdirs()) {
-                        throw new IOException("无法创建更新目录");
-                    }
-                    URL downloadUrl = new URL(url);
-                    connection = (HttpURLConnection) downloadUrl.openConnection();
-                    connection.setConnectTimeout(5000);
-                    connection.setReadTimeout(30000);
-                    connection.setRequestMethod("GET");
-                    connection.setInstanceFollowRedirects(true);
-                    int code = connection.getResponseCode();
-                    if (code != 200) {
-                        throw new IOException("HTTP " + code);
-                    }
-                    long total = connection.getContentLength();
-                    in = connection.getInputStream();
-                    out = new FileOutputStream(temp);
-                    byte[] buffer = new byte[16 * 1024];
-                    long downloaded = 0;
-                    long lastProgressAt = 0;
-                    int read;
-                    while ((read = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, read);
-                        downloaded += read;
-                        long now = System.currentTimeMillis();
-                        if (now - lastProgressAt > 300) {
-                            lastProgressAt = now;
-                            if (total > 0) {
-                                final int percent = (int) Math.min(100, downloaded * 100 / total);
-                                showUpdateMessage("正在下载更新 v" + version + "… " + percent + "%");
-                            } else {
-                                showUpdateMessage("正在下载更新 v" + version + "… "
-                                        + (downloaded / 1024) + " KB");
-                            }
-                        }
-                    }
-                    out.flush();
-                    out.close();
-                    out = null;
-                    in.close();
-                    in = null;
-                    if (downloaded <= 0) {
-                        throw new IOException("安装包为空");
-                    }
-                    if (target.exists() && !target.delete()) {
-                        throw new IOException("无法覆盖旧安装包");
-                    }
-                    if (!temp.renameTo(target)) {
-                        throw new IOException("保存安装包失败");
-                    }
-                    downloadingUpdate = false;
-                    showUpdateMessage("更新 v" + version + " 下载完成，正在打开安装界面…");
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            installDownloadedApk(target);
-                        }
-                    });
-                } catch (final Exception e) {
-                    if (temp.exists()) {
-                        temp.delete();
-                    }
-                    downloadingUpdate = false;
-                    final String reason = TextUtils.isEmpty(e.getMessage()) ? "网络异常" : e.getMessage();
-                    showUpdateMessage("更新下载失败（" + reason + "），点击重试");
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            Toast.makeText(MainActivity.this,
-                                    "更新下载失败：" + reason, Toast.LENGTH_LONG).show();
-                        }
-                    });
-                } finally {
-                    try {
-                        if (out != null) {
-                            out.close();
-                        }
-                    } catch (Exception ignored) {
-                    }
-                    try {
-                        if (in != null) {
-                            in.close();
-                        }
-                    } catch (Exception ignored) {
-                    }
-                    if (connection != null) {
-                        connection.disconnect();
-                    }
-                }
-            }
-        }).start();
-    }
-
-    /** 通过 UpdateFileProvider 把私有目录里的 APK 授权给系统安装程序读取并拉起安装界面 */
-    private void installDownloadedApk(final File apk) {
-        if (!apk.exists()) {
-            showUpdateMessage("安装包不存在，请点击重试");
-            return;
-        }
-        try {
-            Uri uri = new Uri.Builder()
-                    .scheme("content")
-                    .authority(UpdateFileProvider.authority(this))
-                    .appendPath(apk.getName())
-                    .build();
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            Toast.makeText(this, "请在系统安装界面点击「安装」完成更新", Toast.LENGTH_LONG).show();
-        } catch (Exception e) {
-            showUpdateMessage("无法打开安装界面，请确认已允许 Echo 安装未知应用");
-            Toast.makeText(this, "无法打开安装界面：" + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
-
     private int readBattery() {
         int level = 0;
         try {
@@ -2108,23 +1766,6 @@ public class MainActivity extends Activity {
         }
         castingText.setTextColor(ACCENT);
         castingText.setText(builder.toString());
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (TextUtils.isEmpty(pendingUpdateUrl)) {
-            return;
-        }
-        String url = pendingUpdateUrl;
-        String version = pendingUpdateVersion;
-        pendingUpdateUrl = "";
-        pendingUpdateVersion = "";
-        if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) {
-            downloadUpdate(url, version);
-        } else {
-            Toast.makeText(this, "未授予安装权限，请点击更新后允许 Echo 安装应用", Toast.LENGTH_LONG).show();
-        }
     }
 
     @Override

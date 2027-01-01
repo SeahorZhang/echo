@@ -26,7 +26,7 @@
  *   电脑 → 手机  { type: 'pair-rejected', message? }   电脑端拒绝 / 确认超时，随后断开连接
  *   电脑 → 手机  { type: 'disconnect', message? }      电脑端用户主动断开连接，手机暂停自动重连（点击「重新连接」或在电脑端重新连接后恢复）
  *   电脑 → 手机  { type: 'welcome', desktop: { name, version }, apkVersion, token }
- *                 - apkVersion 为桌面端携带的手机端 APK 版本，供 Android App 检查更新
+ *                 - apkVersion 为桌面端携带的手机端 APK 版本，供桌面端通过 ADB 判断是否需要更新手机 App
  *                 - token 为本次会话令牌（首次配对时签发，手机应持久化）
  *
  * 图标按需传输（桌面端本地缓存缺失或 iconVersion 变化时才请求）：

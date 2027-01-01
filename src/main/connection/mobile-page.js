@@ -137,7 +137,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
       <li><span class="num">2</span><span>确保手机与电脑连接<strong>同一个 Wi-Fi</strong>。</span></li>
       <li><span class="num">3</span><span>打开「Echo 手机端」，App 会自动发现并连接电脑；首次连接时在电脑端点击「允许并连接」即可。</span></li>
       <li><span class="num">4</span><span>在电脑端选择要投屏的 App，可同时投屏多个 App，并在「最近投屏」中快速恢复。</span></li>
-      <li><span class="num">5</span><span>需要更新时，连接电脑后点击 App 右上角的<strong>「升级」</strong>按钮即可检查并下载新版本。</span></li>
+      <li><span class="num">5</span><span>需要更新时，连接电脑后，桌面端会自动通过 ADB 覆盖安装最新版本，无需在手机上手动操作。</span></li>
     </ol>
   </section>
 
