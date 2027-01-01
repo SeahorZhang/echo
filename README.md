@@ -39,6 +39,28 @@ pnpm install       # 安装依赖（postinstall 会执行 electron-builder insta
 pnpm start         # 启动开发模式，直接运行 Electron
 ```
 
+## 安装
+
+从 GitHub Releases 下载与 CPU 架构匹配的安装包：Apple Silicon 选 `arm64`，Intel 选 `x64`；Windows 与 Linux 同样按 `x64` / `arm64` 选择对应产物。
+
+| 平台    | 安装方式                                                                                                                |
+| ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| macOS   | 打开 DMG，将 Echo 拖入「应用程序」文件夹；`arm64` 适用于 Apple Silicon，`x64` 适用于 Intel，ZIP 包供自动更新使用        |
+| Windows | 运行对应架构的 `Echo-Setup-<version>-<arch>.exe`，安装时可自选安装目录，并可选是否创建桌面与开始菜单快捷方式            |
+| Linux   | 为 AppImage 添加可执行权限后直接运行，或使用发行版包管理器安装 deb，例如 `sudo apt install ./Echo-<version>-<arch>.deb` |
+
+客户端通过 `latest*.yml` 从 GitHub Releases 获取更新：Windows 安装包与 macOS ZIP 更新优先采用差异（增量）下载，Linux 每次下载完整包，deb 的安装或升级可能需要管理员权限。
+
+> **注意**
+>
+> - **macOS**：未配置 Apple Developer ID 证书时，产物为 ad-hoc 签名且未经公证，Gatekeeper 可能拦截从浏览器下载的 Echo。将 Echo 拖入 `/Applications` 后执行一次以下命令清除隔离属性即可：
+>
+>   ```bash
+>   xattr -cr /Applications/Echo.app
+>   ```
+>
+> - **Windows**：`.exe` 安装包当前未签名，Windows Defender SmartScreen 可能提示风险，选择「更多信息」→「仍然运行」继续安装。
+
 ## 目录结构
 
 ```
@@ -58,6 +80,9 @@ echo/
 │       ├── app.css           # Tailwind CSS 入口（@import "tailwindcss"）
 │       ├── styles.css        # 由 Tailwind CLI 生成的产物（勿手改）
 │       └── renderer.js
+├── build/
+│   ├── after-pack.mjs        # afterPack 钩子：未配置证书时为 macOS 产物补整包 ad-hoc 签名
+│   └── entitlements.mac.plist # hardened runtime 所需的 entitlements
 ├── electron-builder.yml      # 打包配置（macOS / Windows / Linux）
 ├── .prettierrc.json          # Prettier 配置（含 prettier-plugin-tailwindcss）
 ├── .prettierignore
