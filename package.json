@@ -1,6 +1,6 @@
 {
   "name": "echo",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Echo - 将手机 App 画面投屏到电脑的桌面软件",
   "main": "out/main/index.js",
   "author": {
@@ -25,6 +25,7 @@
     "test:watch": "vitest",
     "icons": "bash scripts/render-icons.sh",
     "android:dev": "bash android/build.sh --dev",
+    "install:mac": "bash scripts/install-mac.sh",
     "bundle:scrcpy": "node scripts/bundle-scrcpy.mjs",
     "version:check": "node scripts/version.mjs check",
     "version:set": "node scripts/version.mjs set",

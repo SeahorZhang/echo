@@ -65,11 +65,15 @@ pnpm start         # 预览构建产物（electron-vite preview）
 
 > **注意**
 >
-> - **macOS**：未配置 Apple Developer ID 证书时，产物为 ad-hoc 签名且未经公证，Gatekeeper 可能拦截从浏览器下载的 Echo。将 Echo 拖入 `/Applications` 后执行一次以下命令清除隔离属性即可：
+> - **macOS**：未配置 Apple Developer ID 证书时，产物为 ad-hoc 签名且未经公证，Gatekeeper 可能拦截从浏览器下载的 Echo。可以手动将 Echo 拖入 `/Applications` 后执行 `xattr -cr /Applications/Echo.app` 清除隔离属性；也可以使用一键安装/更新脚本（自动退出旧进程、替换 `/Applications/Echo.app`、清理隔离属性并启动）：
 >
 >   ```bash
->   xattr -cr /Applications/Echo.app
+>   pnpm install:mac                                        # 安装最近一次本地构建 dist/*/Echo.app
+>   bash scripts/install-mac.sh ~/Downloads/Echo-0.2.2-arm64.dmg  # 从下载的 DMG 或 ZIP 安装并清理隔离属性
+>   bash scripts/install-mac.sh --no-open                   # 安装后不自动启动
 >   ```
+>
+>   脚本每次替换后都会重新执行 `xattr -cr`，因此之后通过该脚本安装的新版本无需再手动处理隔离属性。
 >
 > - **Windows**：`.exe` 安装包当前未签名，Windows Defender SmartScreen 可能提示风险，选择「更多信息」→「仍然运行」继续安装。
 
@@ -271,6 +275,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 | `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态；`RecentView`「重连中…」禁用与恢复；`SettingsView` 已配对设备展示与撤销；连接手机 / 配对确认弹窗                                                                                                                                                                                                                          |
 | `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                                                                                                                                                                                                         |
 | `icons.test.js`         | 项目图标统一：`render-icons.sh` 以 `icon.svg` 为源、桌面端侧边栏 / 设置页引用图标、手机端网页 `/icon.png` 与打包资源、Android 图标与标题 Logo 均使用同一图标                                                                                                                                                                                                                                                                                           |
+| `install-mac.test.js`   | macOS 一键安装/更新脚本：校验 `install:mac` 命令、本地构建 / DMG / ZIP 安装源、自动退出旧进程、替换 `/Applications/Echo.app` 并清理隔离属性                                                                                                                                                                                                                                                                                                            |
 | `scrcpy.test.js`        | 视频画面：`scrcpy.js` 版本 / adb 设备解析、IP / 机型 / 单设备序列号匹配、虚拟屏幕启动参数（`--print-fps --new-display --start-app=+pkg`）、`--print-fps` 实际编码帧率解析与会话更新、多 App 独立窗口与按 App 关闭、异常退出保留错误状态、ADB 自动无线调试（mDNS 发现、5555 回退、节流重试、已匹配免尝试）、手动配对 / 连接 / 断开接口、内置二进制与打包配置                                                                                            |
 
 组件测试通过 `vitest.config.mjs` 的别名将 `@iconify/vue`、`motion-v` 替换为 `tests/stubs/` 下的轻量桩，不依赖网络与动画 API。运行 `pnpm test` 即可执行全部用例（约 1 秒）。
