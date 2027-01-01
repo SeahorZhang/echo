@@ -11,19 +11,21 @@
  *
  * 握手与鉴权（TLS 建立后，无论连接方向，均由手机端先发 hello）：
  *   手机 → 电脑  { type: 'hello', device: { id, name, os, platform, connection: 'wifi' | 'usb' },
- *                  apps: [{ id, name, iconVersion?, icon?, category? }], token?, pairingCode?,
+ *                  apps: [{ id, name, iconVersion?, icon?, category? }], token?,
  *                  battery?, resolution?, fps? }
  *                 - device.id 为稳定设备标识，同一 id 重新握手会替换旧会话
  *                 - apps[].id 为应用包名；apps[].iconVersion 为应用图标版本（如 lastUpdateTime），
  *                   桌面端据此判断本地图标缓存是否仍有效
- *                 - token 为首次配对成功后桌面端签发的会话令牌（手机本地保存，后续连接免配对码）
- *                 - pairingCode 为桌面端显示的 6 位配对码，仅在无有效 token 时用于首次配对
+ *                 - token 为首次配对成功后桌面端签发的会话令牌（手机本地保存，后续连接免确认）
+ *                 - 无有效 token 时桌面端不立即建立会话，而是推送待确认请求给界面用户；用户允许后签发 token 并回复 welcome
  *                 - apps[].icon 为 data:image/ 前缀的图标 data URL（兼容旧版客户端全量上报），
  *                   单图标不超过 256KB，非法或超限的图标会被忽略
+ *   电脑 → 手机  { type: 'pair-pending', message? }    未配对：等待用户在电脑端确认连接
+ *   电脑 → 手机  { type: 'pair-rejected', message? }   电脑端拒绝 / 确认超时，随后断开连接
+ *   电脑 → 手机  { type: 'disconnect', message? }      电脑端用户主动断开连接，手机暂停自动重连（点击「重新连接」或在电脑端重新连接后恢复）
  *   电脑 → 手机  { type: 'welcome', desktop: { name, version }, apkVersion, token }
  *                 - apkVersion 为桌面端携带的手机端 APK 版本，供 Android App 检查更新
  *                 - token 为本次会话令牌（首次配对时签发，手机应持久化）
- *   电脑 → 手机  { type: 'auth-required', message? }   配对码错误或令牌无效，随后断开连接
  *
  * 图标按需传输（桌面端本地缓存缺失或 iconVersion 变化时才请求）：
  *   电脑 → 手机  { type: 'icon-request', apps: [pkg...] }              请求指定应用的图标

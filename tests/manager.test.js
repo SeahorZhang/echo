@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
   handlers: new Map(),
   sent: [],
   userData: '',
+  autoApprovePairings: true,
 }));
 
 vi.mock('electron', () => ({
@@ -95,18 +96,10 @@ function invoke(channel, ...args) {
   return harness.handlers.get(channel)(null, ...args);
 }
 
-let pairingCode = '';
-
 function helloPayload(id, overrides = {}) {
-  const auth = {};
-  if ('token' in overrides) {
-    auth.token = overrides.token;
-  } else {
-    auth.pairingCode = 'pairingCode' in overrides ? overrides.pairingCode : pairingCode;
-  }
   return {
     type: 'hello',
-    ...auth,
+    ...('token' in overrides ? { token: overrides.token } : {}),
     device: {
       id,
       name: 'Pixel 9',
@@ -211,7 +204,20 @@ beforeAll(async () => {
   harness.windows.push({
     isDestroyed: () => false,
     webContents: {
-      send: (channel, payload) => harness.sent.push({ channel, payload }),
+      send: (channel, payload) => {
+        harness.sent.push({ channel, payload });
+        // 默认自动允许配对请求，让常规连接 / 图标 / 投屏测试无需逐个手动确认
+        if (
+          channel === 'connection:pair-requests' &&
+          harness.autoApprovePairings &&
+          payload?.length
+        ) {
+          const handler = harness.handlers.get('pairing:respond');
+          if (handler) {
+            setImmediate(() => handler(null, payload[0].requestId, true));
+          }
+        }
+      },
     },
   });
   harness.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-test-'));
@@ -238,8 +244,7 @@ beforeAll(async () => {
     '连接服务未启动',
   );
   await new Promise((resolve) => setTimeout(resolve, 200));
-  pairingCode = invoke('connection:get-info').pairingCode;
-  expect(pairingCode).toMatch(/^\d{6}$/);
+  expect(invoke('connection:get-info')).not.toHaveProperty('pairingCode');
 });
 
 afterAll(async () => {
@@ -250,10 +255,15 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  harness.autoApprovePairings = true;
   harness.sent.length = 0;
 });
 
 afterEach(async () => {
+  harness.autoApprovePairings = true;
+  for (const request of invoke('pairing:list') ?? []) {
+    invoke('pairing:respond', request.requestId, false);
+  }
   const devices = invoke('devices:list') ?? [];
   for (const device of devices) {
     invoke('devices:disconnect', device.id);
@@ -524,49 +534,118 @@ describe('投屏指令', () => {
   });
 });
 
-describe('配对码与会话令牌鉴权', () => {
-  it('未提供配对码 / 令牌时回复 auth-required 并断开，不建立会话', async () => {
+describe('首次配对确认与会话令牌鉴权', () => {
+  it('首次连接等待电脑端确认：未确认前不建立会话，允许后签发令牌并完成握手', async () => {
+    harness.autoApprovePairings = false;
     const client = createTcpClient(ports.tcp);
-    client.send(helloPayload('unauth-1', { pairingCode: '' }));
-    const reply = await client.waitFor((message) => message.type === 'auth-required');
-    expect(reply.message).toContain('配对码');
-    await client.closed();
-    expect(invoke('devices:list').some((item) => item.id === 'unauth-1')).toBe(false);
-  });
+    client.send(helloPayload('pair-1', { device: { name: '待确认手机' } }));
 
-  it('配对码错误时拒绝并提示，随后用正确配对码可完成配对并拿到令牌', async () => {
-    const bad = createTcpClient(ports.tcp);
-    bad.send(
-      helloPayload('auth-1', { pairingCode: '000000' === pairingCode ? '111111' : '000000' }),
+    const pendingMessage = await client.waitFor((message) => message.type === 'pair-pending');
+    expect(pendingMessage).toBeTruthy();
+    const request = await waitFor(() =>
+      lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'pair-1'),
     );
-    const rejected = await bad.waitFor((message) => message.type === 'auth-required');
-    expect(rejected.message).toContain('配对码错误');
-    await bad.closed();
+    expect(request).toMatchObject({ deviceId: 'pair-1', name: '待确认手机', os: 'Android 16' });
+    expect(invoke('pairing:list')).toEqual([request]);
+    // 用户确认前设备不会出现在设备列表
+    expect(invoke('devices:list').some((item) => item.id === 'pair-1')).toBe(false);
 
-    const good = createTcpClient(ports.tcp);
-    good.send(helloPayload('auth-1'));
-    const welcome = await good.waitFor((message) => message.type === 'welcome');
+    // 电脑端允许：签发令牌并回复 welcome
+    const result = invoke('pairing:respond', request.requestId, true);
+    expect(result).toMatchObject({ ok: true, allowed: true });
+    const welcome = await client.waitFor((message) => message.type === 'welcome');
     expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'pair-1'));
+    expect(lastPush('connection:pair-requests')).toEqual([]);
+    expect(invoke('pairing:list')).toEqual([]);
 
-    // 令牌持久化到 userData，后续连接只需携带 token
+    // 令牌持久化到 userData，后续连接只需携带 token，无需再次确认
     const paired = JSON.parse(
       fs.readFileSync(path.join(harness.userData, 'paired-devices.json'), 'utf8'),
     );
-    expect(paired['auth-1']).toBe(welcome.token);
+    expect(paired['pair-1']).toBe(welcome.token);
 
     const again = createTcpClient(ports.tcp);
-    again.send(helloPayload('auth-1', { token: welcome.token }));
+    const pushCount = harness.sent.filter(
+      (item) => item.channel === 'connection:pair-requests',
+    ).length;
+    again.send(helloPayload('pair-1', { token: welcome.token }));
+    const second = await again.waitFor((message) => message.type === 'welcome');
+    expect(second.token).toBe(welcome.token);
+    // 免确认：不再推送新的配对请求
+    expect(harness.sent.filter((item) => item.channel === 'connection:pair-requests').length).toBe(
+      pushCount,
+    );
+
+    // 令牌失效（例如桌面端清除了配对记录）：重新走电脑端确认，而不是直接断开
+    const wrong = createTcpClient(ports.tcp);
+    wrong.send(helloPayload('pair-1', { token: 'f'.repeat(48) }));
+    await wrong.waitFor((message) => message.type === 'pair-pending');
+    const secondRequest = await waitFor(() =>
+      lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'pair-1'),
+    );
+    expect(secondRequest.requestId).not.toBe(request.requestId);
+
+    client.end();
+    again.end();
+    wrong.end();
+    await waitFor(() => invoke('pairing:list').length === 0);
+  });
+
+  it('拒绝连接请求：回复 pair-rejected 并断开，设备不加入列表', async () => {
+    harness.autoApprovePairings = false;
+    const client = createTcpClient(ports.tcp);
+    client.send(helloPayload('pair-reject-1'));
+    const request = await waitFor(() =>
+      lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'pair-reject-1'),
+    );
+    const result = invoke('pairing:respond', request.requestId, false);
+    expect(result).toMatchObject({ ok: true, allowed: false });
+    const rejected = await client.waitFor((message) => message.type === 'pair-rejected');
+    expect(rejected.message).toContain('拒绝');
+    await client.closed();
+    expect(invoke('devices:list').some((item) => item.id === 'pair-reject-1')).toBe(false);
+    expect(invoke('pairing:list')).toEqual([]);
+  });
+
+  it('电脑端主动断开后通知手机并抑制自动重连，直到用户在电脑端重新连接', async () => {
+    const first = createTcpClient(ports.tcp);
+    first.send(helloPayload('manual-1', { device: { name: '手动断开手机' } }));
+    const welcome = await first.waitFor((message) => message.type === 'welcome');
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'manual-1'));
+
+    invoke('devices:disconnect', 'manual-1');
+    const notice = await first.waitFor((message) => message.type === 'disconnect');
+    expect(notice.message).toContain('断开');
+    await first.closed();
+    await waitFor(() => !invoke('devices:list').some((item) => item.id === 'manual-1'));
+
+    // 手机自动重连（即使携带有效令牌）：不建立会话、不弹配对确认，再次通知其停止重连
+    const retry = createTcpClient(ports.tcp);
+    retry.send(helloPayload('manual-1', { token: welcome.token }));
+    const blocked = await retry.waitFor((message) => message.type === 'disconnect');
+    expect(blocked.message).toContain('断开');
+    await retry.closed();
+    expect(invoke('devices:list').some((item) => item.id === 'manual-1')).toBe(false);
+    expect(invoke('pairing:list')).toEqual([]);
+
+    // 用户在电脑端主动发起连接（附近的手机 / 最近投屏）后解除抑制
+    invoke('devices:connect', '127.0.0.1', ports.phone);
+    const again = createTcpClient(ports.tcp);
+    again.send(helloPayload('manual-1', { token: welcome.token }));
     const second = await again.waitFor((message) => message.type === 'welcome');
     expect(second.token).toBe(welcome.token);
 
-    // 错误令牌且无配对码时被拒绝
-    const wrong = createTcpClient(ports.tcp);
-    wrong.send(helloPayload('auth-1', { token: 'f'.repeat(48) }));
-    await wrong.waitFor((message) => message.type === 'auth-required');
-    await wrong.closed();
-
-    good.end();
     again.end();
+    retry.end();
+    first.end();
+  });
+
+  it('已失效 / 不存在的配对请求返回失败', () => {
+    expect(invoke('pairing:respond', 'missing-request', true)).toEqual({
+      ok: false,
+      error: '连接请求已失效',
+    });
   });
 });
 

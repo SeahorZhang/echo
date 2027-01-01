@@ -40,6 +40,9 @@ async function setup(device) {
     onIcons: vi.fn((cb) => (listeners.icons = cb)),
     onDiscovered: vi.fn((cb) => (listeners.discovered = cb)),
     onError: vi.fn((cb) => (listeners.error = cb)),
+    listPairingRequests: vi.fn().mockResolvedValue([]),
+    respondPairing: vi.fn().mockResolvedValue({ ok: true }),
+    onPairingRequests: vi.fn((cb) => (listeners.pairRequests = cb)),
     cast: vi.fn().mockResolvedValue(undefined),
     connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn(),
@@ -88,6 +91,13 @@ describe('CastStage 顶行信息', () => {
     // 点击投屏胶囊上的断开按钮，下发取消投屏指令
     await wrapper.find('button[aria-label="断开「相机」投屏"]').trigger('click');
     expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', false);
+
+    // 点击顶行的「断开连接」，通知主进程断开该手机
+    const disconnectButton = wrapper.find('button[aria-label="断开连接"]');
+    expect(disconnectButton.exists()).toBe(true);
+    expect(disconnectButton.text()).toContain('断开连接');
+    await disconnectButton.trigger('click');
+    expect(api.disconnect).toHaveBeenCalledWith('d1');
   });
 
   it('USB 连接时只显示 USB 连接，未选择 App 时给出引导', async () => {
@@ -184,5 +194,101 @@ describe('AppPicker 应用网格', () => {
       props: { device: empty.store.selectedDevice.value },
     });
     expect(emptyWrapper.text()).toContain('等待手机端提供已安装的 App 列表');
+  });
+});
+
+describe('连接手机与配对确认弹窗', () => {
+  async function mountDialog(componentName, options = {}) {
+    vi.resetModules();
+    const listeners = {};
+    const api = {
+      listDevices: vi.fn().mockResolvedValue(options.devices ?? []),
+      getInfo: vi.fn().mockResolvedValue({
+        host: '192.168.1.10',
+        webPort: 53623,
+        qrText: 'http://192.168.1.10:53623/',
+      }),
+      getIcons: vi.fn().mockResolvedValue({}),
+      listPairingRequests: vi.fn().mockResolvedValue(options.pairRequests ?? []),
+      respondPairing: vi.fn().mockResolvedValue({ ok: true }),
+      onDevices: vi.fn((cb) => (listeners.devices = cb)),
+      onIcons: vi.fn((cb) => (listeners.icons = cb)),
+      onDiscovered: vi.fn((cb) => (listeners.discovered = cb)),
+      onPairingRequests: vi.fn((cb) => (listeners.pairRequests = cb)),
+      onError: vi.fn((cb) => (listeners.error = cb)),
+      cast: vi.fn().mockResolvedValue(undefined),
+      connect: vi.fn().mockResolvedValue(undefined),
+      disconnect: vi.fn(),
+    };
+    window.echo = { connection: api };
+    const Component = (await import(`../src/renderer/src/components/${componentName}.vue`)).default;
+    await flushPromises();
+    const wrapper = mount(Component, {
+      props: options.props ?? {},
+      attachTo: document.body,
+      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
+    });
+    await flushPromises();
+    await nextTick();
+    return { wrapper, api, listeners };
+  }
+
+  it('连接手机弹窗只保留主路径：扫码、附近的手机，不再有手动 IP / 配对码 / 保活说明', async () => {
+    const { wrapper, api, listeners } = await mountDialog('AddDeviceModal', {
+      props: { open: true },
+    });
+    const text = document.body.textContent;
+
+    expect(text).toContain('连接手机');
+    expect(text).toContain('手机扫码打开 Echo 手机端');
+    expect(text).toContain('附近的手机');
+    expect(text).toContain('正在搜索同一 Wi-Fi 下的手机');
+    expect(text).not.toContain('手动输入');
+    expect(text).not.toContain('配对码');
+    expect(text).not.toContain('后台保活');
+
+    // 发现手机后出现在列表，点击连接调用主进程
+    listeners.discovered([
+      { id: 'd9', name: '小米 15', os: 'Android 17', host: '192.168.1.20', port: 53620 },
+    ]);
+    await nextTick();
+    expect(document.body.textContent).toContain('小米 15');
+    const connectButton = [...document.body.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === '连接',
+    );
+    expect(connectButton).toBeTruthy();
+    connectButton.click();
+    expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
+    expect(wrapper.emitted('close')).toBeTruthy();
+
+    wrapper.unmount();
+    document.body.innerHTML = '';
+  });
+
+  it('配对确认弹窗展示手机信息，允许 / 拒绝调用主进程', async () => {
+    const request = {
+      requestId: 'r1',
+      deviceId: 'd1',
+      name: '小米 15',
+      os: 'Android 17',
+      address: '192.168.1.20',
+    };
+    const { wrapper, api } = await mountDialog('PairRequestModal', {
+      pairRequests: [request],
+    });
+    expect(document.body.textContent).toContain('允许这台手机连接？');
+    expect(document.body.textContent).toContain('小米 15');
+    expect(document.body.textContent).toContain('192.168.1.20');
+
+    const allowButton = [...document.body.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === '允许并连接',
+    );
+    expect(allowButton).toBeTruthy();
+    allowButton.click();
+    await flushPromises();
+    expect(api.respondPairing).toHaveBeenCalledWith('r1', true);
+
+    wrapper.unmount();
+    document.body.innerHTML = '';
   });
 });

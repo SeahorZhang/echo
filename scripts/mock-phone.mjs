@@ -6,11 +6,12 @@
  *  - 作为 TLS 服务端监听 53620（电脑主动连接 / 局域网发现后连接）
  *  - 作为 TLS 客户端连接桌面端 53621（模拟手机主动连入，可用 --no-connect 跳过）
  *  - 在 UDP 53622 周期广播 echo-phone（供桌面端「局域网发现」列表展示）
- *  - 连接后发送 hello（设备信息 + 已安装 App 元数据，首次配对带配对码 / 后续带会话令牌），周期上报 status / ping
+ *  - 连接后发送 hello（设备信息 + 已安装 App 元数据，已配对时携带会话令牌），周期上报 status / ping
  *  - 响应 icon-request 按需返回 icon-data（模拟图标按需传输）
  *  - 收到 cast-request 后模拟开始 / 停止投屏（回报 cast-started / cast-stopped）
  *
- * 用法：node scripts/mock-phone.mjs [host] [--port 53621] [--name 名称] [--id id] [--code 配对码] [--token 令牌] [--no-connect]
+ * 首次连接需在电脑端确认配对，之后脚本会保存并复用会话令牌（也可用 --token 指定）
+ * 用法：node scripts/mock-phone.mjs [host] [--port 53621] [--name 名称] [--id id] [--token 令牌] [--no-connect]
  */
 import dgram from 'node:dgram';
 import fs from 'node:fs';
@@ -20,7 +21,7 @@ import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
-const VALUE_OPTIONS = ['port', 'name', 'id', 'code', 'token'];
+const VALUE_OPTIONS = ['port', 'name', 'id', 'token'];
 
 // 解析参数：--name 值 形式的选项，第一个不以 -- 开头且不属于选项值的参数视为主机地址
 let host = '127.0.0.1';
@@ -49,7 +50,6 @@ const AUTO_CONNECT = !options['no-connect'];
 
 const UDP_PORT = 53622;
 const PHONE_PORT = 53620;
-const PAIRING_CODE = options.code ?? '';
 let TOKEN = options.token ?? '';
 
 // 与桌面端 / Android 端共用的内置自签证书（TLS 固定校验同一证书）
@@ -104,7 +104,7 @@ const createParser = (onMessage) => {
 
 const helloPayload = () => ({
   type: 'hello',
-  ...(TOKEN ? { token: TOKEN } : PAIRING_CODE ? { pairingCode: PAIRING_CODE } : {}),
+  ...(TOKEN ? { token: TOKEN } : {}),
   device: {
     id: DEVICE_ID,
     name: NAME,
@@ -118,6 +118,8 @@ const helloPayload = () => ({
 
 // 所有活跃会话：状态与心跳发往全部连接（无论连接方向）
 const sessions = new Set();
+// 电脑端主动断开后暂停自动重连，直到电脑端重新连入
+let desktopDisconnected = false;
 
 const attachSession = (socket, label) => {
   sessions.add(socket);
@@ -127,11 +129,18 @@ const attachSession = (socket, label) => {
         log(`[${label}] 握手完成：`, JSON.stringify(message.desktop));
         if (message.token) {
           TOKEN = message.token;
-          log(`[${label}] 已保存会话令牌（后续可用 --token ${TOKEN} 免配对码连接）`);
+          log(`[${label}] 已保存会话令牌（后续可用 --token ${TOKEN} 免确认连接）`);
         }
         break;
-      case 'auth-required':
-        log(`[${label}] 需要配对：${message.message ?? ''}（使用 --code <电脑端配对码> 重新运行）`);
+      case 'pair-pending':
+        log(`[${label}] 等待电脑端确认配对，请在 Echo 窗口中点击「允许并连接」`);
+        break;
+      case 'pair-rejected':
+        log(`[${label}] 电脑端拒绝了连接：${message.message ?? ''}`);
+        break;
+      case 'disconnect':
+        desktopDisconnected = true;
+        log(`[${label}] 电脑端已主动断开：${message.message ?? ''}（暂停自动重连）`);
         break;
       case 'icon-request': {
         const icons = {};
@@ -176,9 +185,10 @@ const send = (socket, message) => {
   }
 };
 
-// 手机端监听 53620：接收电脑主动发起的连接（局域网发现 / 手动 IP）
+// 手机端监听 53620：接收电脑主动发起的连接（局域网发现 / 最近投屏重连）
 const phoneServer = tls.createServer(tlsServerOptions, (socket) => {
   log(`电脑已连入 ${socket.remoteAddress}`);
+  desktopDisconnected = false;
   attachSession(socket, '被动连接');
   socket.write(encodeMessage(helloPayload()));
 });
@@ -198,8 +208,8 @@ if (AUTO_CONNECT) {
     });
     attachSession(desktopSocket, '主动连接');
     desktopSocket.once('close', () => {
-      // 已有其他会话（例如电脑主动连入）时不再重连，避免同一设备重复握手互相顶替
-      if (stopping || sessions.size > 0) {
+      // 已有其他会话（例如电脑主动连入）或电脑端主动断开时不再重连，避免重复握手或自动连回
+      if (stopping || desktopDisconnected || sessions.size > 0) {
         return;
       }
       if (attempt < 20) {

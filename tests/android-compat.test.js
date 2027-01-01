@@ -62,7 +62,23 @@ describe('安全与 Android 兼容性配置', () => {
     const java = read('android/src/com/echo/phone/MainActivity.java');
     expect(java).toContain('SSLContext.getInstance("TLS")');
     expect(java).toContain('echo-tls.p12');
-    expect(java).toContain('"auth-required".equals(type)');
+    expect(java).toContain('"pair-pending".equals(type)');
+    expect(java).toContain('"pair-rejected".equals(type)');
+    expect(java).toContain('"disconnect".equals(type)');
+    expect(java).toContain('canRequestPackageInstalls');
+    expect(java).toContain('ACTION_MANAGE_UNKNOWN_APP_SOURCES');
+    expect(java).toContain('UpdateFileProvider.AUTHORITY');
+    expect(java).not.toContain('openDownload');
+    const provider = read('android/src/com/echo/phone/UpdateFileProvider.java');
+    expect(provider).toContain('ParcelFileDescriptor.open');
+    expect(provider).toContain('application/vnd.android.package-archive');
+    expect(java).toContain('pairRejected');
+    expect(java).toContain('desktopDisconnected');
+    expect(java).not.toContain('秒后重连');
+    expect(java).toContain('正在等待重新连接');
+    expect(java).not.toContain('pairingCode');
+    expect(java).not.toContain('pairingInput');
+    expect(java).not.toContain('手动输入');
     expect(java).toContain('"icon-request".equals(type)');
     expect(java).toContain('"icon-data"');
     expect(java).toContain('PREF_TOKEN');
@@ -74,13 +90,14 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('onConfigurationChanged');
   });
 
-  it('模拟手机脚本使用 TLS 并支持配对码 / 令牌与图标按需响应', () => {
+  it('模拟手机脚本使用 TLS 并支持配对确认 / 令牌与图标按需响应', () => {
     const script = read('scripts/mock-phone.mjs');
     expect(script).toContain('tls.createServer');
     expect(script).toContain('tls.connect');
-    expect(script).toContain('pairingCode');
+    expect(script).toContain('pair-pending');
+    expect(script).toContain('pair-rejected');
+    expect(script).not.toContain('pairingCode');
     expect(script).toContain('icon-request');
     expect(script).toContain('icon-data');
-    expect(script).toContain('auth-required');
   });
 });

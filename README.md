@@ -28,7 +28,7 @@ Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上�
 | 组件库   | reka-ui（Dialog / Select / Tooltip 无头组件）                                 |
 | 图标     | @iconify/vue（离线注册 @iconify-json/lucide 图标集）                          |
 | 动画     | motion-v（视图切换、弹窗、胶囊、轻提示动效）                                  |
-| 二维码   | uqr（扫码连接配对码）                                                         |
+| 二维码   | uqr（手机扫码下载 / 连接二维码）                                              |
 | 构建工具 | electron-vite 6 + Vite 8                                                      |
 | 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb）                            |
 | 自动更新 | electron-updater 6（GitHub Releases 发布源）                                  |
@@ -101,7 +101,7 @@ echo/
 │           ├── App.vue       # 根组件：侧边栏 / 视图切换动画 / 弹窗与提示
 │           ├── assets/
 │           │   └── app.css   # Tailwind CSS 入口（@import "tailwindcss"）与自定义组件类
-│           ├── components/   # 侧边栏（投屏手机 Select、导航、更新卡片）、当前投屏条、App 列表（含搜索）、最近投屏、设置、添加设备 Dialog（含 uqr 二维码）、轻提示等组件
+│           ├── components/   # 侧边栏（投屏手机 Select、导航、更新卡片）、当前投屏条、App 列表（含搜索）、最近投屏、设置、连接手机 / 配对确认 Dialog（含 uqr 二维码）、轻提示等组件
 │           ├── composables/  # useToast（轻提示）、useUpdater（自动更新状态）
 │           ├── stores/       # devices：已连接 / 已发现手机 / 选中手机 / 投屏中的 App / 最近投屏的响应式状态与操作
 │           └── data/         # App 图标配色工具
@@ -129,18 +129,18 @@ echo/
 
 桌面端在启动时拉起连接服务（`src/main/connection/manager.js`），与手机端通过局域网通信：
 
-| 端口 / 协议     | 用途                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------ |
-| HTTP `53623`    | 托管手机端网页（`/`，下载 App 与展示信息）、信息接口 `/api/info` 与安装包 `/app.apk` |
-| TLS TCP `53621` | 桌面端监听；手机端 App 自动发现 / 手动输入 IP 后主动连入（内置自签证书，固定校验）   |
-| TLS TCP `53620` | 手机端监听；电脑在「局域网发现」或手动输入 IP 后主动连入（同一套 TLS 证书）          |
-| UDP `53622`     | 双向发现广播：电脑广播 `echo-host`，手机广播 `echo-phone`                            |
+| 端口 / 协议     | 用途                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| HTTP `53623`    | 托管手机端网页（`/`，下载 App 与展示信息）、信息接口 `/api/info` 与安装包 `/app.apk`        |
+| TLS TCP `53621` | 桌面端监听；手机端 App 自动发现电脑后主动连入（内置自签证书，固定校验）                     |
+| TLS TCP `53620` | 手机端监听；电脑在「附近的手机」列表点击连接或「最近投屏」重连时主动连入（同一套 TLS 证书） |
+| UDP `53622`     | 双向发现广播：电脑广播 `echo-host`，手机广播 `echo-phone`                                   |
 
 ### 手机端网页（仅下载 App 与展示信息）
 
 电脑端内置了一个手机网页（`src/main/connection/mobile-page.js`），**仅用于下载 Android 手机端 App 与展示连接信息，不提供网页投屏**：
 
-1. 启动 Echo，点击侧边栏「添加手机」，用手机相机或浏览器扫描二维码（内容为 `http://<电脑局域网 IP>:53623/`）。
+1. 启动 Echo，点击侧边栏「连接手机」，用手机相机或浏览器扫描二维码（内容为 `http://<电脑局域网 IP>:53623/`）。
 2. 手机浏览器打开页面后展示：电脑端版本、手机端 App 版本与安装包大小、本页地址、投屏服务地址（`<IP>:53621`）以及下载与使用步骤。
 3. 页面不建立 WebSocket / 投屏连接，不会在电脑端设备列表中出现；投屏请下载安装 Android 手机端 App。
 4. 页面通过 `GET /api/info` 获取版本与地址信息，通过 `GET /app.apk` 下载带版本号的安装包；`/icon.png`、`/favicon.ico` 提供项目图标。
@@ -174,14 +174,14 @@ echo/
    - 失败时静默记录状态并按 15 秒节流重试，不弹错、不影响 Echo 连接。
 3. **混合在线**：Echo App 在线时以 App 会话为准；当 App 退到后台、被系统限制或断开时，若 adb 仍在线，桌面端自动把设备转为 `via=adb` 维持在线——保留最近一次同步的应用列表与图标缓存、当前投屏状态，scrcpy 虚拟屏幕窗口继续运行，界面顶行显示「ADB 保活」标记，不会触发断开提示与最近投屏记录。
 4. **档案与图标缓存**：Echo App 每次同步的设备信息与应用列表持久化到 `userData/device-profiles.json`，图标缓存在 `userData/icon-cache.json`；即使 Echo App 断开后才连上 adb，也会按档案恢复设备、应用列表与图标。Echo App 回到前台重新握手后继承 ADB 期间的投屏状态，不重复出现设备。
-5. **断开**：在电脑端断开该设备会同时执行 `adb disconnect` 并停止 scrcpy 窗口；adb 断开且无 Echo App 会话时设备才会移除。「最近投屏」中 `via=adb` 的记录点击「重新投屏」会提示确认手机已开启无线调试并在电脑端保持 ADB 连接。
-6. **唯一前提与限制**：手机需在开发者选项开启「无线调试」并**曾与电脑完成一次配对**（Android 11+ 系统限制：配对码在手机端系统弹窗中输入，App 无法自动开启或代替配对）；完成一次配对后，后续均由桌面端自动发现并连接，无需再操作。添加设备弹窗只显示「后台保活（自动无线调试）」状态提示，不提供手动连接方式选择。应用列表 / 图标仍依赖 Echo App 至少同步过一次（纯 ADB 应用枚举见 ROADMAP）。
+5. **断开**：在电脑端设备顶行点击「断开连接」会断开该设备的会话，同时执行 `adb disconnect` 并停止 scrcpy 窗口；手机收到 `disconnect` 后暂停自动重连，电脑端也会抑制该设备的自动重连，直到用户在电脑端重新发起连接。「最近投屏」中 `via=adb` 的记录点击「重新投屏」会提示确认手机已开启无线调试并在电脑端保持 ADB 连接。
+6. **唯一前提与限制**：手机需在开发者选项开启「无线调试」并**曾与电脑完成一次配对**（Android 11+ 系统限制：配对码在手机端系统弹窗中输入，App 无法自动开启或代替配对）；完成一次配对后，后续均由桌面端自动发现并连接，无需再操作。后台保活状态提示显示在「设置」页，连接弹窗不再混入连接方式选择。应用列表 / 图标仍依赖 Echo App 至少同步过一次（纯 ADB 应用枚举见 ROADMAP）。
 
 ### 鉴权与传输加密
 
-- **配对码**：桌面端每次启动生成 6 位数字配对码，显示在「添加手机」弹窗中；配对码只通过主进程 IPC 提供给桌面界面，不会出现在未鉴权的 `/api/info` 接口中。
-- **会话令牌**：手机首次连接时在 App 的「配对码」输入框输入该码，桌面端校验通过后签发 48 位十六进制会话令牌（`welcome.token`）。手机将令牌保存在 `SharedPreferences`，桌面端将 `deviceId -> token` 持久化到 `userData/paired-devices.json`，后续连接仅携带 `token` 即可免配对码。
-- **失败处理**：未配对 / 令牌无效 / 配对码错误时，桌面端回复 `auth-required` 并断开，不建立设备会话；同一 IP 连续失败 10 次锁定 5 分钟；手机收到 `auth-required` 后清除失效令牌并提示重新输入配对码。
+- **电脑端确认配对**：手机首次连接（或令牌失效）时发送不带有效 `token` 的 `hello`，桌面端暂不建立会话，回复 `pair-pending` 并把请求推送到桌面界面；用户在弹窗中确认手机名称与局域网地址后点击「允许并连接」才会建立会话。弹窗只展示在桌面端，不通过 HTTP 接口暴露任何配对信息。
+- **会话令牌**：允许后桌面端签发 48 位十六进制会话令牌（`welcome.token`）。手机将令牌保存在 `SharedPreferences`，桌面端将 `deviceId -> token` 持久化到 `userData/paired-devices.json`，后续连接仅携带 `token` 即可免确认。
+- **失败处理**：用户点击「拒绝」或 60 秒未确认时，桌面端回复 `pair-rejected` 并断开，不建立设备会话；手机清除失效令牌并暂停自动重连，等待用户点击「重新连接」。
 - **传输加密**：TCP `53621`（桌面监听）与 `53620`（手机监听）均使用 TLS 1.2+，两端固定校验内置自签证书（`src/main/connection/tls/server.crt`、`server.key`；Android 端打包为 `assets/echo-tls.crt` 与 `assets/echo-tls.p12`）。HTTP `53623` 手机端网页仍为局域网明文，仅用于下载安装包与展示连接信息，不参与投屏会话。
 - **说明**：内置证书提供局域网传输加密与基本防篡改基线；如需更高安全等级，可在发布时替换为每台桌面端独立生成的证书并结合配对指纹校验。
 
@@ -193,12 +193,12 @@ echo/
 
 ### 重连体验
 
-- **手机端**：前台服务 + WifiLock 保活，切到其他 App（如 scrcpy 投屏画面）或息屏时保持连接；断线后按 1s、2s、4s、8s、16s、30s（上限）指数退避自动重连，状态卡片显示「未连接，N 秒后重连（第 N 次）…」；连接成功或手动点击「连接」后重置退避计数；需要配对时暂停自动重连并提示输入配对码。
+- **手机端**：前台服务 + WifiLock 保活，切到其他 App（如 scrcpy 投屏画面）或息屏时保持连接；断线后按 1s、2s、4s、8s、16s、30s（上限）指数退避自动重连，状态卡片只显示静态「电脑端已断开，正在等待重新连接…」，不再展示倒计时 / 重试次数；连接成功或点击「重新连接」后重置退避计数；电脑端主动断开、拒绝或确认超时时暂停自动重连并提示点击「重新连接」。
 - **桌面端**：「最近投屏」点击「重新投屏」后按钮进入「重连中…」禁用状态，设备上线或收到 `connection:error` 后清除，8 秒未连上会提示超时。
 
 ### Android 兼容性
 
-- **广播接收**：Android 端持有 `WifiManager.MulticastLock`（需 `CHANGE_WIFI_MULTICAST_STATE` 权限）提高部分厂商 ROM 下的局域网广播接收成功率；同时每 3 秒向全局与各网卡子网广播地址发送 `echo-phone`，即使手机收不到电脑的 `echo-host`，电脑端也能在「局域网发现」列表看到手机并主动连入；仍保留手动输入 IP 兜底。
+- **广播接收**：Android 端持有 `WifiManager.MulticastLock`（需 `CHANGE_WIFI_MULTICAST_STATE` 权限）提高部分厂商 ROM 下的局域网广播接收成功率；同时每 3 秒向全局与各网卡子网广播地址发送 `echo-phone`，即使手机收不到电脑的 `echo-host`，电脑端也能在「附近的手机」列表看到手机并主动连入。
 - **桌面端广播**：`echo-host` 同时发往 `255.255.255.255` 与各网卡子网定向广播地址。
 - **横竖屏与刘海屏**：Manifest 不再锁定竖屏，通过 `configChanges` 在旋转时重建界面而不重建 Activity（保持连接与后台线程），横屏采用左右两栏布局（左：状态与连接，右：应用列表）；通过 `WindowInsets` 与 `DisplayCutout` 安全区为状态栏、导航栏与刘海屏留出内边距，并设置浅色状态栏 / 导航栏配色。
 - **后台保活**：Android 端启动 `EchoKeepAliveService` 前台服务（`foregroundServiceType="connectedDevice"` + 常驻通知）并持有 `WifiManager.WIFI_MODE_FULL_HIGH_PERF` WifiLock；scrcpy 启动投屏 App 使 Echo 切到后台、或息屏时，系统不会冻结连接线程或让 Wi-Fi 休眠，关闭 scrcpy 镜像窗口也不会断开 Echo 连接。
@@ -209,23 +209,25 @@ echo/
 - **消息格式**：UTF-8 JSON，走 TLS over TCP 连接，为换行分隔的 JSON 流（`protocol.js` 负责编解码与流式解析）。字段后带 `?` 表示可选，完整字段定义以 `src/main/connection/protocol.js` 顶部注释为准。
 - **同步约定**：新增或修改消息类型时，需同时更新 `protocol.js` 注释、本表、桌面端 `manager.js`、Android 端 `MainActivity.java` 与 `scripts/mock-phone.mjs`；`tests/protocol-docs.test.js` 会校验各处消息类型是否一致。
 
-| 消息                            | 方向      | 说明                                                                                                                                                                                                                                                                                   |
-| ------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hello`                         | 手机→电脑 | 握手与鉴权：`device{id,name,os,platform,connection}`、`apps[{id,name,iconVersion?,icon?,category?}]`、`token?`、`pairingCode?`、`battery?`、`resolution?`、`fps?`；`token` 为已配对令牌，`pairingCode` 为首次配对码；`apps[].icon` 仅兼容旧版客户端内联上报（`data:image/` 且 ≤256KB） |
-| `welcome`                       | 电脑→手机 | 握手应答：`desktop{name,version}`、`apkVersion`（桌面端携带的手机端 APK 版本，供 App 检查更新）、`token`（首次配对签发的会话令牌，手机持久化保存）                                                                                                                                     |
-| `auth-required`                 | 电脑→手机 | 配对码错误 / 令牌无效：`{message?}`，随后断开连接；手机清除旧令牌并提示输入电脑端配对码                                                                                                                                                                                                |
-| `icon-request`                  | 电脑→手机 | 图标按需请求：`apps[pkg...]`，仅请求桌面端缓存缺失或 `iconVersion` 变化的 App                                                                                                                                                                                                          |
-| `icon-data`                     | 手机→电脑 | 图标应答：`icons{[pkg]: dataUrl}`，手机分批返回（每批 ≤20 个且 ≤200KB），桌面端校验后写入本地缓存并增量推送界面                                                                                                                                                                        |
-| `ping` / `pong`                 | 双向      | 心跳：`ping{t}` / `pong{t}` 原样带回时间戳；桌面端 30 秒无消息即判定断线                                                                                                                                                                                                               |
-| `status`                        | 手机→电脑 | 可选状态上报：`battery?`、`resolution?`、`fps?`、`latency?`（未上报时界面显示「—」）；桌面端仅把变化字段增量推送给界面                                                                                                                                                                 |
-| `device`                        | 手机→电脑 | 增量更新设备信息：`device{name?,os?,connection?}`（手机端修改名称时发送）                                                                                                                                                                                                              |
-| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表：`apps[{id,name,iconVersion?,icon?,category?}]`（电脑端同步裁剪已不存在的投屏项，并仅为缺失 / 变化的图标发起 `icon-request`）                                                                                                                                  |
-| `cast-request`                  | 电脑→手机 | 投屏指令：`{appId, active}` 开始 / 停止投屏某 App                                                                                                                                                                                                                                      |
-| `cast-started` / `cast-stopped` | 手机→电脑 | 手机端实际投屏状态回报：`{appId}`                                                                                                                                                                                                                                                      |
-| `echo-host`                     | 电脑→广播 | UDP 53622 局域网发现广播（每 3 秒）：`{name, host, port}`，`port` 为桌面端 TCP 端口                                                                                                                                                                                                    |
-| `echo-phone`                    | 手机→广播 | UDP 53622 局域网发现广播：`{id, name, os, port}`，`port` 为手机端监听端口                                                                                                                                                                                                              |
+| 消息                            | 方向      | 说明                                                                                                                                                                                                                                                                   |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hello`                         | 手机→电脑 | 握手与鉴权：`device{id,name,os,platform,connection}`、`apps[{id,name,iconVersion?,icon?,category?}]`、`token?`、`battery?`、`resolution?`、`fps?`；`token` 为已配对令牌，无有效令牌时等待电脑端确认；`apps[].icon` 仅兼容旧版客户端内联上报（`data:image/` 且 ≤256KB） |
+| `pair-pending`                  | 电脑→手机 | 未配对：`{message?}`，提示手机等待用户在电脑端确认连接                                                                                                                                                                                                                 |
+| `pair-rejected`                 | 电脑→手机 | 电脑端拒绝或确认超时：`{message?}`，随后断开连接；手机清除旧令牌并暂停自动重连，等待「重新连接」                                                                                                                                                                       |
+| `disconnect`                    | 电脑→手机 | 电脑端用户主动断开连接：`{message?}`，随后断开连接；手机暂停自动重连，等待用户点击「重新连接」或在电脑端重新连接                                                                                                                                                       |
+| `welcome`                       | 电脑→手机 | 握手应答：`desktop{name,version}`、`apkVersion`（桌面端携带的手机端 APK 版本，供 App 检查更新）、`token`（首次配对签发的会话令牌，手机持久化保存）                                                                                                                     |
+| `icon-request`                  | 电脑→手机 | 图标按需请求：`apps[pkg...]`，仅请求桌面端缓存缺失或 `iconVersion` 变化的 App                                                                                                                                                                                          |
+| `icon-data`                     | 手机→电脑 | 图标应答：`icons{[pkg]: dataUrl}`，手机分批返回（每批 ≤20 个且 ≤200KB），桌面端校验后写入本地缓存并增量推送界面                                                                                                                                                        |
+| `ping` / `pong`                 | 双向      | 心跳：`ping{t}` / `pong{t}` 原样带回时间戳；桌面端 30 秒无消息即判定断线                                                                                                                                                                                               |
+| `status`                        | 手机→电脑 | 可选状态上报：`battery?`、`resolution?`、`fps?`、`latency?`（未上报时界面显示「—」）；桌面端仅把变化字段增量推送给界面                                                                                                                                                 |
+| `device`                        | 手机→电脑 | 增量更新设备信息：`device{name?,os?,connection?}`（手机端修改名称时发送）                                                                                                                                                                                              |
+| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表：`apps[{id,name,iconVersion?,icon?,category?}]`（电脑端同步裁剪已不存在的投屏项，并仅为缺失 / 变化的图标发起 `icon-request`）                                                                                                                  |
+| `cast-request`                  | 电脑→手机 | 投屏指令：`{appId, active}` 开始 / 停止投屏某 App                                                                                                                                                                                                                      |
+| `cast-started` / `cast-stopped` | 手机→电脑 | 手机端实际投屏状态回报：`{appId}`                                                                                                                                                                                                                                      |
+| `echo-host`                     | 电脑→广播 | UDP 53622 局域网发现广播（每 3 秒）：`{name, host, port}`，`port` 为桌面端 TCP 端口                                                                                                                                                                                    |
+| `echo-phone`                    | 手机→广播 | UDP 53622 局域网发现广播：`{id, name, os, port}`，`port` 为手机端监听端口                                                                                                                                                                                              |
 
-**无真机联调**：也可以运行模拟手机脚本走 TLS 链路，验证发现、配对、图标按需传输、投屏与状态上报（首次需带桌面端「添加手机」弹窗中的 6 位配对码，脚本收到 `welcome.token` 后会打印令牌供后续 `--token` 复用）：
+**无真机联调**：也可以运行模拟手机脚本走 TLS 链路，验证发现、配对、图标按需传输、投屏与状态上报（首次连接时在桌面端弹窗点击「允许并连接」，脚本收到 `welcome.token` 后会打印令牌供后续 `--token` 复用）：
 
 ```bash
 node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
@@ -258,16 +260,16 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 
 测试基于 Vitest + happy-dom + `@vue/test-utils`，配置见 `vitest.config.mjs`，用例位于 `tests/`：
 
-| 文件                    | 覆盖内容                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                                                                                                                                        |
-| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                                                                                                                                                        |
-| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实 TLS 服务，覆盖配对码 / 会话令牌鉴权与持久化、图标按需请求与本地缓存、ADB 混合在线（设备上线回调、Echo 断开后由 ADB 维持设备 / 投屏 / 缓存、重连继承投屏、设备档案恢复）、`status` 增量补丁、`device` / `apps` / `ping`、重复设备重连、投屏指令与回报、HTTP 手机端网页、`/api/info`、`/icon.png` 与 `/app.apk`、UDP 发现、主动外连与断开 |
-| `store.test.js`         | `stores/devices.js`：设备同步与图标增量合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、重连中状态与失败清理、投屏 / 名称与包名搜索 / 手动连接操作与提示                                                                                                                                              |
-| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                                                                                                                                             |
-| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                                                                                                                                           |
-| `icons.test.js`         | 项目图标统一：`render-icons.sh` 以 `icon.svg` 为源、桌面端侧边栏 / 设置页引用图标、手机端网页 `/icon.png` 与打包资源、Android 图标与标题 Logo 均使用同一图标                                                                                                                                                                                                                             |
-| `scrcpy.test.js`        | 视频画面：`scrcpy.js` 版本 / adb 设备解析、IP / 机型 / 单设备序列号匹配、虚拟屏幕启动参数（`--new-display --start-app=+pkg`）、多 App 独立窗口与按 App 关闭、异常退出保留错误状态、ADB 自动无线调试（mDNS 发现、5555 回退、节流重试、已匹配免尝试）、手动配对 / 连接 / 断开接口、内置二进制与打包配置                                                                                    |
+| 文件                    | 覆盖内容                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                                                                                                                                                |
+| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                                                                                                                                                                |
+| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实 TLS 服务，覆盖电脑端确认配对 / 会话令牌鉴权与持久化、图标按需请求与本地缓存、ADB 混合在线（设备上线回调、Echo 断开后由 ADB 维持设备 / 投屏 / 缓存、重连继承投屏、设备档案恢复）、`status` 增量补丁、`device` / `apps` / `ping`、重复设备重连、投屏指令与回报、HTTP 手机端网页、`/api/info`、`/icon.png` 与 `/app.apk`、UDP 发现、主动外连与断开 |
+| `store.test.js`         | `stores/devices.js`：设备同步与图标增量合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、重连中状态与失败清理、投屏 / 名称与包名搜索 / 局域网连接操作与提示                                                                                                                                                    |
+| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                                                                                                                                                     |
+| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                                                                                                                                                   |
+| `icons.test.js`         | 项目图标统一：`render-icons.sh` 以 `icon.svg` 为源、桌面端侧边栏 / 设置页引用图标、手机端网页 `/icon.png` 与打包资源、Android 图标与标题 Logo 均使用同一图标                                                                                                                                                                                                                                     |
+| `scrcpy.test.js`        | 视频画面：`scrcpy.js` 版本 / adb 设备解析、IP / 机型 / 单设备序列号匹配、虚拟屏幕启动参数（`--new-display --start-app=+pkg`）、多 App 独立窗口与按 App 关闭、异常退出保留错误状态、ADB 自动无线调试（mDNS 发现、5555 回退、节流重试、已匹配免尝试）、手动配对 / 连接 / 断开接口、内置二进制与打包配置                                                                                            |
 
 组件测试通过 `vitest.config.mjs` 的别名将 `@iconify/vue`、`motion-v` 替换为 `tests/stubs/` 下的轻量桩，不依赖网络与动画 API。运行 `pnpm test` 即可执行全部用例（约 1 秒）。
 
@@ -329,7 +331,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
    - `android`：校验 `tag` 与版本一致 → 安装 JDK 17 与 Android SDK 34 → 从 Secrets 解码 release keystore → 以 `ECHO_APK_REQUIRE_RELEASE=1` 运行 `android/build.sh` 构建 release 签名 APK，并上传 `android-apk` 构建产物；
    - `release`（macOS / Windows / Linux 串行）：校验版本 → 安装依赖 → 用 `android` job 产出的 release 签名 APK 替换仓库中的调试签名包（随 `extraResources` 打入安装包）→ 构建安装包 → 生成 `latest*.yml` → 创建正式 Release 并上传桌面端产物；
    - `upload-apk`：全部桌面端平台发布完成后，将 `EchoPhone-<version>.apk` 上传为 Release 资产（`gh release upload`）。
-5. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新；Android 手机端连接后若发现电脑端携带更新版本的 APK，会在状态卡片提示「发现新版本…点击下载更新」。
+5. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新；Android 手机端连接后若发现电脑端携带更新版本的 APK，会在状态卡片提示「发现新版本…点击更新」，点击后在 App 内直接下载并拉起系统安装界面（首次需允许 Echo 安装未知应用）。
 
 也可在 GitHub 仓库的 Actions 页面手动触发 `Release` 工作流（`workflow_dispatch`）。如需在本地发版，仍可设置 `GH_TOKEN` 后执行 `pnpm release`（等价于 `electron-builder --publish always`）。
 
@@ -351,9 +353,9 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro" --code 123456
 手机端网页仅用于下载 Android App 与展示信息，不读取手机应用也不参与投屏。安装 `android/` 目录下的 Echo 手机端 App 后，会通过 `PackageManager` 读取真实已安装应用并同步到电脑：
 
 1. 手机扫描电脑端二维码打开手机端网页 `http://<电脑局域网IP>:53623/`，点击「下载 Echo 手机端 App（Android）」，下载并安装带版本号的安装包（如 `EchoPhone-0.2.0.apk`，需允许浏览器安装未知来源应用）。
-2. 打开「Echo 手机端」，标题下方显示当前 App 版本号（`vX.Y.Z`）；首次连接需在 App「配对码」输入框填写电脑端「添加手机」弹窗中显示的 6 位配对码，配对成功后 App 自动保存会话令牌（后续连接免输入）；App 会监听 UDP `53622` 的 `echo-host` 广播自动发现电脑并通过 TLS 连接 `53621`，同时通过 TLS 监听 `53620` 供电脑主动连入（手动输入 IP、最近投屏「重新投屏」并自动恢复之前的投屏 App）；连接后发送 `hello`（设备信息 + 真实应用列表元数据与图标版本，图标按电脑端 `icon-request` 按需分批传输）。
-3. 电脑端「添加手机」弹窗与 App 列表随即显示该手机的真实应用与图标（包名作为 App id，图标为 72×72 PNG data URL，按需请求并缓存在桌面端 `userData/icon-cache.json` 与手机 `cacheDir/icons`，经 `connection:icons` 增量推送，不随心跳重复传输）；在电脑端点选 App 时手机会显示「电脑正在投屏」，并回报 `cast-started` / `cast-stopped`。断线后 App 按指数退避自动重连并在状态卡片显示重连次数，旋转屏幕 / 刘海屏下保持连接并自适应布局。
-4. 升级 App：连接电脑后点击 App 右上角的「升级」按钮，会向电脑端 `/api/info` 查询最新 `apkVersion`——有新版本时直接打开浏览器下载 `http://<电脑IP>:53623/app.apk`（带版本号文件名，覆盖安装即可，同一签名保留数据），已是最新则提示当前版本；未连接电脑时会提示先连接。另外连接后电脑端 `welcome` 消息携带 `apkVersion`，若比手机当前版本新，状态卡片也会显示「发现新版本 vX.Y.Z（当前 vA.B.C），点击下载更新」；也可以重新打开手机端网页手动下载。
+2. 打开「Echo 手机端」，标题下方显示当前 App 版本号（`vX.Y.Z`）；首次连接时手机发送 `hello` 后等待电脑端确认，在桌面端弹窗点击「允许并连接」即完成配对并保存会话令牌（后续连接免确认）；App 会监听 UDP `53622` 的 `echo-host` 广播自动发现电脑并通过 TLS 连接 `53621`，同时通过 TLS 监听 `53620` 供电脑主动连入（「附近的手机」列表连接、最近投屏「重新投屏」并自动恢复之前的投屏 App）；连接后发送 `hello`（设备信息 + 真实应用列表元数据与图标版本，图标按电脑端 `icon-request` 按需分批传输）。
+3. 电脑端设备列表随即显示该手机的真实应用与图标（包名作为 App id，图标为 72×72 PNG data URL，按需请求并缓存在桌面端 `userData/icon-cache.json` 与手机 `cacheDir/icons`，经 `connection:icons` 增量推送，不随心跳重复传输）；在电脑端点选 App 时手机会显示「电脑正在投屏」，并回报 `cast-started` / `cast-stopped`。断线后 App 按指数退避自动重连，状态卡片只显示静态等待提示，旋转屏幕 / 刘海屏下保持连接并自适应布局。
+4. 升级 App：连接电脑后点击 App 右上角的「升级」按钮，会向电脑端 `/api/info` 查询最新 `apkVersion`——有新版本时在 App 内下载 `http://<电脑IP>:53623/app.apk` 到私有目录并显示下载进度，完成后通过 `UpdateFileProvider` 授权系统安装程序直接拉起安装界面（覆盖安装即可，同一签名保留数据；Android 8+ 首次需在系统设置中允许 Echo「安装未知应用」，系统出于安全限制仍需用户点一次「安装」）；已是最新则提示当前版本；未连接电脑时会提示先连接。另外连接后电脑端 `welcome` 消息携带 `apkVersion`，若比手机当前版本新，状态卡片也会显示「发现新版本 vX.Y.Z（当前 vA.B.C），点击更新」，点击同样走 App 内下载安装；也可以重新打开手机端网页手动下载。
 
 构建 APK（无需 Gradle，仅用 Android SDK 命令行工具）：
 

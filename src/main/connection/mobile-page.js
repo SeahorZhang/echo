@@ -133,9 +133,9 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
   <section class="card">
     <div class="row-head"><h2>使用步骤</h2></div>
     <ol class="steps">
-      <li><span class="num">1</span><span>用 Android 手机扫描电脑端「添加手机」中的二维码打开本页，点击上方按钮<strong>下载并安装 App</strong>。</span></li>
+      <li><span class="num">1</span><span>用 Android 手机扫描电脑端「连接手机」中的二维码打开本页，点击上方按钮<strong>下载并安装 App</strong>。</span></li>
       <li><span class="num">2</span><span>确保手机与电脑连接<strong>同一个 Wi-Fi</strong>。</span></li>
-      <li><span class="num">3</span><span>打开「Echo 手机端」，App 会自动发现并连接电脑；也可在电脑端手动输入手机 IP 连接。</span></li>
+      <li><span class="num">3</span><span>打开「Echo 手机端」，App 会自动发现并连接电脑；首次连接时在电脑端点击「允许并连接」即可。</span></li>
       <li><span class="num">4</span><span>在电脑端选择要投屏的 App，可同时投屏多个 App，并在「最近投屏」中快速恢复。</span></li>
       <li><span class="num">5</span><span>需要更新时，连接电脑后点击 App 右上角的<strong>「升级」</strong>按钮即可检查并下载新版本。</span></li>
     </ol>

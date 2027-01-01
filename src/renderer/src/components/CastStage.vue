@@ -12,7 +12,11 @@ const props = defineProps({
   },
 });
 
-const { state, runAction, toggleApp, startScrcpy, stopScrcpy } = useDevices();
+const { state, runAction, toggleApp, startScrcpy, stopScrcpy, disconnect } = useDevices();
+
+function handleDisconnect() {
+  disconnect(props.device);
+}
 
 // 当前设备的 scrcpy 画面会话（每个投屏 App 一个虚拟屏幕窗口，按 deviceId 过滤）
 const deviceSessions = computed(() =>
@@ -99,6 +103,18 @@ const orDash = (value) => value ?? '—';
         <AppTooltip text="截取画面">
           <button type="button" class="icon-btn" @click="runAction(device, 'shot')">
             <Icon icon="lucide:camera" class="h-3.5 w-3.5" />
+          </button>
+        </AppTooltip>
+        <span class="mx-0.5 h-4 w-px bg-line"></span>
+        <AppTooltip text="断开与这台手机的连接">
+          <button
+            type="button"
+            class="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-muted transition hover:bg-red-500/10 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+            aria-label="断开连接"
+            @click="handleDisconnect"
+          >
+            <Icon icon="lucide:unplug" class="h-3.5 w-3.5" />
+            断开连接
           </button>
         </AppTooltip>
       </div>

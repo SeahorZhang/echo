@@ -14,9 +14,13 @@ function createFakeConnection(overrides = {}) {
       webPort: 53623,
       qrText: 'http://192.168.1.10:53623/',
       webUrl: 'http://192.168.1.10:53623/',
-      pairingCode: '123456',
     }),
     getIcons: vi.fn().mockResolvedValue({}),
+    listPairingRequests: vi.fn().mockResolvedValue([]),
+    respondPairing: vi.fn().mockResolvedValue({ ok: true }),
+    onPairingRequests: vi.fn((cb) => {
+      listeners.pairRequests = cb;
+    }),
     onDevices: vi.fn((cb) => {
       listeners.devices = cb;
     }),
@@ -225,12 +229,13 @@ describe('devices store 连接与断开', () => {
     expect(state.recent[0].apps.map((app) => app.id)).toEqual(['com.a', 'com.b']);
   });
 
-  it('断开时没有正在投屏的 App 则不写最近投屏', async () => {
+  it('断开时没有正在投屏的 App 则不写最近投屏，并提示连接已断开', async () => {
     const fake = createFakeConnection();
-    const { state, listeners } = await loadStore(fake);
+    const { state, listeners, toasts } = await loadStore(fake);
     listeners.devices([makeDevice('d1')]);
     listeners.devices([]);
     expect(state.recent).toEqual([]);
+    expect(toasts.map((item) => item.message)).toContain('已断开 手机 1 的连接');
   });
 
   it('切换选中设备并清理不存在的选中项', async () => {
@@ -443,15 +448,9 @@ describe('devices store 投屏操作', () => {
     runAction(null, 'shot');
   });
 
-  it('connectManual / connectDiscovered / disconnect 调用主进程连接接口', async () => {
+  it('connectDiscovered / disconnect 调用主进程连接接口', async () => {
     const fake = createFakeConnection();
-    const { connectManual, connectDiscovered, disconnect, api, toasts } = await loadStore(fake);
-
-    expect(connectManual('   ')).toBe(false);
-    expect(toasts.map((item) => item.message)).toContain('请输入手机 IP 地址');
-
-    expect(connectManual(' 192.168.1.30 ')).toBe(true);
-    expect(api.connect).toHaveBeenCalledWith('192.168.1.30');
+    const { connectDiscovered, disconnect, api, toasts } = await loadStore(fake);
 
     connectDiscovered({ host: '192.168.1.40', port: 53620 });
     expect(api.connect).toHaveBeenCalledWith('192.168.1.40', 53620);
@@ -463,6 +462,40 @@ describe('devices store 投屏操作', () => {
 
     disconnect({ id: 'd1' });
     expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+
+  it('接收电脑端确认的配对请求，允许 / 拒绝调用主进程并更新列表', async () => {
+    const request = {
+      requestId: 'r1',
+      deviceId: 'd1',
+      name: '小米 15',
+      os: 'Android 17',
+      address: '192.168.1.20',
+    };
+    const fake = createFakeConnection({
+      listPairingRequests: vi.fn().mockResolvedValue([request]),
+      respondPairing: vi.fn().mockResolvedValue({ ok: true }),
+    });
+    const { state, listeners, respondPairing, api, toasts } = await loadStore(fake);
+
+    expect(state.pairRequests).toEqual([request]);
+
+    // 主进程推送新的请求列表
+    const next = { ...request, requestId: 'r2', name: 'Pixel 9' };
+    listeners.pairRequests([next]);
+    expect(state.pairRequests).toEqual([next]);
+
+    // 拒绝：调用主进程并提示
+    await respondPairing(next, false);
+    expect(api.respondPairing).toHaveBeenCalledWith('r2', false);
+    expect(state.pairRequests).toEqual([]);
+    expect(toasts.map((item) => item.message)).toContain('已拒绝 Pixel 9 的连接请求');
+
+    // 允许：调用主进程并移除该请求
+    listeners.pairRequests([request]);
+    await respondPairing(request, true);
+    expect(api.respondPairing).toHaveBeenCalledWith('r1', true);
+    expect(state.pairRequests).toEqual([]);
   });
 });
 

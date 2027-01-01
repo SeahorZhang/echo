@@ -17,6 +17,8 @@ const state = reactive({
   icons: {},
   // 正在由桌面端重新连接的最近投屏记录：key -> true（界面显示「重连中…」）
   reconnecting: {},
+  // 等待桌面端确认的首次配对请求
+  pairRequests: [],
   selectedId: null,
   keyword: '',
   // 本机连接服务信息（host / 端口 / 二维码内容）
@@ -83,8 +85,10 @@ function syncDevices(next) {
     const castingApps = (old.apps ?? []).filter((app) => old.casting?.includes(app.id));
     if (castingApps.length) {
       recordRecent(old, castingApps);
+      toast(`已断开 ${old.name} 的投屏`);
+    } else {
+      toast(`已断开 ${old.name} 的连接`);
     }
-    toast(`已断开 ${old.name} 的投屏`);
   }
 
   // 新增的设备：提示连接成功；若来自「最近投屏 → 重新投屏」，自动恢复之前的投屏 App
@@ -181,6 +185,15 @@ if (connection) {
   });
   connection.onDiscovered((devices) => {
     state.discovered = devices ?? [];
+  });
+  connection
+    .listPairingRequests?.()
+    .then((requests) => {
+      state.pairRequests = requests ?? [];
+    })
+    .catch(() => {});
+  connection.onPairingRequests?.((requests) => {
+    state.pairRequests = requests ?? [];
   });
   connection.onError((message) => {
     // 连接失败时结束「重连中」状态（具体错误原因仍由 toast 提示）
@@ -304,20 +317,36 @@ function connectDiscovered(item) {
   connection.connect(item.host, item.port).catch(() => toast(`无法连接到 ${item.host}`));
 }
 
-// 手动输入 IP 连接；返回是否发起了连接（供弹窗决定是否关闭）
-function connectManual(ip) {
-  const host = ip?.trim();
-  if (!host) {
-    toast('请输入手机 IP 地址');
-    return false;
+// 处理等待确认的首次配对请求：允许后由主进程签发令牌并完成握手，拒绝会通知手机并断开
+async function respondPairing(request, allow) {
+  if (!connection || !request?.requestId) {
+    return;
   }
-  connection?.connect(host).catch(() => toast(`无法连接到 ${host}`));
-  return true;
+  try {
+    const result = await connection.respondPairing(request.requestId, Boolean(allow));
+    if (result?.ok === false) {
+      toast(result.error ?? '处理连接请求失败');
+      return result;
+    }
+    state.pairRequests = state.pairRequests.filter((item) => item.requestId !== request.requestId);
+    if (!allow) {
+      toast(`已拒绝 ${request.name} 的连接请求`);
+    }
+    return result;
+  } catch {
+    toast('处理连接请求失败');
+  }
 }
 
-// 断开某台手机
+// 断开某台手机：同时关闭该设备的 scrcpy 窗口，ADB 混合在线设备会一并断开无线调试
 function disconnect(device) {
-  connection?.disconnect(device.id);
+  if (!device?.id) {
+    return;
+  }
+  connection?.disconnect(device.id)?.catch?.(() => toast(`断开 ${device.name} 失败`));
+  if (!connection) {
+    toast('连接服务不可用，无法断开');
+  }
 }
 
 // 手动打开 / 关闭该手机的 scrcpy 画面窗口（每个投屏 App 一个虚拟屏幕窗口）
@@ -385,7 +414,7 @@ function reconnect(item) {
     return;
   }
   if (!connection || !item.host) {
-    toast(`暂无法自动重连 ${item.name}，请重新扫码或手动输入 IP`);
+    toast(`暂无法自动重连 ${item.name}，请在电脑端重新连接手机`);
     return;
   }
   if (item.id && appIds.length) {
@@ -409,7 +438,7 @@ export function useDevices() {
     toggleApp,
     runAction,
     connectDiscovered,
-    connectManual,
+    respondPairing,
     disconnect,
     reconnect,
     startScrcpy,

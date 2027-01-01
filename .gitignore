@@ -13,4 +13,5 @@ android/build/
 android/*.keystore
 android/*.jks
 android/keystore.properties
+android/release-secrets.txt
 android/*.idsig

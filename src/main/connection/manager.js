@@ -21,8 +21,7 @@ const SESSION_TIMEOUT_MS = 30 * 1000;
 const DISCOVERY_INTERVAL_MS = 3 * 1000;
 const DISCOVERY_TTL_MS = 30 * 1000;
 const CONNECT_TIMEOUT_MS = 5 * 1000;
-const AUTH_MAX_FAILURES = 10;
-const AUTH_LOCK_MS = 5 * 60 * 1000;
+const PAIR_TIMEOUT_MS = 60 * 1000;
 const ICON_REQUEST_LIMIT = 500;
 const PAIRED_DEVICES_FILE = 'paired-devices.json';
 const ICON_CACHE_FILE = 'icon-cache.json';
@@ -43,7 +42,7 @@ const state = {
   discovered: new Map(),
   // deviceId -> Map<appId, { icon, version }>（图标本地缓存：按需请求、增量推送并持久化到 userData）
   iconCache: new Map(),
-  // deviceId -> 会话令牌（首次配对后签发并持久化，后续连接免配对码）
+  // deviceId -> 会话令牌（首次配对确认后签发并持久化，后续连接免确认）
   paired: new Map(),
   // 设备档案缓存（Echo App 上报过的设备信息与应用列表，供 ADB 混合模式恢复设备）
   profiles: new Map(),
@@ -53,10 +52,10 @@ const state = {
   adbList: [],
   // adb 断开回调（由主进程注入，用于 devices:disconnect 时断开 adb）
   adbDisconnectHandler: null,
-  // 本次运行的 6 位配对码，显示在「添加手机」弹窗中
-  pairingCode: '',
-  // remoteAddress -> { count, since }（配对码暴力尝试限制）
-  authFailures: new Map(),
+  // 等待桌面端确认的首次配对请求：requestId -> { request, session, message, timer }
+  pendingPairings: new Map(),
+  // 电脑端主动断开的设备：deviceId -> 局域网地址（抑制手机自动重连，直到用户在电脑端重新连接）
+  manuallyDisconnected: new Map(),
   iconSaveTimer: null,
   info: null,
   // 实际监听端口（默认取 utils.js 常量，测试时可通过 startConnection 参数覆盖）
@@ -150,12 +149,7 @@ function userDataDir() {
   return path.join(app.getAppPath(), '.echo-data');
 }
 
-/** 生成 6 位数字配对码（保留前导 0） */
-function generatePairingCode() {
-  return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-}
-
-/** 恒定时间字符串比较，避免配对码 / 令牌比较的时序泄露 */
+/** 恒定时间字符串比较，避免令牌比较的时序泄露 */
 function safeEqual(left, right) {
   const a = Buffer.from(String(left ?? ''), 'utf8');
   const b = Buffer.from(String(right ?? ''), 'utf8');
@@ -333,6 +327,9 @@ export function syncAdbDevices(adbDevices) {
     }
     const existing = [...prevAdb.values()].find((device) => device.adbSerial === item.serial);
     if (existing) {
+      if (isManuallyDisconnected(existing.id)) {
+        continue;
+      }
       nextAdb.set(existing.id, {
         ...existing,
         address: host || existing.address,
@@ -342,7 +339,7 @@ export function syncAdbDevices(adbDevices) {
       continue;
     }
     const profile = findProfileForAdb(item, usedIds);
-    if (!profile) {
+    if (!profile || isManuallyDisconnected(profile.id)) {
       continue;
     }
     const previous = prevAdb.get(profile.id);
@@ -408,49 +405,128 @@ export function syncAdbDevices(adbDevices) {
   return { devices: listDevices() };
 }
 
-/**
- * 校验 hello 的鉴权信息：优先匹配已签发令牌；否则校验配对码并签发新令牌。
- * 返回 { ok, reason }，失败时由调用方回复 auth-required 并断开。
- */
-function authorizeHello(session, deviceId, message) {
+/** 记录并判断被电脑端主动断开的设备，防止其自动重连 */
+function rememberManualDisconnect(deviceId, address) {
+  if (deviceId) {
+    state.manuallyDisconnected.set(deviceId, address || '');
+  }
+}
+
+function forgetManualDisconnectByHost(host) {
+  if (!host) {
+    return;
+  }
+  for (const [deviceId, address] of state.manuallyDisconnected) {
+    if (address && address === host) {
+      state.manuallyDisconnected.delete(deviceId);
+    }
+  }
+}
+
+function isManuallyDisconnected(deviceId) {
+  return Boolean(deviceId && state.manuallyDisconnected.has(deviceId));
+}
+
+/** 校验 hello 是否携带已配对的有效令牌 */
+function hasValidToken(deviceId, message) {
   const token = typeof message.token === 'string' ? message.token : '';
-  const code = typeof message.pairingCode === 'string' ? message.pairingCode : '';
   const stored = state.paired.get(deviceId);
-  if (stored && token && safeEqual(stored, token)) {
-    session.token = stored;
-    return { ok: true };
-  }
+  return Boolean(stored && token && safeEqual(stored, token));
+}
 
-  const now = Date.now();
-  const failure = state.authFailures.get(session.address);
-  if (failure && now - failure.since > AUTH_LOCK_MS) {
-    state.authFailures.delete(session.address);
-  }
-  const current = state.authFailures.get(session.address);
-  if (current && current.count >= AUTH_MAX_FAILURES) {
-    return { ok: false, reason: '配对尝试次数过多，请稍后再试' };
-  }
+function listPendingPairings() {
+  return [...state.pendingPairings.values()].map((entry) => ({ ...entry.request }));
+}
 
-  if (code && state.pairingCode && safeEqual(code, state.pairingCode)) {
-    const issued = stored || crypto.randomBytes(24).toString('hex');
-    state.paired.set(deviceId, issued);
-    savePairedDevices();
-    state.authFailures.delete(session.address);
-    session.token = issued;
-    return { ok: true };
-  }
+function pushPendingPairings() {
+  notify('connection:pair-requests', listPendingPairings());
+}
 
-  if (current) {
-    current.count += 1;
-  } else {
-    state.authFailures.set(session.address, { count: 1, since: now });
+function clearPendingPairings() {
+  for (const entry of state.pendingPairings.values()) {
+    clearTimeout(entry.timer);
   }
-  return {
-    ok: false,
-    reason: code
-      ? '配对码错误，请查看电脑端显示的最新配对码'
-      : '首次连接需要输入电脑端显示的配对码',
+  state.pendingPairings.clear();
+}
+
+/** 清除某条会话关联的待确认配对请求（断开 / 超时 / 已处理时调用） */
+function clearPendingPairing(session, { silent = false } = {}) {
+  let changed = false;
+  for (const [requestId, entry] of state.pendingPairings) {
+    if (entry.session === session) {
+      clearTimeout(entry.timer);
+      state.pendingPairings.delete(requestId);
+      changed = true;
+    }
+  }
+  if (session) {
+    session.pendingPairingId = null;
+  }
+  if (changed && !silent) {
+    pushPendingPairings();
+  }
+  return changed;
+}
+
+/** 未配对设备发来 hello：暂不建立会话，交给桌面端用户确认 */
+function requestPairing(session, message, deviceId) {
+  if (session.pendingPairingId && state.pendingPairings.has(session.pendingPairingId)) {
+    return;
+  }
+  const info = message.device ?? {};
+  const requestId = crypto.randomBytes(8).toString('hex');
+  const request = {
+    requestId,
+    deviceId,
+    name: info.name || '未命名手机',
+    os: info.os ?? '',
+    platform: info.platform ?? '',
+    connection: info.connection === 'usb' ? 'usb' : 'wifi',
+    address: session.address || '',
   };
+  const timer = setTimeout(() => {
+    const entry = state.pendingPairings.get(requestId);
+    if (!entry) {
+      return;
+    }
+    state.pendingPairings.delete(requestId);
+    entry.session.pendingPairingId = null;
+    sendToSession(entry.session, { type: 'pair-rejected', message: '电脑端确认超时，请重新连接' });
+    const closeTimer = setTimeout(() => destroySession(entry.session), 80);
+    closeTimer.unref?.();
+    pushPendingPairings();
+  }, PAIR_TIMEOUT_MS);
+  timer.unref?.();
+  state.pendingPairings.set(requestId, { request, session, message, timer });
+  session.pendingPairingId = requestId;
+  sendToSession(session, { type: 'pair-pending' });
+  pushPendingPairings();
+}
+
+/** 桌面端用户处理首次配对请求：允许后签发令牌并完成握手，拒绝则通知手机并断开 */
+function respondPairing(requestId, allow) {
+  const entry = state.pendingPairings.get(String(requestId ?? ''));
+  if (!entry) {
+    return { ok: false, error: '连接请求已失效' };
+  }
+  clearTimeout(entry.timer);
+  state.pendingPairings.delete(entry.request.requestId);
+  entry.session.pendingPairingId = null;
+  if (!allow) {
+    sendToSession(entry.session, { type: 'pair-rejected', message: '电脑端已拒绝连接请求' });
+    pushPendingPairings();
+    const timer = setTimeout(() => destroySession(entry.session), 80);
+    timer.unref?.();
+    return { ok: true, allowed: false };
+  }
+  const issued = state.paired.get(entry.request.deviceId) || crypto.randomBytes(24).toString('hex');
+  state.paired.set(entry.request.deviceId, issued);
+  savePairedDevices();
+  entry.session.token = issued;
+  entry.session.lastSeen = Date.now();
+  acceptHello(entry.session, entry.message, entry.request.deviceId);
+  pushPendingPairings();
+  return { ok: true, allowed: true };
 }
 
 function getDeviceIconCache(deviceId) {
@@ -647,6 +723,64 @@ function setCasting(session, appId, active) {
   }
 }
 
+/** 校验通过后建立 / 替换设备会话并回复 welcome */
+function acceptHello(session, message, id) {
+  const info = message.device ?? {};
+  // 同一设备重连：替换旧会话（保留投屏状态，避免重连瞬间关闭 scrcpy 窗口）
+  const existing = state.sessions.get(id);
+  const adbPrevious = state.adbDevices.get(id);
+  const inheritedCasting = existing?.device?.casting?.length
+    ? [...existing.device.casting]
+    : adbPrevious?.casting?.length
+      ? [...adbPrevious.casting]
+      : [];
+  if (existing && existing !== session) {
+    existing.replaced = true;
+    destroySession(existing);
+  }
+  state.adbDevices.delete(id);
+
+  const apps = normalizeApps(message.apps);
+  session.device = {
+    id,
+    name: info.name || '未命名手机',
+    os: info.os ?? '',
+    platform: info.platform ?? '',
+    connection: info.connection === 'usb' ? 'usb' : 'wifi',
+    via: 'app',
+    address: session.address,
+    // 手机主动连入时，手机端监听固定端口 53620，便于最近投屏 / 发现列表再次主动连入
+    port: session.direction === 'inbound' ? (state.ports?.phone ?? PHONE_PORT) : session.port,
+    status: 'connected',
+    // 设备列表不携带图标（图标走 connection:icons 单独通道），避免心跳推送重复传输大字段
+    apps: apps.map(({ icon: _icon, ...rest }) => rest),
+    casting: inheritedCasting,
+    battery: Number.isFinite(message.battery) ? message.battery : null,
+    resolution: message.resolution ?? null,
+    fps: Number.isFinite(message.fps) ? message.fps : null,
+    latency: null,
+    connectedAt: Date.now(),
+  };
+  state.sessions.set(id, session);
+  clearTimeout(session.connectTimer);
+  rememberProfile(session.device);
+
+  sendToSession(session, {
+    type: 'welcome',
+    desktop: { name: 'Echo', version: app.getVersion() },
+    // 当前桌面端携带的手机端 APK 版本，Android App 据此提示更新
+    apkVersion: resolvePhoneApk()?.version ?? '',
+    token: session.token,
+  });
+  pushDevices();
+  syncDeviceIcons(session, session.device, apps);
+  if (session.device.casting.length) {
+    notifyCastChange(session.device);
+  }
+  // 手机 App 连接后自动尝试无线调试（ADB）保活
+  notifyDeviceOnline(session.device);
+}
+
 function handleDeviceMessage(session, message) {
   if (!message || typeof message !== 'object') {
     return;
@@ -660,68 +794,20 @@ function handleDeviceMessage(session, message) {
     case 'hello': {
       const info = message.device ?? {};
       const id = info.id || `${session.address}:${session.port}`;
-      // 鉴权：已配对令牌或首次配对码，未通过时不建立会话并回复 auth-required 后断开
-      const auth = authorizeHello(session, id, message);
-      if (!auth.ok) {
-        session.rejected = true;
-        sendToSession(session, { type: 'auth-required', message: auth.reason });
-        const timer = setTimeout(() => destroySession(session), 80);
+      // 电脑端主动断开过的设备：通知手机停止自动重连并关闭连接，等待用户在电脑端重新发起连接
+      if (isManuallyDisconnected(id)) {
+        sendToSession(session, { type: 'disconnect', message: '电脑端已断开连接' });
+        const timer = setTimeout(() => destroySession(session), 100);
         timer.unref?.();
-        return;
+        break;
       }
-      // 同一设备重连：替换旧会话（保留投屏状态，避免重连瞬间关闭 scrcpy 窗口）
-      const existing = state.sessions.get(id);
-      const adbPrevious = state.adbDevices.get(id);
-      const inheritedCasting = existing?.device?.casting?.length
-        ? [...existing.device.casting]
-        : adbPrevious?.casting?.length
-          ? [...adbPrevious.casting]
-          : [];
-      if (existing && existing !== session) {
-        existing.replaced = true;
-        destroySession(existing);
+      // 已配对（携带有效令牌）直接建立会话；首次连接或令牌失效则等待桌面端用户确认
+      if (hasValidToken(id, message)) {
+        session.token = state.paired.get(id);
+        acceptHello(session, message, id);
+      } else {
+        requestPairing(session, message, id);
       }
-      state.adbDevices.delete(id);
-
-      const apps = normalizeApps(message.apps);
-      session.device = {
-        id,
-        name: info.name || '未命名手机',
-        os: info.os ?? '',
-        platform: info.platform ?? '',
-        connection: info.connection === 'usb' ? 'usb' : 'wifi',
-        via: 'app',
-        address: session.address,
-        // 手机主动连入时，手机端监听固定端口 53620，便于最近投屏 / 手动 IP 再次主动连入
-        port: session.direction === 'inbound' ? (state.ports?.phone ?? PHONE_PORT) : session.port,
-        status: 'connected',
-        // 设备列表不携带图标（图标走 connection:icons 单独通道），避免心跳推送重复传输大字段
-        apps: apps.map(({ icon: _icon, ...rest }) => rest),
-        casting: inheritedCasting,
-        battery: Number.isFinite(message.battery) ? message.battery : null,
-        resolution: message.resolution ?? null,
-        fps: Number.isFinite(message.fps) ? message.fps : null,
-        latency: null,
-        connectedAt: Date.now(),
-      };
-      state.sessions.set(id, session);
-      clearTimeout(session.connectTimer);
-      rememberProfile(session.device);
-
-      sendToSession(session, {
-        type: 'welcome',
-        desktop: { name: 'Echo', version: app.getVersion() },
-        // 当前桌面端携带的手机端 APK 版本，Android App 据此提示更新
-        apkVersion: resolvePhoneApk()?.version ?? '',
-        token: session.token,
-      });
-      pushDevices();
-      syncDeviceIcons(session, session.device, apps);
-      if (session.device.casting.length) {
-        notifyCastChange(session.device);
-      }
-      // 手机 App 连接后自动尝试无线调试（ADB）保活
-      notifyDeviceOnline(session.device);
       break;
     }
 
@@ -836,6 +922,7 @@ function handleDeviceMessage(session, message) {
 
 function handleSocketClose(session) {
   state.pendingSockets.delete(session);
+  clearPendingPairing(session);
   if (session.device && state.sessions.get(session.device.id) === session) {
     const device = session.device;
     state.sessions.delete(device.id);
@@ -889,12 +976,38 @@ function createSession(transport, { direction, address, port }) {
 
 /** 接入一条 TCP 连接（无论方向），等待手机端发送 hello 完成握手 */
 function setupSocket(socket, direction) {
+  let closing = false;
   const transport = {
     get destroyed() {
-      return socket.destroyed;
+      return closing || socket.destroyed;
     },
-    send: (text) => socket.write(text),
-    close: () => socket.destroy(),
+    send: (text) => {
+      if (!closing && !socket.destroyed) {
+        socket.write(text);
+      }
+    },
+    // 优雅关闭：确保 disconnect 等最后一条消息已写出再结束连接，避免直接 destroy 丢包
+    close: () => {
+      if (closing) {
+        return;
+      }
+      closing = true;
+      if (socket.destroyed) {
+        return;
+      }
+      try {
+        socket.end();
+      } catch {
+        socket.destroy();
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (!socket.destroyed) {
+          socket.destroy();
+        }
+      }, 500);
+      timer.unref?.();
+    },
   };
   const session = createSession(transport, {
     direction,
@@ -1086,12 +1199,14 @@ function tlsClientOptions(host, port) {
   };
 }
 
-/** 手动输入 IP 主动连接手机（手机端需在 PHONE_PORT 监听 TLS） */
+/** 主动连接手机（局域网发现列表 / 最近投屏重连；手机端需在 PHONE_PORT 监听 TLS） */
 function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
   const host = String(ip ?? '').trim();
   if (!host || state.pendingSocketsHas(host)) {
     return;
   }
+  // 用户在电脑端主动发起连接（附近的手机 / 最近投屏）：解除此前的主动断开抑制
+  forgetManualDisconnectByHost(host);
 
   const socket = tls.connect(tlsClientOptions(host, port));
   const session = setupSocket(socket, 'outbound');
@@ -1120,19 +1235,40 @@ state.pendingSocketsHas = (host) =>
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
-    pairingCode: state.pairingCode,
     qrText: `http://${state.info.host}:${state.info.webPort}/`,
     webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));
   ipcMain.handle('devices:list', () => listDevices());
+  ipcMain.handle('pairing:list', () => listPendingPairings());
+  ipcMain.handle('pairing:respond', (_event, requestId, allow) =>
+    respondPairing(requestId, Boolean(allow)),
+  );
   ipcMain.handle('connection:get-icons', () => getIconsMap());
   ipcMain.handle('devices:connect', (_event, ip, port) => connectToPhone(ip, port));
   ipcMain.handle('devices:disconnect', (_event, deviceId) => {
     const session = state.sessions.get(deviceId);
-    if (session) {
-      destroySession(session);
-    }
     const adbDevice = state.adbDevices.get(deviceId);
+    const blockedAddress = session?.device?.address || adbDevice?.address || '';
+    const adbMatch = session?.device ? findAdbMatch(session.device) : null;
+    // 记住这次主动断开：手机自动重连时保持拒绝，直到用户在电脑端重新连接该手机
+    rememberManualDisconnect(deviceId, blockedAddress);
+    if (session) {
+      // 通知手机端暂停自动重连，留出时间把消息发出去后再关闭连接
+      sendToSession(session, { type: 'disconnect', message: '电脑端已断开连接' });
+      const device = session.device;
+      if (device) {
+        state.sessions.delete(device.id);
+        pushDevices();
+        notifyCastChange({ ...device, casting: [] });
+      }
+      clearPendingPairing(session);
+      const timer = setTimeout(() => destroySession(session), 100);
+      timer.unref?.();
+      // 同时断开该设备的无线调试连接，避免被 ADB 同步重新加入
+      if (adbMatch?.serial) {
+        state.adbDisconnectHandler?.(adbMatch.serial);
+      }
+    }
     if (adbDevice) {
       state.adbDevices.delete(deviceId);
       pushDevices();
@@ -1190,18 +1326,18 @@ export function startConnection(options = {}) {
     webPort: ports.web,
   };
 
-  // 鉴权与本地缓存：配对令牌、图标缓存、设备档案从 userData 恢复；每次启动生成新的 6 位配对码
+  // 鉴权与本地缓存：配对令牌、图标缓存、设备档案从 userData 恢复
   loadPairedDevices();
   loadIconCache();
   loadProfiles();
   state.adbDevices = new Map();
   state.adbList = [];
-  state.pairingCode = generatePairingCode();
-  state.authFailures.clear();
+  state.manuallyDisconnected.clear();
+  clearPendingPairings();
 
   registerIpc();
 
-  // TLS 服务：接收手机端的主动连接（App 自动发现 / 手动输入 IP），传输内容加密
+  // TLS 服务：接收手机端的主动连接（App 自动发现 / 最近投屏重连），传输内容加密
   const credentials = loadTlsCredentials();
   state.tcpServer = tls.createServer(
     { key: credentials.key, cert: credentials.cert, minVersion: 'TLSv1.2' },
@@ -1305,11 +1441,11 @@ export function stopConnection() {
   // 落盘图标缓存与设备档案，便于下次启动直接复用
   saveIconCache();
   saveProfiles();
-  state.authFailures.clear();
+  clearPendingPairings();
+  state.manuallyDisconnected.clear();
   state.adbDevices = new Map();
   state.adbList = [];
   state.adbDisconnectHandler = null;
-  state.pairingCode = '';
   state.httpServer?.close();
   state.tcpServer?.close();
   state.udpSocket?.close();

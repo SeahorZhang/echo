@@ -6,9 +6,9 @@
 
 - 桌面端：连接服务（TLS TCP 53621 / 53620、UDP 53622 发现、HTTP 53623 手机端网页）、设备会话与心跳、投屏指令下发与回报、最近投屏、真实应用与图标显示；视频画面接入项目自带的 scrcpy / adb（`vendor/scrcpy/<platform>-<arch>/`，打包后 `resources/scrcpy/`，不依赖电脑本地安装；每个投屏 App 通过 `--new-display --start-app=+<包名>` 创建独立虚拟屏幕窗口，取消投屏只关闭对应窗口，界面显示画面连接状态）；支持自动无线调试（ADB）混合在线：Echo App 连接后主进程自动通过 `adb mdns services` 发现并连接手机无线调试（失败回退 5555，15 秒节流重试，无需用户选择连接方式）；Echo App 退后台 / 断开后由 adb 维持设备、投屏状态、应用与图标缓存，设备档案持久化到 `device-profiles.json`。
 - 手机端（仅 Android）：原生 App（`android/`，真实应用与图标懒加载 + 磁盘缓存、UDP 自动发现 + 周期 `echo-phone` 广播 + 手动 IP、TLS 主动外连与监听 53620、前台服务 + WifiLock 保活、指数退避重连、横竖屏两栏布局与刘海屏安全区、App 内检查更新）；手机端网页仅用于下载 Android App 与展示连接信息。
-- 连接与安全：6 位配对码 + 会话令牌（桌面端 `paired-devices.json` / 手机 `SharedPreferences` 持久化，失败锁定）、TLS 1.2+ 固定内置自签证书、图标按需传输（`icon-request` / `icon-data` + 双端本地缓存）、`status` 增量推送、最近投屏按稳定设备 ID 匹配与自动恢复、桌面端「重连中」状态。
-- 界面：App 列表选择与多 App 投屏胶囊、仅 App 列表内部滚动、顶行只显示实际连接方式、添加设备弹窗居中并展示配对码与下载信息、最近投屏重连状态、设置页文案同步。
-- 工程：Vitest 自动化测试（9 个测试文件 78 个用例，含协议编解码与文档同步、TLS / 鉴权 / 图标缓存、store、组件、版本脚本、图标统一、Android 兼容性与 scrcpy 回归）；Android APK 支持 release keystore 签名并由 GitHub Actions 构建发布；版本号统一脚本（`package.json` / `AndroidManifest.xml` / tag）；项目图标统一由 `src/assets/img/icon.svg` 渲染（`pnpm icons`）。
+- 连接与安全：电脑端弹窗确认首次配对（`pair-pending` / `pair-rejected`）+ 会话令牌（桌面端 `paired-devices.json` / 手机 `SharedPreferences` 持久化）、TLS 1.2+ 固定内置自签证书、图标按需传输（`icon-request` / `icon-data` + 双端本地缓存）、`status` 增量推送、最近投屏按稳定设备 ID 匹配与自动恢复、桌面端「重连中」状态。
+- 界面：App 列表选择与多 App 投屏胶囊、仅 App 列表内部滚动、顶行只显示实际连接方式、单一「连接手机」弹窗（扫码下载 + 附近的手机 + 配对确认弹窗）、最近投屏重连状态、设置页文案同步。
+- 工程：Vitest 自动化测试（9 个测试文件 83 个用例，含协议编解码与文档同步、TLS / 电脑端确认配对 / 图标缓存、store、组件（含连接手机与配对确认弹窗）、版本脚本、图标统一、Android 兼容性与 scrcpy 回归）；Android APK 支持 release keystore 签名并由 GitHub Actions 构建发布；版本号统一脚本（`package.json` / `AndroidManifest.xml` / tag）；项目图标统一由 `src/assets/img/icon.svg` 渲染（`pnpm icons`）。
 
 ## P0：投屏核心（下一步主体）
 
@@ -31,12 +31,12 @@
 - [ ] **USB 连接**：`adb` / USB 通道未实现；当前连接方式固定上报 `wifi`（scrcpy 画面已支持 USB 调试下的 adb 设备）。
 - [ ] **纯 ADB 模式（可选）**：不依赖 Echo App 同步应用列表 / 图标，直接通过 adb 枚举可启动应用并解析 APK 获取名称与图标。
 - [ ] **多设备管理**：可连接并切换多台手机，但缺少多台同时投屏的独立窗口 / 卡片布局。
-- [ ] **已配对设备管理**：桌面端查看 / 撤销已保存的会话令牌（`paired-devices.json`），并在配对码弹窗中提供「重置配对」入口。
-- [ ] **配对方式增强**：可评估二维码携带配对信息或桌面端二次确认，减少手机端手动输入 6 位配对码的步骤。
+- [ ] **已配对设备管理**：桌面端查看 / 撤销已保存的会话令牌（`paired-devices.json`）。
+- [x] **配对方式增强**：已改为电脑端弹窗确认首次配对，并移除手机端 6 位配对码与电脑/手机端手动输入 IP。
 - [ ] **证书体系升级**：当前两端固定校验仓库内置自签证书；正式发布可改为每台桌面端独立生成证书并结合配对指纹校验。
 
 ## P2：工程与发布
 
 - [ ] **推送远端**：本地 `main` 领先 `origin/main`，合并 / 发布前记得 `git push`。
 - [ ] **发布前准备**：生成并备份正式 release keystore，在仓库 Secrets 配置 `ECHO_APK_KEYSTORE_BASE64` / 密码 / 别名；首次正式发布前同步修改 `appId` 与 GitHub 仓库地址。
-- [ ] **界面组件测试补充**：为 `AddDeviceModal`（配对码 / 下载卡片）、`RecentView`（「重连中…」状态）等补充组件测试。
+- [ ] **界面组件测试补充**：为 `RecentView`（「重连中…」状态）等补充组件测试；`AddDeviceModal` 与 `PairRequestModal` 已覆盖。

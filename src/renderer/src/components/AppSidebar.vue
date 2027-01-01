@@ -94,11 +94,11 @@ function pickDevice(id) {
         </SelectPortal>
       </SelectRoot>
 
-      <AppTooltip text="添加手机">
+      <AppTooltip text="连接手机">
         <button
           type="button"
           class="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-dashed border-line text-muted transition hover:border-accent/50 hover:text-accent"
-          aria-label="添加手机"
+          aria-label="连接手机"
           @click="emit('add')"
         >
           <Icon icon="lucide:plus" class="h-3.5 w-3.5" />

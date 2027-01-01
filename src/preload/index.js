@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('echo', {
     getIcons: () => ipcRenderer.invoke('connection:get-icons'),
     connect: (ip, port) => ipcRenderer.invoke('devices:connect', ip, port),
     disconnect: (deviceId) => ipcRenderer.invoke('devices:disconnect', deviceId),
+    listPairingRequests: () => ipcRenderer.invoke('pairing:list'),
+    respondPairing: (requestId, allow) =>
+      ipcRenderer.invoke('pairing:respond', requestId, Boolean(allow)),
     cast: (deviceId, appId, active) => ipcRenderer.invoke('devices:cast', deviceId, appId, active),
     onDevices: (callback) => {
       const listener = (_event, devices) => callback(devices);
@@ -47,6 +50,12 @@ contextBridge.exposeInMainWorld('echo', {
       const listener = (_event, devices) => callback(devices);
       ipcRenderer.on('connection:discovered', listener);
       return () => ipcRenderer.removeListener('connection:discovered', listener);
+    },
+    // 等待桌面端确认的首次配对请求列表
+    onPairingRequests: (callback) => {
+      const listener = (_event, requests) => callback(requests);
+      ipcRenderer.on('connection:pair-requests', listener);
+      return () => ipcRenderer.removeListener('connection:pair-requests', listener);
     },
     onError: (callback) => {
       const listener = (_event, message) => callback(message);

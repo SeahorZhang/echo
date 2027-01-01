@@ -7,6 +7,7 @@ import CastView from './components/CastView.vue';
 import RecentView from './components/RecentView.vue';
 import SettingsView from './components/SettingsView.vue';
 import AddDeviceModal from './components/AddDeviceModal.vue';
+import PairRequestModal from './components/PairRequestModal.vue';
 import ToastHost from './components/ToastHost.vue';
 
 const view = ref('devices');
@@ -38,6 +39,7 @@ const modalOpen = ref(false);
       </div>
 
       <AddDeviceModal :open="modalOpen" @close="modalOpen = false" />
+      <PairRequestModal />
       <ToastHost />
     </div>
   </TooltipProvider>

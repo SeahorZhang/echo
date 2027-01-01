@@ -22,8 +22,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.text.InputFilter;
-import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Base64;
@@ -37,7 +35,6 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -91,7 +88,7 @@ import javax.net.ssl.X509TrustManager;
 
 /**
  * Echo 手机端（Android）：
- *  - 通过 UDP 53622 监听电脑端广播的 echo-host 自动发现电脑，也支持手动输入 IP 连接
+ *  - 通过 UDP 53622 监听电脑端广播的 echo-host 自动发现电脑并连接；首次连接由电脑端确认配对
  *  - 连接电脑端 TCP 53621，发送 hello（设备信息 + 真实已安装应用列表）
  *  - 响应电脑端的 cast-request 并回报 cast-started / cast-stopped
  *  - 周期发送 ping 与 status（电量 / 分辨率 / 帧率 / 延迟）
@@ -123,10 +120,12 @@ public class MainActivity extends Activity {
     private String resolution;
     // 当前安装的 App 版本号（取自 AndroidManifest versionName），用于界面展示与检查更新
     private String appVersion = "";
-    // 配对成功后桌面端签发的会话令牌（持久化在 SharedPreferences，后续连接免配对码）
+    // 配对成功后桌面端签发的会话令牌（持久化在 SharedPreferences，后续连接免确认）
     private String sessionToken = "";
-    private volatile boolean authRequired = false;
-    private volatile String authMessage = "";
+    // 电脑端拒绝了连接请求：暂停自动重连，等待用户点击「重新连接」
+    private volatile boolean pairRejected = false;
+    // 电脑端用户主动断开连接：同样暂停自动重连，直到用户点击「重新连接」或在电脑端重新发起连接
+    private volatile boolean desktopDisconnected = false;
 
     private volatile boolean running = true;
     private volatile List<AppEntry> installedApps = new ArrayList<AppEntry>();
@@ -152,17 +151,18 @@ public class MainActivity extends Activity {
     private TextView castingText;
     private TextView updateText;
     private TextView appsTitle;
-    private EditText ipInput;
-    private EditText pairingInput;
     private AppAdapter adapter;
     private LinearLayout rootView;
     // 旋转 / 重建界面时保留的界面状态
     private String statusValue = "正在搜索电脑…";
-    private String manualIpValue = "";
-    private String pairingCodeValue = "";
     private String updateMessage = "";
-    // 有新版本时可点击的 APK 下载地址
+    // 有新版本时可点击的 APK 下载地址与对应版本号
     private volatile String updateUrl = "";
+    private volatile String updateVersion = "";
+    // 等待用户授予「安装未知应用」权限后继续下载的更新
+    private volatile String pendingUpdateUrl = "";
+    private volatile String pendingUpdateVersion = "";
+    private volatile boolean downloadingUpdate = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -211,7 +211,7 @@ public class MainActivity extends Activity {
         // 启动前台服务 + WifiLock：切到其他 App（如 scrcpy 投屏画面）或息屏时保持连接不断开
         startKeepAliveService();
 
-        // 监听 53620：电脑端可通过「局域网发现 / 手动输入 IP / 最近投屏重新投屏」主动连入
+        // 监听 53620：电脑端可通过「局域网发现 / 最近投屏重新投屏」主动连入
         startPhoneServer();
 
         new Thread(new Runnable() {
@@ -321,13 +321,6 @@ public class MainActivity extends Activity {
     }
 
     private View buildContentView() {
-        if (ipInput != null) {
-            manualIpValue = ipInput.getText().toString();
-        }
-        if (pairingInput != null) {
-            pairingCodeValue = pairingInput.getText().toString();
-        }
-
         LinearLayout root = new LinearLayout(this);
         root.setBackgroundColor(CANVAS);
         boolean landscape =
@@ -365,7 +358,7 @@ public class MainActivity extends Activity {
         titles.addView(appSub);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 升级按钮：向电脑端查询最新 APK 版本，有新版本时直接打开下载
+        // 升级按钮：向电脑端查询最新 APK 版本，有新版本时在 App 内下载并拉起系统安装
         Button upgradeButton = new Button(this);
         upgradeButton.setText("升级");
         upgradeButton.setTextColor(Color.WHITE);
@@ -418,7 +411,7 @@ public class MainActivity extends Activity {
         castingText.setPadding(0, dp(8), 0, 0);
         statusCard.addView(castingText);
 
-        // 新版本提示：电脑端携带的 APK 版本比当前安装的新时显示，点击下载
+        // 新版本提示：电脑端携带的 APK 版本比当前安装的新时显示，点击后在 App 内下载更新
         updateText = new TextView(this);
         updateText.setTextColor(ACCENT);
         updateText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -430,89 +423,45 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 String url = updateUrl;
                 if (!TextUtils.isEmpty(url)) {
-                    openDownload(url);
+                    startUpdate(url, updateVersion);
                 }
             }
         });
         statusCard.addView(updateText);
 
-        // 手动连接
-        LinearLayout connectRow = new LinearLayout(this);
-        connectRow.setOrientation(LinearLayout.HORIZONTAL);
-        connectRow.setGravity(Gravity.CENTER_VERTICAL);
+        // 重新连接：首次配对或断线后重试（手机与电脑会自动发现，无需手动填写地址）
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowParams.topMargin = dp(10);
 
-        ipInput = new EditText(this);
-        ipInput.setHint("手动输入电脑 IP，如 192.168.1.10");
-        ipInput.setHintTextColor(0xFF9AA1AE);
-        ipInput.setTextColor(TEXT);
-        ipInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        ipInput.setSingleLine(true);
-        ipInput.setBackground(rounded(Color.WHITE, 10, LINE));
-        ipInput.setPadding(dp(10), dp(8), dp(10), dp(8));
-        ipInput.setText(manualIpValue);
-        connectRow.addView(ipInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button connectButton = new Button(this);
-        connectButton.setText("连接");
-        connectButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        connectButton.setAllCaps(false);
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        btnParams.leftMargin = dp(8);
-        connectButton.setOnClickListener(new View.OnClickListener() {
+        Button retryButton = new Button(this);
+        retryButton.setText("重新连接");
+        retryButton.setTextColor(TEXT);
+        retryButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        retryButton.setAllCaps(false);
+        retryButton.setBackground(rounded(Color.WHITE, 10, LINE));
+        retryButton.setPadding(dp(10), dp(8), dp(10), dp(8));
+        retryButton.setMinHeight(0);
+        retryButton.setMinimumHeight(0);
+        retryButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String ip = ipInput.getText().toString().trim();
-                if (TextUtils.isEmpty(ip)) {
-                    // 自动发现 / 电脑主动连入后输入配对码重试时，无需再次填写 IP
-                    ip = lastHost;
-                }
-                if (TextUtils.isEmpty(ip)) {
-                    Toast.makeText(MainActivity.this, "请输入电脑 IP 地址", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                manualIpValue = ip;
-                authRequired = false;
+                pairRejected = false;
+                desktopDisconnected = false;
                 reconnectAttempt = 0;
                 cancelPendingReconnect();
-                connectTo(ip, DESKTOP_TCP_PORT, false);
+                String host = lastHost;
+                if (TextUtils.isEmpty(host)) {
+                    postStatus("正在搜索电脑…");
+                    return;
+                }
+                connectTo(host, lastPort, false);
             }
         });
-        connectRow.addView(connectButton, btnParams);
-
-        // 配对码：首次连接时输入电脑端「添加手机」弹窗中显示的 6 位配对码，配对后自动保存令牌
-        LinearLayout pairingRow = new LinearLayout(this);
-        pairingRow.setOrientation(LinearLayout.HORIZONTAL);
-        pairingRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams pairingParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pairingParams.topMargin = dp(8);
-
-        TextView pairingLabel = new TextView(this);
-        pairingLabel.setText("配对码");
-        pairingLabel.setTextColor(MUTED);
-        pairingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        pairingRow.addView(pairingLabel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        pairingInput = new EditText(this);
-        pairingInput.setHint("首次连接输入电脑端 6 位配对码");
-        pairingInput.setHintTextColor(0xFF9AA1AE);
-        pairingInput.setTextColor(TEXT);
-        pairingInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        pairingInput.setSingleLine(true);
-        pairingInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        pairingInput.setFilters(new InputFilter[] { new InputFilter.LengthFilter(6) });
-        pairingInput.setBackground(rounded(Color.WHITE, 10, LINE));
-        pairingInput.setPadding(dp(10), dp(8), dp(10), dp(8));
-        pairingInput.setText(pairingCodeValue);
-        LinearLayout.LayoutParams pairingInputParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        pairingInputParams.leftMargin = dp(8);
-        pairingRow.addView(pairingInput, pairingInputParams);
+        actionRow.addView(retryButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // App 列表标题
         appsTitle = new TextView(this);
@@ -536,8 +485,7 @@ public class MainActivity extends Activity {
             left.setOrientation(LinearLayout.VERTICAL);
             left.addView(header);
             left.addView(statusCard, cardParams);
-            left.addView(connectRow, rowParams);
-            left.addView(pairingRow, pairingParams);
+            left.addView(actionRow, rowParams);
             LinearLayout right = new LinearLayout(this);
             right.setOrientation(LinearLayout.VERTICAL);
             right.setPadding(dp(14), 0, 0, 0);
@@ -550,8 +498,7 @@ public class MainActivity extends Activity {
             root.setOrientation(LinearLayout.VERTICAL);
             root.addView(header);
             root.addView(statusCard, cardParams);
-            root.addView(connectRow, rowParams);
-            root.addView(pairingRow, pairingParams);
+            root.addView(actionRow, rowParams);
             root.addView(appsTitle);
             root.addView(listView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -996,7 +943,7 @@ public class MainActivity extends Activity {
                         }
                     } catch (Exception e) {
                         if (running) {
-                            postStatus("局域网自动发现不可用，请手动输入电脑 IP");
+                            postStatus("局域网自动发现不可用，请确认手机与电脑处于同一 Wi-Fi");
                         }
                         try {
                             Thread.sleep(3000);
@@ -1103,7 +1050,8 @@ public class MainActivity extends Activity {
                                     // 下次主动重连应连桌面端 TCP 53621，而不是手机自身监听端口
                                     lastHost = remote;
                                     lastPort = DESKTOP_TCP_PORT;
-                                    authRequired = false;
+                                    pairRejected = false;
+                                    desktopDisconnected = false;
                                     reconnectAttempt = 0;
                                     cancelPendingReconnect();
                                     try {
@@ -1125,13 +1073,18 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** 电脑端拒绝 / 主动断开后暂停自动重连，等待用户手动点击「重新连接」 */
+    private boolean isReconnectPaused() {
+        return pairRejected || desktopDisconnected;
+    }
+
     private void connectTo(final String host, final int port, final boolean throttle) {
         if (sslContext == null) {
             postStatus("TLS 初始化失败，无法连接电脑");
             return;
         }
-        // 需要配对时暂停 UDP 广播触发的自动重连，避免反复被拒绝；手动点击「连接」会先清除 authRequired
-        if (throttle && authRequired) {
+        // 电脑端拒绝或主动断开后暂停 UDP 广播触发的自动重连，避免反复重连；点击「重新连接」会先清除标记
+        if (throttle && isReconnectPaused()) {
             return;
         }
         synchronized (this) {
@@ -1184,7 +1137,7 @@ public class MainActivity extends Activity {
                         }
                     }
                     // 连接失败或握手失败：按指数退避安排下一次重连
-                    if (running && !authRequired) {
+                    if (running && !isReconnectPaused()) {
                         scheduleReconnect();
                     }
                     return;
@@ -1203,9 +1156,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 断线后按指数退避重连（1s、2s、4s … 上限 30s），并在状态卡片显示重连次数 */
+    /** 断线后按指数退避重连（1s、2s、4s … 上限 30s），状态卡片只显示静态等待提示 */
     private void scheduleReconnect() {
-        if (!running || authRequired) {
+        if (!running || isReconnectPaused()) {
             return;
         }
         final String host = lastHost;
@@ -1222,14 +1175,15 @@ public class MainActivity extends Activity {
             delay = 30000L;
         }
         final long delayMs = delay;
-        postStatus("未连接，" + (delayMs / 1000) + " 秒后重连（第 " + attempt + " 次）…");
+        // 不展示倒计时 / 重试次数，避免电脑端断开后手机状态栏一直闪烁「几秒后重试」
+        postStatus("电脑端已断开，正在等待重新连接…");
         final Runnable task = new Runnable() {
             @Override
             public void run() {
                 if (pendingReconnect == this) {
                     pendingReconnect = null;
                 }
-                if (running && !authRequired && socketRef == null) {
+                if (running && !isReconnectPaused() && socketRef == null) {
                     connectTo(host, port, false);
                 }
             }
@@ -1272,8 +1226,10 @@ public class MainActivity extends Activity {
                             renderCasting();
                         }
                     });
-                    if (authRequired) {
-                        postStatus("需要配对：请输入电脑端显示的 6 位配对码并点击「连接」");
+                    if (desktopDisconnected) {
+                        postStatus("电脑端已断开连接，请点击「重新连接」");
+                    } else if (pairRejected) {
+                        postStatus("电脑端已拒绝连接，请点击「重新连接」重试");
                     } else {
                         scheduleReconnect();
                     }
@@ -1331,10 +1287,6 @@ public class MainActivity extends Activity {
             hello.put("apps", buildAppsJson());
             if (!TextUtils.isEmpty(sessionToken)) {
                 hello.put("token", sessionToken);
-            }
-            String code = pairingInput == null ? pairingCodeValue : pairingInput.getText().toString().trim();
-            if (!TextUtils.isEmpty(code)) {
-                hello.put("pairingCode", code);
             }
             hello.put("battery", readBattery());
             hello.put("resolution", resolution);
@@ -1459,24 +1411,39 @@ public class MainActivity extends Activity {
             } else {
                 desktopName = "Echo";
             }
-            // 配对 / 鉴权成功：保存会话令牌（后续连接免配对码），重置重连退避
+            // 配对 / 鉴权成功：保存会话令牌（后续连接免确认），重置重连退避
             String token = message.optString("token", "");
             if (!TextUtils.isEmpty(token)) {
                 saveSessionToken(token);
             }
-            authRequired = false;
-            authMessage = "";
+            pairRejected = false;
+            desktopDisconnected = false;
             reconnectAttempt = 0;
             cancelPendingReconnect();
             postStatus("已连接 " + desktopName);
             checkUpdate(message.optString("apkVersion", ""));
-        } else if ("auth-required".equals(type)) {
-            authRequired = true;
-            authMessage = message.optString("message", "");
-            // 令牌失效或未配对：清除旧令牌，等待用户输入电脑端显示的最新配对码
+        } else if ("pair-pending".equals(type)) {
+            // 首次连接：等待用户在电脑端点击「允许并连接」
+            postStatus("等待电脑端确认连接…");
+        } else if ("pair-rejected".equals(type)) {
+            pairRejected = true;
+            // 电脑端拒绝或超时：清除旧令牌，等待用户点击「重新连接」重试
             clearSessionToken();
-            final String text = "需要配对：请输入电脑端显示的 6 位配对码并点击「连接」";
-            postStatus(text);
+            final String text = "电脑端已拒绝连接或确认超时，请点击「重新连接」重试";
+            postStatus("电脑端已拒绝连接，请点击「重新连接」重试");
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(MainActivity.this, text, Toast.LENGTH_LONG).show();
+                }
+            });
+        } else if ("disconnect".equals(type)) {
+            // 电脑端用户主动断开：暂停自动重连，等待用户点击「重新连接」或在电脑端重新连接
+            desktopDisconnected = true;
+            pairRejected = false;
+            cancelPendingReconnect();
+            final String text = "电脑端已断开连接，点击「重新连接」可重新连接";
+            postStatus("电脑端已断开连接，请点击「重新连接」");
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -1582,6 +1549,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     updateUrl = "";
+                    updateVersion = "";
                     updateMessage = "";
                     updateText.setVisibility(View.GONE);
                 }
@@ -1593,11 +1561,12 @@ public class MainActivity extends Activity {
             return;
         }
         final String url = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
-        final String text = "发现新版本 v" + remoteVersion + "（当前 v" + appVersion + "），点击下载更新";
+        final String text = "发现新版本 v" + remoteVersion + "（当前 v" + appVersion + "），点击更新";
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 updateUrl = url;
+                updateVersion = remoteVersion;
                 updateMessage = text;
                 updateText.setText(text);
                 updateText.setVisibility(View.VISIBLE);
@@ -1654,13 +1623,12 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             updateUrl = downloadUrl;
+                            updateVersion = remoteVersion;
                             updateMessage = "发现新版本 v" + remoteVersion
-                                    + "（当前 v" + appVersion + "），点击下载更新";
+                                    + "（当前 v" + appVersion + "），点击更新";
                             updateText.setText(updateMessage);
                             updateText.setVisibility(View.VISIBLE);
-                            Toast.makeText(MainActivity.this,
-                                    "发现新版本 v" + remoteVersion + "，开始下载安装包", Toast.LENGTH_LONG).show();
-                            openDownload(downloadUrl);
+                            startUpdate(downloadUrl, remoteVersion);
                         }
                     });
                 } catch (Exception e) {
@@ -1680,12 +1648,175 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** 用系统浏览器打开 APK 下载地址（桌面端 /app.apk 以带版本号文件名下载） */
-    private void openDownload(String url) {
+    /** 开始更新：确认「安装未知应用」权限后，在 App 内下载 APK 并拉起系统安装程序 */
+    private void startUpdate(final String url, final String version) {
+        if (TextUtils.isEmpty(url)) {
+            return;
+        }
+        if (downloadingUpdate) {
+            Toast.makeText(this, "正在下载更新，请稍候…", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            pendingUpdateUrl = url;
+            pendingUpdateVersion = version;
+            Toast.makeText(this, "请允许 Echo 安装未知应用，返回后将自动下载更新", Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                pendingUpdateUrl = "";
+                pendingUpdateVersion = "";
+                Toast.makeText(this, "无法打开安装权限设置，请手动允许后重试", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        downloadUpdate(url, version);
+    }
+
+    private void showUpdateMessage(final String text) {
+        updateMessage = text;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (updateText != null) {
+                    updateText.setText(text);
+                    updateText.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+    }
+
+    /** 在 App 内下载最新 APK 到私有目录（不走浏览器），完成后调用系统安装界面覆盖安装 */
+    private void downloadUpdate(final String url, final String version) {
+        if (downloadingUpdate) {
+            return;
+        }
+        downloadingUpdate = true;
+        showUpdateMessage("正在下载更新 v" + version + "…");
+        Toast.makeText(this, "开始下载更新 v" + version, Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection connection = null;
+                InputStream in = null;
+                FileOutputStream out = null;
+                final File dir = new File(getFilesDir(), "updates");
+                final File target = new File(dir, "echo-update.apk");
+                final File temp = new File(dir, "echo-update.apk.part");
+                try {
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        throw new IOException("无法创建更新目录");
+                    }
+                    URL downloadUrl = new URL(url);
+                    connection = (HttpURLConnection) downloadUrl.openConnection();
+                    connection.setConnectTimeout(5000);
+                    connection.setReadTimeout(30000);
+                    connection.setRequestMethod("GET");
+                    connection.setInstanceFollowRedirects(true);
+                    int code = connection.getResponseCode();
+                    if (code != 200) {
+                        throw new IOException("HTTP " + code);
+                    }
+                    long total = connection.getContentLength();
+                    in = connection.getInputStream();
+                    out = new FileOutputStream(temp);
+                    byte[] buffer = new byte[16 * 1024];
+                    long downloaded = 0;
+                    long lastProgressAt = 0;
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                        downloaded += read;
+                        long now = System.currentTimeMillis();
+                        if (now - lastProgressAt > 300) {
+                            lastProgressAt = now;
+                            if (total > 0) {
+                                final int percent = (int) Math.min(100, downloaded * 100 / total);
+                                showUpdateMessage("正在下载更新 v" + version + "… " + percent + "%");
+                            } else {
+                                showUpdateMessage("正在下载更新 v" + version + "… "
+                                        + (downloaded / 1024) + " KB");
+                            }
+                        }
+                    }
+                    out.flush();
+                    out.close();
+                    out = null;
+                    in.close();
+                    in = null;
+                    if (downloaded <= 0) {
+                        throw new IOException("安装包为空");
+                    }
+                    if (target.exists() && !target.delete()) {
+                        throw new IOException("无法覆盖旧安装包");
+                    }
+                    if (!temp.renameTo(target)) {
+                        throw new IOException("保存安装包失败");
+                    }
+                    downloadingUpdate = false;
+                    showUpdateMessage("更新 v" + version + " 下载完成，正在打开安装界面…");
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            installDownloadedApk(target);
+                        }
+                    });
+                } catch (final Exception e) {
+                    if (temp.exists()) {
+                        temp.delete();
+                    }
+                    downloadingUpdate = false;
+                    final String reason = TextUtils.isEmpty(e.getMessage()) ? "网络异常" : e.getMessage();
+                    showUpdateMessage("更新下载失败（" + reason + "），点击重试");
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "更新下载失败：" + reason, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } finally {
+                    try {
+                        if (out != null) {
+                            out.close();
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        if (in != null) {
+                            in.close();
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
+                }
+            }
+        }).start();
+    }
+
+    /** 通过 UpdateFileProvider 把私有目录里的 APK 授权给系统安装程序读取并拉起安装界面 */
+    private void installDownloadedApk(final File apk) {
+        if (!apk.exists()) {
+            showUpdateMessage("安装包不存在，请点击重试");
+            return;
+        }
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            Uri uri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(UpdateFileProvider.AUTHORITY)
+                    .appendPath(apk.getName())
+                    .build();
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            Toast.makeText(this, "请在系统安装界面点击「安装」完成更新", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
-            Toast.makeText(this, "无法打开下载链接：" + url, Toast.LENGTH_LONG).show();
+            showUpdateMessage("无法打开安装界面，请确认已允许 Echo 安装未知应用");
+            Toast.makeText(this, "无法打开安装界面：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1763,6 +1894,23 @@ public class MainActivity extends Activity {
             builder.append(names.get(i));
         }
         castingText.setText(builder.toString());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (TextUtils.isEmpty(pendingUpdateUrl)) {
+            return;
+        }
+        String url = pendingUpdateUrl;
+        String version = pendingUpdateVersion;
+        pendingUpdateUrl = "";
+        pendingUpdateVersion = "";
+        if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) {
+            downloadUpdate(url, version);
+        } else {
+            Toast.makeText(this, "未授予安装权限，请点击更新后允许 Echo 安装应用", Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override

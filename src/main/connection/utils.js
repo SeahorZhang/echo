@@ -2,7 +2,7 @@ import os from 'node:os';
 
 // 桌面端 TCP 服务端口：手机扫码后主动连接此端口
 export const TCP_PORT = 53621;
-// 手机端监听端口：电脑可主动连接此端口（手动输入 IP 连接时使用）
+// 手机端监听端口：电脑可主动连接此端口（局域网发现连接 / 最近投屏重连时使用）
 export const PHONE_PORT = 53620;
 // 局域网发现广播端口（UDP）
 export const UDP_PORT = 53622;

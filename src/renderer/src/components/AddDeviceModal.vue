@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from 'reka-ui';
 import { renderSVG } from 'uqr';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, watch } from 'vue';
 import { useDevices } from '../stores/devices';
 
 const props = defineProps({
@@ -23,31 +23,9 @@ const props = defineProps({
 
 const emit = defineEmits(['close']);
 
-const { state, connectDiscovered, connectManual } = useDevices();
+const { state, connectDiscovered } = useDevices();
 
-const manualIp = ref('');
-const manualInput = ref(null);
-
-// 自动无线调试（ADB 保活）状态提示：由主进程在 Echo App 连接后自动尝试，无需用户选择连接方式
-const adbAutoHint = computed(() => {
-  const scrcpyState = state.scrcpy;
-  if (!scrcpyState) {
-    return '';
-  }
-  if (scrcpyState.available === false) {
-    return scrcpyState.error || '内置 adb 不可用';
-  }
-  const auto = scrcpyState.adbAuto;
-  if (auto?.status === 'connected') {
-    return `已自动连接无线调试${auto.address ? `：${auto.address}` : ''}`;
-  }
-  if (auto?.status === 'failed') {
-    return '暂未发现无线调试服务：请确认手机已开启无线调试并完成过配对';
-  }
-  return 'Echo App 连接后将自动尝试无线调试';
-});
-
-// 用 uqr 生成真实的配对二维码（内容来自主进程的本机局域网地址与端口）
+// 用 uqr 生成下载页二维码（内容来自主进程的本机局域网地址与端口）
 const qrSvg = computed(() => {
   const qrText = state.info?.qrText;
   if (!qrText) {
@@ -58,31 +36,39 @@ const qrSvg = computed(() => {
     .replace('fill="black"', 'fill="currentColor"');
 });
 
-const isAdded = (item) => state.devices.some((device) => device.name === item.name);
+// 附近手机：排除已经连接的设备
+const nearbyPhones = computed(() =>
+  state.discovered.filter(
+    (item) =>
+      !state.devices.some(
+        (device) => device.id === item.id || (item.host && device.address === item.host),
+      ),
+  ),
+);
 
+// 手机发起连接（打开 App 自动发现）时收起弹窗，由配对确认弹窗接管
 watch(
-  () => props.open,
-  async (open) => {
-    if (!open) {
-      return;
+  () => state.pairRequests.length,
+  (count) => {
+    if (props.open && count > 0) {
+      emit('close');
     }
-    manualIp.value = '';
-    await nextTick();
-    manualInput.value?.focus();
+  },
+);
+
+// 连接成功（设备上线）后自动关闭弹窗，直接进入 App 选择
+watch(
+  () => state.devices.length,
+  (count, previous) => {
+    if (props.open && previous != null && count > previous) {
+      emit('close');
+    }
   },
 );
 
 function connect(item) {
   emit('close');
   connectDiscovered(item);
-}
-
-function submitManual() {
-  if (connectManual(manualIp.value)) {
-    emit('close');
-  } else {
-    manualInput.value?.focus();
-  }
 }
 </script>
 
@@ -106,7 +92,7 @@ function submitManual() {
       </DialogOverlay>
 
       <DialogContent
-        class="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-3rem)] w-[calc(100%-3rem)] max-w-[540px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-line bg-surface shadow-2xl outline-none"
+        class="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-3rem)] w-[calc(100%-3rem)] max-w-[500px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-line bg-surface shadow-2xl outline-none"
       >
         <motion.div
           class="rounded-2xl p-5"
@@ -116,9 +102,9 @@ function submitManual() {
         >
           <div class="flex items-start justify-between gap-4">
             <div>
-              <DialogTitle class="text-base font-semibold tracking-tight">添加设备</DialogTitle>
+              <DialogTitle class="text-base font-semibold tracking-tight">连接手机</DialogTitle>
               <DialogDescription class="mt-0.5 text-xs text-muted">
-                连接手机后，在电脑上选择要投屏的 App
+                用手机扫码安装 App，打开后在与电脑同一 Wi-Fi 下自动连接
               </DialogDescription>
             </div>
             <DialogClose as-child>
@@ -128,78 +114,53 @@ function submitManual() {
             </DialogClose>
           </div>
 
+          <!-- 主路径：扫码下载 / 打开 App -->
           <div
             class="mt-4 flex items-center gap-4 rounded-xl border border-line bg-canvas/60 p-3.5"
           >
             <div
               v-if="qrSvg"
-              class="grid h-24 w-24 shrink-0 place-items-center rounded-xl bg-white p-1.5 text-[#16181d] [&>svg]:h-full [&>svg]:w-full"
+              class="grid h-28 w-28 shrink-0 place-items-center rounded-xl bg-white p-1.5 text-[#16181d] [&>svg]:h-full [&>svg]:w-full"
               v-html="qrSvg"
             ></div>
             <div
               v-else
-              class="grid h-24 w-24 shrink-0 place-items-center rounded-xl border border-dashed border-line text-center text-[10px] leading-relaxed text-muted"
+              class="grid h-28 w-28 shrink-0 place-items-center rounded-xl border border-dashed border-line text-center text-[10px] leading-relaxed text-muted"
             >
               正在获取本机网络信息…
             </div>
             <div class="min-w-0">
-              <p class="text-xs font-semibold">扫码下载手机端 App</p>
+              <p class="text-xs font-semibold">手机扫码打开 Echo 手机端</p>
               <p class="mt-1 text-[11px] leading-relaxed text-muted">
-                用手机相机或浏览器扫描左侧二维码，打开 Echo 手机端网页，下载安装 Android App
-                后可同步真实 App 列表并投屏。
+                用手机相机或浏览器扫码，下载并安装 Android App；已安装的直接打开 App 即可。
               </p>
               <p v-if="state.info" class="mt-1 truncate font-mono text-[10px] text-muted/80">
                 {{ state.info.host }}:{{ state.info.webPort }}
               </p>
-              <p class="mt-1 text-[10px] leading-relaxed text-muted">
-                网页仅用于下载 App 与展示连接信息，不提供网页投屏。
-              </p>
             </div>
           </div>
 
-          <div
-            class="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5"
-          >
-            <div class="min-w-0">
-              <p class="text-xs font-semibold">首次配对码</p>
-              <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
-                手机首次连接时在 App 中输入此配对码；配对成功后自动保存令牌，后续连接无需再次输入。
-              </p>
-            </div>
-            <span
-              v-if="state.info?.pairingCode"
-              class="shrink-0 font-mono text-lg font-semibold tracking-[0.2em] text-accent"
-            >
-              {{ state.info.pairingCode }}
-            </span>
-            <span v-else class="shrink-0 font-mono text-sm text-muted">— — —</span>
-          </div>
+          <ol class="mt-3 grid gap-1.5 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5">
+            <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
+              <span class="step-num">1</span>
+              <span>扫码下载并安装 Echo 手机端 App，打开后确保与电脑连接同一个 Wi-Fi</span>
+            </li>
+            <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
+              <span class="step-num">2</span>
+              <span>手机自动发现这台电脑，也可以点击下方「附近的手机」里的连接</span>
+            </li>
+            <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
+              <span class="step-num">3</span>
+              <span>在电脑端确认「允许连接」，之后会自动记住这台手机</span>
+            </li>
+          </ol>
 
-          <div class="mt-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5">
-            <p class="text-xs font-semibold">后台保活（自动无线调试）</p>
-            <p class="mt-1 text-[11px] leading-relaxed text-muted">
-              手机 App 连接后，电脑会自动通过 ADB 无线调试保持设备在线：即使 App
-              退到后台或断开，投屏画面与设备也不会掉线，无需选择连接方式。若自动连接未成功，请确认手机已开启
-              开发者选项 → 无线调试（首次需在手机端完成一次配对）。
-            </p>
-            <p
-              v-if="adbAutoHint"
-              class="mt-1 text-[10px]"
-              :class="
-                state.scrcpy?.adbAuto?.status === 'failed' || state.scrcpy?.available === false
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-muted'
-              "
-            >
-              {{ adbAutoHint }}
-            </p>
-          </div>
-
+          <!-- 附近设备：手机打开 App 后自动出现 -->
           <div class="mt-4">
-            <p class="text-[11px] font-medium tracking-wide text-muted">同一局域网发现的手机</p>
-            <ul v-if="state.discovered.length" class="mt-2 space-y-2">
+            <p class="text-[11px] font-medium tracking-wide text-muted">附近的手机</p>
+            <ul v-if="nearbyPhones.length" class="mt-2 space-y-2">
               <li
-                v-for="item in state.discovered"
+                v-for="item in nearbyPhones"
                 :key="item.id"
                 class="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-2"
               >
@@ -213,10 +174,9 @@ function submitManual() {
                 <button
                   type="button"
                   class="btn-secondary h-7 px-2.5 text-[11px]"
-                  :disabled="isAdded(item)"
                   @click="connect(item)"
                 >
-                  {{ isAdded(item) ? '已连接' : '连接' }}
+                  连接
                 </button>
               </li>
             </ul>
@@ -224,23 +184,28 @@ function submitManual() {
               v-else
               class="mt-2 rounded-xl border border-dashed border-line px-3 py-4 text-center text-[11px] leading-relaxed text-muted"
             >
-              正在监听局域网广播…也可以用手机扫码，或手动输入 IP 连接
+              正在搜索同一 Wi-Fi 下的手机…<br />
+              请在手机上打开 Echo App
             </p>
-          </div>
-
-          <div class="mt-4 flex gap-2">
-            <input
-              ref="manualInput"
-              v-model="manualIp"
-              type="text"
-              placeholder="手动输入手机 IP（Android 手机端 App 已打开）"
-              class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-xs transition outline-none placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
-              @keydown.enter="submitManual"
-            />
-            <button type="button" class="btn-secondary" @click="submitManual">连接投屏</button>
           </div>
         </motion.div>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
 </template>
+
+<style scoped>
+.step-num {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+</style>
