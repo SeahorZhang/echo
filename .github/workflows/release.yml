@@ -87,7 +87,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # 三个桌面平台并行构建（--publish never），只上传各自的安装包与 latest*.yml，由 publish job 统一发布
+  # 桌面端构建（--publish never），只上传安装包与 latest*.yml，由 publish job 统一发布
+  # 目前只构建 macOS 与 Android；Windows / Linux 安装包暂时屏蔽以缩短发布耗时，需要时取消注释恢复
   release:
     name: Build (${{ matrix.platform }})
     needs: android
@@ -98,10 +99,10 @@ jobs:
         include:
           - os: macos-latest
             platform: mac
-          - os: windows-latest
-            platform: win
-          - os: ubuntu-latest
-            platform: linux
+          # - os: windows-latest
+          #   platform: win
+          # - os: ubuntu-latest
+          #   platform: linux
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -182,7 +183,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # 所有平台和 Android APK 构建完成后，由一个 job 统一创建 / 更新 GitHub Release，避免并发发布竞态
+  # Android APK 与桌面端构建完成后，由一个 job 统一创建 / 更新 GitHub Release
   publish:
     name: Publish GitHub Release
     needs: [android, release]
