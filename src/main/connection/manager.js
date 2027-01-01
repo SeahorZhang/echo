@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import { BrowserWindow, app, ipcMain } from 'electron';
@@ -21,6 +22,7 @@ const SESSION_TIMEOUT_MS = 30 * 1000;
 const DISCOVERY_INTERVAL_MS = 3 * 1000;
 const DISCOVERY_TTL_MS = 30 * 1000;
 const CONNECT_TIMEOUT_MS = 5 * 1000;
+const APP_PROBE_TIMEOUT_MS = 1500;
 const PAIR_TIMEOUT_MS = 60 * 1000;
 const ICON_REQUEST_LIMIT = 500;
 const PAIRED_DEVICES_FILE = 'paired-devices.json';
@@ -38,6 +40,8 @@ const state = {
   sessions: new Map(),
   // 尚未完成握手的连接（连接中）
   pendingSockets: new Set(),
+  // 正在进行手机端 App 预检测的主机（避免重复探测 / 连接）
+  probingHosts: new Set(),
   // `${host}:${port}` -> discovered info（局域网发现的手机，带 lastSeen 过期）
   discovered: new Map(),
   // deviceId -> Map<appId, { icon, version }>（图标本地缓存：按需请求、增量推送并持久化到 userData）
@@ -187,6 +191,69 @@ function savePairedDevices() {
   } catch {
     // 持久化失败不影响本次会话
   }
+}
+
+/** 已配对设备列表：设备 ID、令牌对应的设备名称 / 系统 / 地址（来自设备档案） */
+function listPairedDevices() {
+  return [...state.paired.keys()]
+    .map((deviceId) => {
+      const profile = state.profiles.get(deviceId);
+      return {
+        deviceId,
+        name: profile?.name || '未知手机',
+        os: profile?.os ?? '',
+        address: profile?.address ?? '',
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function pushPairedDevices() {
+  notify('connection:paired-devices', listPairedDevices());
+}
+
+/** 撤销已配对设备的会话令牌：同时断开其当前 Echo App 会话，下次连接需重新在电脑端确认 */
+function revokePairedDevice(deviceId) {
+  const id = String(deviceId ?? '');
+  if (!id || !state.paired.has(id)) {
+    return { ok: false, error: '未找到该已配对设备' };
+  }
+  state.paired.delete(id);
+  savePairedDevices();
+  const session = state.sessions.get(id);
+  if (session) {
+    sendToSession(session, { type: 'disconnect', message: '电脑端已撤销配对，请重新连接并确认' });
+    const device = session.device;
+    const adbMatch = device ? findAdbMatch(device) : null;
+    if (device) {
+      state.sessions.delete(device.id);
+      pushDevices();
+      notifyCastChange({ ...device, casting: [] });
+    }
+    clearPendingPairing(session);
+    const timer = setTimeout(() => destroySession(session), 100);
+    timer.unref?.();
+    if (adbMatch?.serial) {
+      state.adbDisconnectHandler?.(adbMatch.serial);
+    }
+  }
+  pushPairedDevices();
+  return { ok: true, pairedDevices: listPairedDevices() };
+}
+
+/** 由 scrcpy 管理器推送真实编码帧率（无运行中的投屏窗口时传 null 清空） */
+export function setScrcpyFps(deviceId, fps) {
+  const id = String(deviceId ?? '');
+  if (!id) {
+    return;
+  }
+  const normalized = Number.isFinite(fps) ? Math.round(fps) : null;
+  const device = state.sessions.get(id)?.device ?? state.adbDevices.get(id);
+  if (!device || device.fps === normalized) {
+    return;
+  }
+  device.fps = normalized;
+  notify('connection:status', { deviceId: id, patch: { fps: normalized } });
 }
 
 function loadProfiles() {
@@ -522,6 +589,7 @@ function respondPairing(requestId, allow) {
   const issued = state.paired.get(entry.request.deviceId) || crypto.randomBytes(24).toString('hex');
   state.paired.set(entry.request.deviceId, issued);
   savePairedDevices();
+  pushPairedDevices();
   entry.session.token = issued;
   entry.session.lastSeen = Date.now();
   acceptHello(entry.session, entry.message, entry.request.deviceId);
@@ -757,7 +825,8 @@ function acceptHello(session, message, id) {
     casting: inheritedCasting,
     battery: Number.isFinite(message.battery) ? message.battery : null,
     resolution: message.resolution ?? null,
-    fps: Number.isFinite(message.fps) ? message.fps : null,
+    // fps 由桌面端从实际运行的 scrcpy 编码日志解析，latency 由桌面端 TLS 链路实测 ping/pong 得到
+    fps: null,
     latency: null,
     connectedAt: Date.now(),
   };
@@ -777,6 +846,8 @@ function acceptHello(session, message, id) {
   if (session.device.casting.length) {
     notifyCastChange(session.device);
   }
+  // 连接建立后立即测一次端到端往返延迟
+  sendToSession(session, { type: 'ping', t: Date.now() });
   // 手机 App 连接后自动尝试无线调试（ADB）保活
   notifyDeviceOnline(session.device);
 }
@@ -823,15 +894,6 @@ function handleDeviceMessage(session, message) {
       }
       if (message.resolution && message.resolution !== device.resolution) {
         patch.resolution = message.resolution;
-      }
-      if (Number.isFinite(message.fps) && message.fps !== device.fps) {
-        patch.fps = message.fps;
-      }
-      if (message.latency != null) {
-        const latency = String(message.latency);
-        if (latency !== device.latency) {
-          patch.latency = latency;
-        }
       }
       if (!Object.keys(patch).length) {
         break;
@@ -914,6 +976,22 @@ function handleDeviceMessage(session, message) {
     case 'ping':
       sendToSession(session, { type: 'pong', t: message.t });
       break;
+
+    case 'pong': {
+      const device = session.device;
+      const sentAt = Number.isFinite(message.t) ? message.t : Number(message.t);
+      if (!device || !Number.isFinite(sentAt) || sentAt <= 0) {
+        break;
+      }
+      const rtt = Math.max(0, Date.now() - sentAt);
+      session.latencyUpdatedAt = Date.now();
+      const latency = `${Math.round(rtt)} ms`;
+      if (device.latency !== latency) {
+        device.latency = latency;
+        notify('connection:status', { deviceId: device.id, patch: { latency } });
+      }
+      break;
+    }
 
     default:
       break;
@@ -1022,22 +1100,32 @@ function setupSocket(socket, direction) {
   return session;
 }
 
-/** 查找带版本号的手机端 APK（打包后位于 resources/android，开发时位于项目 android/ 目录） */
+/**
+ * 查找带版本号的手机端 APK：
+ *  - 正式版（打包后位于 resources/android，开发时位于项目 android/）文件名 EchoPhone-<version>.apk；
+ *  - 开发版位于项目 android/dev/ 下，文件名 EchoPhone-dev-<version>.apk；
+ *  - 未打包的开发环境优先提供开发版 APK（没有时回退正式版），打包后的正式版只提供正式版 APK。
+ */
 function resolvePhoneApk() {
-  const dirs = [];
-  if (process.resourcesPath) {
-    dirs.push(path.join(process.resourcesPath, 'android'));
+  const candidates = [];
+  if (!app.isPackaged) {
+    candidates.push({ dir: path.join(app.getAppPath(), 'android', 'dev'), flavor: 'dev' });
   }
-  dirs.push(path.join(app.getAppPath(), 'android'));
-  for (const dir of dirs) {
+  if (process.resourcesPath) {
+    candidates.push({ dir: path.join(process.resourcesPath, 'android'), flavor: 'prod' });
+  }
+  candidates.push({ dir: path.join(app.getAppPath(), 'android'), flavor: 'prod' });
+  for (const { dir, flavor } of candidates) {
     try {
+      const matcher =
+        flavor === 'dev' ? /^EchoPhone-dev-(.+)\.apk$/ : /^EchoPhone-(?!dev-)(.+)\.apk$/;
       const files = fs
         .readdirSync(dir)
-        .filter((file) => /^EchoPhone-.*\.apk$/.test(file))
+        .filter((file) => matcher.test(file))
         .sort();
       if (files.length) {
         const file = files[files.length - 1];
-        const match = /^EchoPhone-(.+)\.apk$/.exec(file);
+        const match = matcher.exec(file);
         const fullPath = path.join(dir, file);
         let size = 0;
         try {
@@ -1045,7 +1133,7 @@ function resolvePhoneApk() {
         } catch {
           // 读取失败时保持 0，仅用于页面展示
         }
-        return { path: fullPath, name: file, version: match?.[1] ?? '', size };
+        return { path: fullPath, name: file, version: match?.[1] ?? '', size, flavor };
       }
     } catch {
       // 目录不存在时继续尝试下一个位置
@@ -1199,14 +1287,59 @@ function tlsClientOptions(host, port) {
   };
 }
 
+/**
+ * 探测手机端是否运行 Echo App：只有手机端 App 会在监听端口（默认 53620）接受 TCP 连接。
+ * 在发起 TLS 握手前先做一次轻量探测，未检测到 App 时不建立连接。
+ */
+function probePhoneApp(host, port, timeout = APP_PROBE_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = net.connect({ host, port });
+    const finish = (reachable) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      socket.destroy();
+      resolve(reachable);
+    };
+    socket.setTimeout(timeout, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
 /** 主动连接手机（局域网发现列表 / 最近投屏重连；手机端需在 PHONE_PORT 监听 TLS） */
-function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
+async function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
   const host = String(ip ?? '').trim();
-  if (!host || state.pendingSocketsHas(host)) {
-    return;
+  if (!host) {
+    return { ok: false, code: 'INVALID_ADDRESS', error: '手机地址无效' };
   }
   // 用户在电脑端主动发起连接（附近的手机 / 最近投屏）：解除此前的主动断开抑制
   forgetManualDisconnectByHost(host);
+  if (state.pendingSocketsHas(host) || state.probingHosts.has(host)) {
+    return { ok: true, connecting: true };
+  }
+
+  // 先检测手机上是否有 Echo App 在运行（监听手机端口），没有则不发起连接
+  state.probingHosts.add(host);
+  let hasPhoneApp = false;
+  try {
+    hasPhoneApp = await probePhoneApp(host, port);
+  } finally {
+    state.probingHosts.delete(host);
+  }
+  if (!hasPhoneApp) {
+    return {
+      ok: false,
+      code: 'NO_PHONE_APP',
+      error: `未检测到 ${host} 上的 Echo 手机端 App，请先在手机安装并打开 App 后再连接`,
+    };
+  }
+  // 探测期间可能已有其他连接请求建立了会话，避免重复连接
+  if (state.pendingSocketsHas(host)) {
+    return { ok: true, connecting: true };
+  }
 
   const socket = tls.connect(tlsClientOptions(host, port));
   const session = setupSocket(socket, 'outbound');
@@ -1226,6 +1359,7 @@ function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
       notify('connection:error', `无法连接到 ${host}:${port}`);
     }
   }, CONNECT_TIMEOUT_MS);
+  return { ok: true, connecting: true };
 }
 
 // 简单防抖：同一主机正在连接中则忽略重复请求
@@ -1239,6 +1373,8 @@ function registerIpc() {
     webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));
   ipcMain.handle('devices:list', () => listDevices());
+  ipcMain.handle('paired:list', () => listPairedDevices());
+  ipcMain.handle('paired:revoke', (_event, deviceId) => revokePairedDevice(deviceId));
   ipcMain.handle('pairing:list', () => listPendingPairings());
   ipcMain.handle('pairing:respond', (_event, requestId, allow) =>
     respondPairing(requestId, Boolean(allow)),
@@ -1419,11 +1555,22 @@ export function startConnection(options = {}) {
         destroySession(session);
       }
     }
-    // 定期重试自动无线调试连接（内部按 15 秒节流，失败静默）
     for (const session of state.sessions.values()) {
-      if (session.device) {
-        notifyDeviceOnline(session.device);
+      if (!session.device) {
+        continue;
       }
+      // 主动 ping 测量端到端往返延迟；长时间没有 pong 时清空延迟显示
+      sendToSession(session, { type: 'ping', t: now });
+      if (
+        session.latencyUpdatedAt &&
+        now - session.latencyUpdatedAt > HEARTBEAT_INTERVAL_MS * 3 &&
+        session.device.latency !== null
+      ) {
+        session.device.latency = null;
+        notify('connection:status', { deviceId: session.device.id, patch: { latency: null } });
+      }
+      // 定期重试自动无线调试连接（内部按 15 秒节流，失败静默）
+      notifyDeviceOnline(session.device);
     }
   }, HEARTBEAT_INTERVAL_MS);
 }
@@ -1443,6 +1590,7 @@ export function stopConnection() {
   saveProfiles();
   clearPendingPairings();
   state.manuallyDisconnected.clear();
+  state.probingHosts.clear();
   state.adbDevices = new Map();
   state.adbList = [];
   state.adbDisconnectHandler = null;

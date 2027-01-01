@@ -3,7 +3,11 @@ import { computed } from 'vue';
 import appIcon from '../../../assets/img/icon.svg';
 import { useDevices } from '../stores/devices';
 
-const { state } = useDevices();
+const { state, revokePairedDevice } = useDevices();
+
+function handleRevoke(device) {
+  revokePairedDevice(device);
+}
 
 // 自动无线调试（ADB 保活）状态提示：由主进程在 Echo App 连接后自动尝试
 const adbAutoHint = computed(() => {
@@ -78,6 +82,41 @@ const tips = [
         "
       >
         {{ adbAutoHint }}
+      </p>
+    </div>
+
+    <div class="rounded-2xl border border-line bg-surface p-5">
+      <h2 class="text-sm font-semibold">已配对设备</h2>
+      <p class="mt-1.5 text-xs leading-relaxed text-muted">
+        允许连接过的手机令牌会保存在本机；撤销后该手机下次连接需要在电脑端重新确认配对。
+      </p>
+      <ul v-if="state.pairedDevices.length" class="mt-3 space-y-2">
+        <li
+          v-for="item in state.pairedDevices"
+          :key="item.deviceId"
+          class="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-2"
+        >
+          <div class="min-w-0">
+            <p class="truncate text-xs font-medium">{{ item.name }}</p>
+            <p class="mt-0.5 truncate text-[11px] text-muted">
+              {{ item.os || 'Android 手机' }}{{ item.address ? ` · ${item.address}` : '' }}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="inline-flex h-7 shrink-0 items-center rounded-lg px-2.5 text-[11px] font-medium text-muted transition hover:bg-red-500/10 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+            :aria-label="`撤销 ${item.name} 的配对`"
+            @click="handleRevoke(item)"
+          >
+            撤销配对
+          </button>
+        </li>
+      </ul>
+      <p
+        v-else
+        class="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-center text-[11px] text-muted"
+      >
+        暂无已配对设备
       </p>
     </div>
 

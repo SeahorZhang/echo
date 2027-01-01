@@ -1,6 +1,7 @@
 package com.echo.phone;
 
 import android.content.ContentProvider;
+import android.content.Context;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -16,7 +17,10 @@ import java.io.FileNotFoundException;
  * （Android 7.0+ 禁止通过 file:// URI 跨应用共享文件）。
  */
 public class UpdateFileProvider extends ContentProvider {
-    static final String AUTHORITY = "com.echo.phone.updates";
+    /** Provider authority 随 applicationId 变化（正式版 com.echo.phone.updates，开发版 com.echo.phone.dev.updates），保证两个版本可同时安装 */
+    static String authority(Context context) {
+        return context.getPackageName() + ".updates";
+    }
 
     private File resolve(Uri uri) {
         String name = uri == null ? null : uri.getLastPathSegment();

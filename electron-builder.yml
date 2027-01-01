@@ -18,7 +18,8 @@ extraResources:
   - from: android
     to: android
     filter:
-      - EchoPhone-*.apk
+      # 仅携带正式版 APK；开发版位于 android/dev/，不进入安装包
+      - EchoPhone-[0-9]*.apk
   # 手机连接页 Logo / favicon（与桌面端、Android 共用 src/assets/img/icon.svg 渲染的 PNG）
   - from: src/assets/img/icon.png
     to: icon.png

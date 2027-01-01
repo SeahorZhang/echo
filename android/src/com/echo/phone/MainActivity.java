@@ -2,6 +2,7 @@ package com.echo.phone;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -91,7 +92,7 @@ import javax.net.ssl.X509TrustManager;
  *  - 通过 UDP 53622 监听电脑端广播的 echo-host 自动发现电脑并连接；首次连接由电脑端确认配对
  *  - 连接电脑端 TCP 53621，发送 hello（设备信息 + 真实已安装应用列表）
  *  - 响应电脑端的 cast-request 并回报 cast-started / cast-stopped
- *  - 周期发送 ping 与 status（电量 / 分辨率 / 帧率 / 延迟）
+ *  - 周期发送 ping 与 status（电量 / 分辨率，并响应电脑端 ping 用于实测延迟）
  */
 public class MainActivity extends Activity {
 
@@ -164,6 +165,31 @@ public class MainActivity extends Activity {
     private volatile String pendingUpdateVersion = "";
     private volatile boolean downloadingUpdate = false;
 
+    // 监听安装 / 卸载 / 更新广播：应用列表实时同步，无需重开 App
+    private final BroadcastReceiver packageChangeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent == null ? null : intent.getAction();
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(action)
+                    && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                // 覆盖安装会先发 REMOVED(EXTRA_REPLACING=true) 再发 ADDED/REPLACED，跳过中间态避免重复刷新
+                return;
+            }
+            if (Intent.ACTION_PACKAGE_ADDED.equals(action)
+                    || Intent.ACTION_PACKAGE_REMOVED.equals(action)
+                    || Intent.ACTION_PACKAGE_REPLACED.equals(action)) {
+                scheduleAppsRefresh();
+            }
+        }
+    };
+
+    private final Runnable refreshAppsRunnable = new Runnable() {
+        @Override
+        public void run() {
+            refreshInstalledApps();
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -214,6 +240,22 @@ public class MainActivity extends Activity {
         // 监听 53620：电脑端可通过「局域网发现 / 最近投屏重新投屏」主动连入
         startPhoneServer();
 
+        // 监听应用安装 / 卸载 / 更新广播，实时重新读取应用列表并同步到电脑端
+        try {
+            IntentFilter packageFilter = new IntentFilter();
+            packageFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
+            packageFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+            packageFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+            packageFilter.addDataScheme("package");
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(packageChangeReceiver, packageFilter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(packageChangeReceiver, packageFilter);
+            }
+        } catch (Exception ignored) {
+            // 注册失败不影响其他功能
+        }
+
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -231,6 +273,38 @@ public class MainActivity extends Activity {
                     sendApps();
                 }
                 startUdpDiscovery();
+            }
+        }).start();
+    }
+
+    /** 防抖刷新应用列表（安装 / 卸载广播可能连续到达） */
+    private void scheduleAppsRefresh() {
+        mainHandler.removeCallbacks(refreshAppsRunnable);
+        mainHandler.postDelayed(refreshAppsRunnable, 300);
+    }
+
+    /** 重新读取已安装应用：更新本机列表与标题，并在已连接时立即把最新应用列表同步到电脑端 */
+    private void refreshInstalledApps() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<AppEntry> apps = loadInstalledApps();
+                installedApps = apps;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (adapter != null) {
+                            adapter.setItems(apps);
+                        }
+                        if (appsTitle != null) {
+                            appsTitle.setText("手机上的 App（" + apps.size() + "）");
+                        }
+                        renderCasting();
+                    }
+                });
+                if (socketRef != null) {
+                    sendApps();
+                }
             }
         }).start();
     }
@@ -341,7 +415,7 @@ public class MainActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(10), 0, 0, 0);
         TextView appName = new TextView(this);
-        appName.setText("Echo 手机端");
+        appName.setText(getString(R.string.app_name));
         appName.setTextColor(TEXT);
         appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         appName.setSingleLine(true);
@@ -1290,7 +1364,6 @@ public class MainActivity extends Activity {
             }
             hello.put("battery", readBattery());
             hello.put("resolution", resolution);
-            hello.put("fps", 60);
             send(hello);
         } catch (Exception ignored) {
         }
@@ -1374,8 +1447,6 @@ public class MainActivity extends Activity {
             status.put("type", "status");
             status.put("battery", readBattery());
             status.put("resolution", resolution);
-            status.put("fps", 60);
-            status.put("latency", latencyMs < 0 ? JSONObject.NULL : latencyMs + " ms");
             send(status);
         } catch (Exception ignored) {
         }
@@ -1502,6 +1573,15 @@ public class MainActivity extends Activity {
                         }
                     }
                 }, 250);
+            }
+        } else if ("ping".equals(type)) {
+            // 电脑端主动测量端到端延迟：原样带回时间戳
+            try {
+                JSONObject pong = new JSONObject();
+                pong.put("type", "pong");
+                pong.put("t", message.optLong("t", 0));
+                send(pong);
+            } catch (Exception ignored) {
             }
         } else if ("pong".equals(type)) {
             long t = message.optLong("t", 0);
@@ -1806,7 +1886,7 @@ public class MainActivity extends Activity {
         try {
             Uri uri = new Uri.Builder()
                     .scheme("content")
-                    .authority(UpdateFileProvider.AUTHORITY)
+                    .authority(UpdateFileProvider.authority(this))
                     .appendPath(apk.getName())
                     .build();
             Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -1916,6 +1996,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         running = false;
+        mainHandler.removeCallbacks(refreshAppsRunnable);
+        try {
+            unregisterReceiver(packageChangeReceiver);
+        } catch (Exception ignored) {
+        }
         cancelPendingReconnect();
         closeSocket();
         stopKeepAliveService();

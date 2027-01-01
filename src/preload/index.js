@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('echo', {
     getIcons: () => ipcRenderer.invoke('connection:get-icons'),
     connect: (ip, port) => ipcRenderer.invoke('devices:connect', ip, port),
     disconnect: (deviceId) => ipcRenderer.invoke('devices:disconnect', deviceId),
+    listPairedDevices: () => ipcRenderer.invoke('paired:list'),
+    revokePairedDevice: (deviceId) => ipcRenderer.invoke('paired:revoke', deviceId),
     listPairingRequests: () => ipcRenderer.invoke('pairing:list'),
     respondPairing: (requestId, allow) =>
       ipcRenderer.invoke('pairing:respond', requestId, Boolean(allow)),
@@ -50,6 +52,12 @@ contextBridge.exposeInMainWorld('echo', {
       const listener = (_event, devices) => callback(devices);
       ipcRenderer.on('connection:discovered', listener);
       return () => ipcRenderer.removeListener('connection:discovered', listener);
+    },
+    // 已配对设备（会话令牌）列表更新
+    onPairedDevices: (callback) => {
+      const listener = (_event, devices) => callback(devices);
+      ipcRenderer.on('connection:paired-devices', listener);
+      return () => ipcRenderer.removeListener('connection:paired-devices', listener);
     },
     // 等待桌面端确认的首次配对请求列表
     onPairingRequests: (callback) => {

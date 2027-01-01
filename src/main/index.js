@@ -1,10 +1,12 @@
 import { app, BrowserWindow, ipcMain, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import iconPath from '../../src/assets/img/icon.png?asset';
+import devIconPath from '../../src/assets/img/icon-dev.png?asset';
 import {
   setAdbDisconnectHandler,
   setCastChangeHandler,
   setDeviceOnlineHandler,
+  setScrcpyFps,
   startConnection,
   stopConnection,
   syncAdbDevices,
@@ -14,13 +16,55 @@ import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
 // 应用图标：开发模式下 Electron 默认显示自身图标，需显式设置 Dock / 窗口图标；
 // 打包后 macOS 由 Info.plist 中的 icon.icns 决定，此处同时兼容 Windows / Linux 窗口图标。
-const APP_ICON = iconPath;
+// 开发版（未打包运行）使用带 DEV 标记的图标，与正式版区分，避免同时打开时混淆。
+const APP_ICON = app.isPackaged ? iconPath : devIconPath;
+
+// 上一次推送给连接服务的各设备真实编码帧率（用于停止投屏后清空）
+const lastScrcpyFps = new Map();
+
+/** 把 scrcpy 窗口的实际编码帧率同步到设备状态指标（多个投屏窗口取最高帧率） */
+function syncScrcpyFps(state) {
+  const next = new Map();
+  for (const session of Object.values(state?.sessions ?? {})) {
+    if (
+      !session ||
+      session.status !== 'running' ||
+      !session.deviceId ||
+      !Number.isFinite(session.fps)
+    ) {
+      continue;
+    }
+    next.set(session.deviceId, Math.max(next.get(session.deviceId) ?? 0, session.fps));
+  }
+  const ids = new Set([...lastScrcpyFps.keys(), ...next.keys()]);
+  for (const id of ids) {
+    const value = next.has(id) ? next.get(id) : null;
+    if (lastScrcpyFps.get(id) === value) {
+      continue;
+    }
+    if (value == null) {
+      lastScrcpyFps.delete(id);
+    } else {
+      lastScrcpyFps.set(id, value);
+    }
+    try {
+      setScrcpyFps(id, value);
+    } catch {
+      // 指标同步失败不影响 scrcpy 状态推送
+    }
+  }
+}
 
 // 视频画面统一由 scrcpy 提供：按设备投屏状态自动启动 / 关闭 scrcpy 窗口
 function broadcastScrcpyState(state) {
   // 把当前 adb 无线调试设备列表同步给连接服务：Echo App 断开后由 ADB 维持设备在线
   try {
     syncAdbDevices(state.adbDevices);
+  } catch {
+    // 同步失败不影响 scrcpy 状态推送
+  }
+  try {
+    syncScrcpyFps(state);
   } catch {
     // 同步失败不影响 scrcpy 状态推送
   }

@@ -164,6 +164,10 @@ const attachSession = (socket, label) => {
           });
         }, 300);
         break;
+      case 'ping':
+        // 电脑端主动探测端到端延迟：原样回带时间戳
+        send(socket, { type: 'pong', t: message.t });
+        break;
       case 'pong':
         log(`[${label}] 收到 pong，往返约 ${Date.now() - Number(message.t ?? Date.now())} ms`);
         break;
@@ -229,8 +233,6 @@ setInterval(() => {
       type: 'status',
       battery: 60 + Math.floor(Math.random() * 20),
       resolution: '1200 × 2670',
-      fps: 60,
-      latency: `${18 + Math.floor(Math.random() * 20)} ms`,
     });
     send(socket, { type: 'ping', t: Date.now() });
   }

@@ -74,7 +74,7 @@ public class EchoKeepAliveService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        builder.setContentTitle("Echo 手机端")
+        builder.setContentTitle(getString(R.string.app_name))
                 .setContentText("正在保持与电脑的连接")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentIntent(pendingIntent)

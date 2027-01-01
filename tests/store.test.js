@@ -18,6 +18,11 @@ function createFakeConnection(overrides = {}) {
     getIcons: vi.fn().mockResolvedValue({}),
     listPairingRequests: vi.fn().mockResolvedValue([]),
     respondPairing: vi.fn().mockResolvedValue({ ok: true }),
+    listPairedDevices: vi.fn().mockResolvedValue([]),
+    revokePairedDevice: vi.fn().mockResolvedValue({ ok: true, pairedDevices: [] }),
+    onPairedDevices: vi.fn((cb) => {
+      listeners.pairedDevices = cb;
+    }),
     onPairingRequests: vi.fn((cb) => {
       listeners.pairRequests = cb;
     }),
@@ -342,6 +347,28 @@ describe('devices store 最近投屏重连与自动恢复', () => {
     expect(state.reconnecting.d1).toBeUndefined();
   });
 
+  it('重连前未检测到手机端 App：清除「重连中」并提示安装打开 App，不保持连接状态', async () => {
+    const fake = createFakeConnection();
+    fake.api.connect.mockResolvedValueOnce({
+      ok: false,
+      code: 'NO_PHONE_APP',
+      error: '未检测到 192.168.1.20 上的 Echo 手机端 App，请先在手机安装并打开 App 后再连接',
+    });
+    const { state, listeners, reconnect, toasts } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
+    listeners.devices([]);
+    reconnect(state.recent[0]);
+    expect(state.reconnecting.d1).toBe(true);
+    await flushPromises();
+    expect(state.reconnecting.d1).toBeUndefined();
+    expect(
+      toasts
+        .map((item) => item.message)
+        .some((text) => text.includes('未检测到') && text.includes('Echo 手机端 App')),
+    ).toBe(true);
+  });
+
   it('ADB 混合在线设备：提示确认无线调试，不主动发起 TCP 重连', async () => {
     const fake = createFakeConnection();
     const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
@@ -455,6 +482,17 @@ describe('devices store 投屏操作', () => {
     connectDiscovered({ host: '192.168.1.40', port: 53620 });
     expect(api.connect).toHaveBeenCalledWith('192.168.1.40', 53620);
 
+    api.connect.mockResolvedValueOnce({
+      ok: false,
+      code: 'NO_PHONE_APP',
+      error: '未检测到 192.168.1.42 上的 Echo 手机端 App，请先在手机安装并打开 App 后再连接',
+    });
+    connectDiscovered({ host: '192.168.1.42', port: 53620 });
+    await flushPromises();
+    expect(
+      toasts.map((item) => item.message).some((text) => text.includes('未检测到 192.168.1.42')),
+    ).toBe(true);
+
     api.connect.mockRejectedValueOnce(new Error('refused'));
     connectDiscovered({ host: '192.168.1.41', port: 53620 });
     await flushPromises();
@@ -462,6 +500,30 @@ describe('devices store 投屏操作', () => {
 
     disconnect({ id: 'd1' });
     expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+
+  it('加载已配对设备列表，撤销后更新列表并提示', async () => {
+    const device = { deviceId: 'd1', name: '小米 15', os: 'Android 17', address: '192.168.1.20' };
+    const fake = createFakeConnection({
+      listPairedDevices: vi.fn().mockResolvedValue([device]),
+      revokePairedDevice: vi.fn().mockResolvedValue({ ok: true, pairedDevices: [] }),
+    });
+    const { state, listeners, revokePairedDevice, api, toasts } = await loadStore(fake);
+
+    expect(state.pairedDevices).toEqual([device]);
+    // 主进程推送最新列表
+    const next = { ...device, deviceId: 'd2', name: 'Pixel 9' };
+    listeners.pairedDevices([device, next]);
+    expect(state.pairedDevices).toHaveLength(2);
+
+    await revokePairedDevice(device);
+    expect(api.revokePairedDevice).toHaveBeenCalledWith('d1');
+    expect(state.pairedDevices).toEqual([]);
+    expect(toasts.map((item) => item.message)).toContain('已撤销 小米 15 的配对');
+
+    api.revokePairedDevice.mockResolvedValueOnce({ ok: false, error: '未找到该已配对设备' });
+    await revokePairedDevice(next);
+    expect(toasts.map((item) => item.message)).toContain('未找到该已配对设备');
   });
 
   it('接收电脑端确认的配对请求，允许 / 拒绝调用主进程并更新列表', async () => {

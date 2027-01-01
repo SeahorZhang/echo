@@ -16,12 +16,17 @@ const harness = vi.hoisted(() => ({
   sent: [],
   userData: '',
   autoApprovePairings: true,
+  appPath: '',
+  isPackaged: true,
 }));
 
 vi.mock('electron', () => ({
   app: {
     getVersion: () => harness.version,
-    getAppPath: () => process.cwd(),
+    getAppPath: () => harness.appPath || process.cwd(),
+    get isPackaged() {
+      return harness.isPackaged;
+    },
     getPath: (name) => (name === 'userData' ? harness.userData : process.cwd()),
   },
   BrowserWindow: {
@@ -315,7 +320,8 @@ describe('TCP 入站会话', () => {
       casting: [],
       battery: 88,
       resolution: '1080 × 2400',
-      fps: 60,
+      // fps 由 scrcpy 实际编码帧率提供，latency 由桌面端实测 ping/pong 提供；握手时不采用手机上报值
+      fps: null,
       latency: null,
     });
     // 设备列表不携带图标字段（图标走独立通道）
@@ -350,6 +356,7 @@ describe('TCP 入站会话', () => {
       type: 'status',
       battery: 42,
       resolution: '720 × 1600',
+      // 旧版手机上报的固定 / 估算值不再覆盖桌面端真实指标
       fps: 30,
       latency: '12 ms',
     };
@@ -361,8 +368,6 @@ describe('TCP 入站会话', () => {
     expect(statusPatch).toEqual({
       battery: 42,
       resolution: '720 × 1600',
-      fps: 30,
-      latency: '12 ms',
     });
     // 状态变化只走增量通道，不再触发全量设备列表推送
     expect(harness.sent.some((item) => item.channel === 'connection:devices')).toBe(false);
@@ -370,9 +375,21 @@ describe('TCP 入站会话', () => {
     expect(device).toMatchObject({
       battery: 42,
       resolution: '720 × 1600',
-      fps: 30,
-      latency: '12 ms',
+      fps: null,
+      latency: null,
     });
+
+    // 桌面端主动 ping 实测延迟：手机 pong 原样带回时间戳后更新 latency
+    const ping = await client.waitFor((message) => message.type === 'ping');
+    client.send({ type: 'pong', t: ping.t });
+    const latencyPatch = await waitFor(() => {
+      const payload = lastPush('connection:status');
+      return payload?.deviceId === 'inbound-2' && 'latency' in payload.patch ? payload.patch : null;
+    });
+    expect(latencyPatch.latency).toMatch(/^\d+ ms$/);
+    expect(invoke('devices:list').find((item) => item.id === 'inbound-2').latency).toBe(
+      latencyPatch.latency,
+    );
 
     // 状态未变化时不下发任何推送
     const sentBefore = harness.sent.length;
@@ -630,7 +647,7 @@ describe('首次配对确认与会话令牌鉴权', () => {
     expect(invoke('pairing:list')).toEqual([]);
 
     // 用户在电脑端主动发起连接（附近的手机 / 最近投屏）后解除抑制
-    invoke('devices:connect', '127.0.0.1', ports.phone);
+    await invoke('devices:connect', '127.0.0.1', ports.phone);
     const again = createTcpClient(ports.tcp);
     again.send(helloPayload('manual-1', { token: welcome.token }));
     const second = await again.waitFor((message) => message.type === 'welcome');
@@ -639,6 +656,41 @@ describe('首次配对确认与会话令牌鉴权', () => {
     again.end();
     retry.end();
     first.end();
+  });
+
+  it('查看并撤销已配对设备：撤销后移除令牌、断开当前会话，旧令牌再次连接需要重新确认', async () => {
+    const first = createTcpClient(ports.tcp);
+    first.send(helloPayload('paired-manage-1', { device: { name: '管理测试手机' } }));
+    const welcome = await first.waitFor((message) => message.type === 'welcome');
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'paired-manage-1'));
+
+    const list = invoke('paired:list');
+    const entry = list.find((item) => item.deviceId === 'paired-manage-1');
+    expect(entry).toMatchObject({ deviceId: 'paired-manage-1', name: '管理测试手机' });
+
+    const revoked = invoke('paired:revoke', 'paired-manage-1');
+    expect(revoked.ok).toBe(true);
+    expect(revoked.pairedDevices.some((item) => item.deviceId === 'paired-manage-1')).toBe(false);
+    // 当前会话收到 disconnect 并断开
+    await first.waitFor((message) => message.type === 'disconnect');
+    await first.closed();
+    await waitFor(() => !invoke('devices:list').some((item) => item.id === 'paired-manage-1'));
+    // 持久化文件中令牌已移除
+    const paired = JSON.parse(
+      fs.readFileSync(path.join(harness.userData, 'paired-devices.json'), 'utf8'),
+    );
+    expect(paired['paired-manage-1']).toBeUndefined();
+
+    // 旧令牌再次连接：不再免确认，重新进入电脑端配对确认流程
+    harness.autoApprovePairings = false;
+    const retry = createTcpClient(ports.tcp);
+    retry.send(helloPayload('paired-manage-1', { token: welcome.token }));
+    await retry.waitFor((message) => message.type === 'pair-pending');
+    expect(invoke('devices:list').some((item) => item.id === 'paired-manage-1')).toBe(false);
+    retry.end();
+    first.end();
+    expect(invoke('paired:revoke', 'paired-manage-1').ok).toBe(false);
+    await waitFor(() => invoke('pairing:list').length === 0);
   });
 
   it('已失效 / 不存在的配对请求返回失败', () => {
@@ -1005,6 +1057,42 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     expect(missing.status).toBe(404);
   });
 
+  it('开发环境优先提供开发版 APK，打包后的正式版不会提供开发版', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-apk-'));
+    try {
+      const devDir = path.join(tmp, 'android', 'dev');
+      fs.mkdirSync(devDir, { recursive: true });
+      fs.writeFileSync(path.join(devDir, `EchoPhone-dev-${pkg.version}.apk`), 'dev-apk');
+
+      harness.appPath = tmp;
+      harness.isPackaged = false;
+      const info = JSON.parse((await httpRequest(ports.web, '/api/info')).body.toString('utf8'));
+      expect(info).toMatchObject({
+        apkName: `EchoPhone-dev-${pkg.version}.apk`,
+        apkVersion: pkg.version,
+      });
+      const res = await httpRequest(ports.web, '/app.apk');
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toBe(
+        `attachment; filename="EchoPhone-dev-${pkg.version}.apk"`,
+      );
+      expect(res.body.toString()).toBe('dev-apk');
+
+      // 打包后的正式版忽略 android/dev 目录中的开发版 APK
+      harness.isPackaged = true;
+      const prodInfo = JSON.parse(
+        (await httpRequest(ports.web, '/api/info')).body.toString('utf8'),
+      );
+      expect(prodInfo.apkName).toBeNull();
+      expect(prodInfo.apkVersion).toBe('');
+      expect((await httpRequest(ports.web, '/app.apk')).status).toBe(404);
+    } finally {
+      harness.appPath = '';
+      harness.isPackaged = true;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('connection:get-info 返回带端口的连接地址', () => {
     const info = invoke('connection:get-info');
     expect(info).toMatchObject({
@@ -1054,6 +1142,26 @@ describe('UDP 局域网发现', () => {
 });
 
 describe('主动连接手机（devices:connect）', () => {
+  it('手机端口没有 Echo App 监听时不发起连接并提示先安装打开 App', async () => {
+    const phonePort = await getFreePort();
+    const before = harness.sent.length;
+    const result = await invoke('devices:connect', '127.0.0.1', phonePort);
+    expect(result).toMatchObject({ ok: false, code: 'NO_PHONE_APP' });
+    expect(result.error).toContain('未检测到');
+    expect(result.error).toContain('Echo 手机端 App');
+    // 没有建立会话、待确认配对或错误推送
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invoke('devices:list')).toEqual([]);
+    expect(invoke('pairing:list')).toEqual([]);
+    expect(
+      harness.sent
+        .slice(before)
+        .some(
+          (item) => item.channel === 'connection:error' || item.channel === 'connection:devices',
+        ),
+    ).toBe(false);
+  });
+
   it('连入手机监听端口并完成握手，设备 port 为手机监听端口', async () => {
     let serverSocket = null;
     const server = tls.createServer(
@@ -1065,10 +1173,12 @@ describe('主动连接手机（devices:connect）', () => {
         );
       },
     );
+    server.on('tlsClientError', () => {});
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const phonePort = server.address().port;
 
-    invoke('devices:connect', '127.0.0.1', phonePort);
+    const result = await invoke('devices:connect', '127.0.0.1', phonePort);
+    expect(result).toMatchObject({ ok: true });
     const device = await waitFor(() =>
       lastPush('connection:devices')?.find((item) => item.id === 'outbound-1'),
     );

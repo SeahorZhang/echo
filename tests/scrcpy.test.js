@@ -11,6 +11,7 @@ import {
   matchAdbSerial,
   parseAdbDevices,
   parseAdbVersion,
+  parseFpsFromLine,
   parseMdnsServiceForHost,
   parseScrcpyVersion,
   scrcpySessionKey,
@@ -139,6 +140,7 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
       '--window-title=Echo · 小米 15 · 抖音',
       '--stay-awake',
       '--no-audio',
+      '--print-fps',
       '--new-display',
       '--start-app=+com.demo.douyin',
     ]);
@@ -148,7 +150,11 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
       '--window-title=Echo · 小米 15',
       '--stay-awake',
       '--no-audio',
+      '--print-fps',
     ]);
+    expect(parseFpsFromLine('INFO: [fps_counter] 60 fps')).toBe(60);
+    expect(parseFpsFromLine('45 fps (+3 frames skipped)')).toBe(45);
+    expect(parseFpsFromLine('no fps info')).toBeNull();
     expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
     expect(scrcpySessionKey('d1', 'com.a')).toBe('d1::com.a');
     expect(scrcpySessionKey('d1', null)).toBe('d1');
@@ -238,6 +244,7 @@ describe('scrcpy 管理器', () => {
       '--window-title=Echo · Pixel 9 · 应用 A',
       '--stay-awake',
       '--no-audio',
+      '--print-fps',
       '--new-display',
       '--start-app=+com.a',
     ]);
@@ -246,6 +253,7 @@ describe('scrcpy 管理器', () => {
       '--window-title=Echo · Pixel 9 · 应用 B',
       '--stay-awake',
       '--no-audio',
+      '--print-fps',
       '--new-display',
       '--start-app=+com.b',
     ]);
@@ -569,5 +577,27 @@ describe('项目内置视频组件', () => {
     expect(source).toContain('SCRCPY_SERVER_PATH');
     expect(source).toContain('bundleDirs');
     expect(source).toContain('--new-display');
+  });
+});
+
+describe('scrcpy 真实编码帧率解析', () => {
+  it('从 scrcpy --print-fps 日志解析实际编码帧率并写入会话', () => {
+    const children = [makeFakeChild(), makeFakeChild()];
+    const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
+    const { manager } = createManager({ spawn });
+    manager.refresh();
+    manager.syncDevice(DEVICE);
+    children.forEach((child) => child.emit('spawn'));
+    expect(manager.getStatus().sessions['d1::com.a'].fps).toBeNull();
+
+    // 支持跨 chunk 拆分的日志行
+    children[0].stderr.write('INFO: [fps_counter] 60 f');
+    children[0].stderr.write('ps\n');
+    expect(manager.getStatus().sessions['d1::com.a'].fps).toBe(60);
+    expect(manager.getStatus().sessions['d1::com.b'].fps).toBeNull();
+
+    // 跳过帧时同样解析真实帧率
+    children[0].stderr.write('INFO: 48 fps (+2 frames skipped)\n');
+    expect(manager.getStatus().sessions['d1::com.a'].fps).toBe(48);
   });
 });

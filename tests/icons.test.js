@@ -14,7 +14,10 @@ describe('项目图标统一', () => {
     expect(script).toContain('src/assets/img/icon.svg');
     expect(script).toContain('src/assets/img/icon.png');
     expect(script).toContain('android/res/mipmap-xxhdpi/ic_launcher.png');
+    expect(script).toContain('android/res/mipmap-xxhdpi/ic_launcher_dev.png');
     expect(script).toContain('rsvg-convert');
+    expect(script).toContain('src/assets/img/icon-dev.svg');
+    expect(script).toContain('src/assets/img/icon-dev.png');
 
     const pkg = JSON.parse(read('package.json'));
     expect(pkg.scripts.icons).toBe('bash scripts/render-icons.sh');
@@ -30,6 +33,30 @@ describe('项目图标统一', () => {
       expect(source).toContain(':src="appIcon"');
       expect(source).not.toContain('lucide:monitor-smartphone');
     }
+  });
+
+  it('开发版使用带 DEV 标记的蓝色图标，与正式版图标区分且不进入打包图标', () => {
+    const prodSvg = read('src/assets/img/icon.svg');
+    const devSvg = read('src/assets/img/icon-dev.svg');
+    expect(devSvg).toContain('DEV');
+    expect(devSvg).not.toBe(prodSvg);
+    expect(prodSvg).toContain('#111111');
+    expect(devSvg).toContain('#1D4ED8');
+
+    const prodPng = fs.readFileSync(path.join(root, 'src/assets/img/icon.png'));
+    const devPng = fs.readFileSync(path.join(root, 'src/assets/img/icon-dev.png'));
+    expect(prodPng.length).toBeGreaterThan(0);
+    expect(devPng.length).toBeGreaterThan(0);
+    expect(prodPng.equals(devPng)).toBe(false);
+
+    // 主进程按运行环境选择图标：开发（未打包）用 DEV 图标，打包后的正式版用标准图标
+    const main = read('src/main/index.js');
+    expect(main).toContain("import iconPath from '../../src/assets/img/icon.png?asset'");
+    expect(main).toContain("import devIconPath from '../../src/assets/img/icon-dev.png?asset'");
+    expect(main).toContain('app.isPackaged ? iconPath : devIconPath');
+    // 打包配置只使用正式版图标
+    const builder = read('electron-builder.yml');
+    expect(builder).not.toContain('icon-dev');
   });
 
   it('手机连接页引用 /icon.png，打包资源包含图标 PNG', () => {

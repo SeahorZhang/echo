@@ -19,6 +19,8 @@ const state = reactive({
   reconnecting: {},
   // 等待桌面端确认的首次配对请求
   pairRequests: [],
+  // 已配对设备（本机保存的会话令牌）
+  pairedDevices: [],
   selectedId: null,
   keyword: '',
   // 本机连接服务信息（host / 端口 / 二维码内容）
@@ -192,6 +194,15 @@ if (connection) {
       state.pairRequests = requests ?? [];
     })
     .catch(() => {});
+  connection
+    .listPairedDevices?.()
+    .then((devices) => {
+      state.pairedDevices = devices ?? [];
+    })
+    .catch(() => {});
+  connection.onPairedDevices?.((devices) => {
+    state.pairedDevices = devices ?? [];
+  });
   connection.onPairingRequests?.((requests) => {
     state.pairRequests = requests ?? [];
   });
@@ -309,12 +320,19 @@ function runAction(device, action) {
   if (action === 'shot') toast(`已截取 ${device.name} 的投屏画面`);
 }
 
-// 连接局域网发现的手机（主动连接手机监听端口）
+// 连接局域网发现的手机（主动连接手机监听端口；主进程会先检测手机端 App 是否存在）
 function connectDiscovered(item) {
   if (!connection || !item?.host) {
     return;
   }
-  connection.connect(item.host, item.port).catch(() => toast(`无法连接到 ${item.host}`));
+  connection
+    .connect(item.host, item.port)
+    .then((result) => {
+      if (result?.ok === false) {
+        toast(result.error ?? `无法连接到 ${item.host}`);
+      }
+    })
+    .catch(() => toast(`无法连接到 ${item.host}`));
 }
 
 // 处理等待确认的首次配对请求：允许后由主进程签发令牌并完成握手，拒绝会通知手机并断开
@@ -335,6 +353,25 @@ async function respondPairing(request, allow) {
     return result;
   } catch {
     toast('处理连接请求失败');
+  }
+}
+
+// 撤销已配对设备的会话令牌：主进程同时断开其当前会话，下次连接需重新在电脑端确认
+async function revokePairedDevice(device) {
+  if (!connection || !device?.deviceId) {
+    return;
+  }
+  try {
+    const result = await connection.revokePairedDevice(device.deviceId);
+    if (result?.ok === false) {
+      toast(result.error ?? '撤销配对失败');
+      return result;
+    }
+    state.pairedDevices = result?.pairedDevices ?? state.pairedDevices;
+    toast(`已撤销 ${device.name} 的配对`);
+    return result;
+  } catch {
+    toast('撤销配对失败');
   }
 }
 
@@ -421,12 +458,21 @@ function reconnect(item) {
     pendingCast.set(item.id, appIds);
   }
   const port = item.port || 53620;
-  markReconnecting(item.id ?? item.name, item.name);
+  const key = item.id ?? item.name;
+  markReconnecting(key, item.name);
   toast(`正在重新连接 ${item.name}…`);
-  connection.connect(item.host, port).catch(() => {
-    clearReconnecting(item.id ?? item.name);
-    toast(`无法连接到 ${item.host}`);
-  });
+  connection
+    .connect(item.host, port)
+    .then((result) => {
+      if (result?.ok === false) {
+        clearReconnecting(key);
+        toast(result.error ?? `无法连接到 ${item.host}`);
+      }
+    })
+    .catch(() => {
+      clearReconnecting(key);
+      toast(`无法连接到 ${item.host}`);
+    });
 }
 
 export function useDevices() {
@@ -439,6 +485,7 @@ export function useDevices() {
     runAction,
     connectDiscovered,
     respondPairing,
+    revokePairedDevice,
     disconnect,
     reconnect,
     startScrcpy,

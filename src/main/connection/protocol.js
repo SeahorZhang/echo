@@ -12,7 +12,7 @@
  * 握手与鉴权（TLS 建立后，无论连接方向，均由手机端先发 hello）：
  *   手机 → 电脑  { type: 'hello', device: { id, name, os, platform, connection: 'wifi' | 'usb' },
  *                  apps: [{ id, name, iconVersion?, icon?, category? }], token?,
- *                  battery?, resolution?, fps? }
+ *                  battery?, resolution? }
  *                 - device.id 为稳定设备标识，同一 id 重新握手会替换旧会话
  *                 - apps[].id 为应用包名；apps[].iconVersion 为应用图标版本（如 lastUpdateTime），
  *                   桌面端据此判断本地图标缓存是否仍有效
@@ -31,13 +31,16 @@
  *   电脑 → 手机  { type: 'icon-request', apps: [pkg...] }              请求指定应用的图标
  *   手机 → 电脑  { type: 'icon-data', icons: { [pkg]: dataUrl } }      分批返回图标（每批数量 / 体积受限）
  *
- * 心跳（手机端每 5 秒发送；桌面端 30 秒无消息判定断线）：
+ * 心跳与延迟探测（手机端每 5 秒发送；桌面端 30 秒无消息判定断线）：
  *   手机 → 电脑  { type: 'ping', t }        t 为发送时间戳（毫秒）
  *   电脑 → 手机  { type: 'pong', t }        原样返回 t
+ *   电脑 → 手机  { type: 'ping', t }        桌面端延迟探测（握手后立即发送，之后每 10 秒一次）
+ *   手机 → 电脑  { type: 'pong', t }        原样返回 t；桌面端据此计算真实 RTT 并更新 latency（如 '12 ms'）
  *
  * 状态同步（手机端可选；Android 每 5 秒随心跳发送）：
- *   手机 → 电脑  { type: 'status', battery?, resolution?, fps?, latency? }
- *                 - latency 为字符串（如 '12 ms'）或 null
+ *   手机 → 电脑  { type: 'status', battery?, resolution? }
+ *                 - fps 不使用手机上报值：桌面端从 scrcpy --print-fps 解析实际编码帧率
+ *                 - latency 不使用手机上报值：桌面端通过 ping/pong 实测链路往返延迟
  *                 - 桌面端仅把发生变化的字段经内部 IPC connection:status 增量推送给渲染层
  *
  * 增量更新：

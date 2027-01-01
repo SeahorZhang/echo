@@ -25,6 +25,12 @@ export function parseAdbVersion(output) {
   return match ? match[1] : '';
 }
 
+/** 解析 scrcpy `--print-fps` 输出行中的真实编码帧率（如 "60 fps" / "60 fps (+2 frames skipped)"） */
+export function parseFpsFromLine(line) {
+  const match = /(\d+)\s+fps\b/i.exec(String(line ?? ''));
+  return match ? Number(match[1]) : null;
+}
+
 /** 解析 `adb devices -l` 输出，仅保留状态为 device 的设备 */
 export function parseAdbDevices(output) {
   const devices = [];
@@ -110,7 +116,13 @@ export function scrcpySessionKey(deviceId, appId) {
  */
 export function buildScrcpyArgs(device, serial, appId, appName) {
   const title = ['Echo', device?.name || 'Android', appName].filter(Boolean).join(' · ');
-  const args = [`--serial=${serial}`, `--window-title=${title}`, '--stay-awake', '--no-audio'];
+  const args = [
+    `--serial=${serial}`,
+    `--window-title=${title}`,
+    '--stay-awake',
+    '--no-audio',
+    '--print-fps',
+  ];
   if (appId) {
     args.push('--new-display', `--start-app=+${appId}`);
   }
@@ -292,6 +304,8 @@ export function createScrcpyManager({
       deviceName: device.name ?? '',
       appId: id,
       appName: appName ?? '',
+      // 实际编码帧率：从 scrcpy --print-fps 输出解析，未输出前为 null
+      fps: null,
     };
     if (!state.scrcpyPath || !state.adbPath) {
       refresh();
@@ -368,8 +382,25 @@ export function createScrcpyManager({
     });
 
     let stderrTail = '';
-    child.stdout?.on?.('data', () => {});
+    let logBuffer = '';
+    const consumeLogs = (chunk) => {
+      logBuffer = `${logBuffer}${chunk.toString()}`.slice(-4096);
+      const lines = logBuffer.split(/\r?\n/);
+      logBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const fps = parseFpsFromLine(line);
+        if (fps == null) {
+          continue;
+        }
+        const current = state.sessions[key];
+        if (current && current.fps !== fps) {
+          updateSession(key, { fps });
+        }
+      }
+    };
+    child.stdout?.on?.('data', consumeLogs);
     child.stderr?.on?.('data', (chunk) => {
+      consumeLogs(chunk);
       stderrTail = `${stderrTail}${chunk.toString()}`.slice(-800);
     });
     child.once?.('spawn', () => {

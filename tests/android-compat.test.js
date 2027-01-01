@@ -67,10 +67,11 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('"disconnect".equals(type)');
     expect(java).toContain('canRequestPackageInstalls');
     expect(java).toContain('ACTION_MANAGE_UNKNOWN_APP_SOURCES');
-    expect(java).toContain('UpdateFileProvider.AUTHORITY');
+    expect(java).toContain('UpdateFileProvider.authority(this)');
     expect(java).not.toContain('openDownload');
     const provider = read('android/src/com/echo/phone/UpdateFileProvider.java');
     expect(provider).toContain('ParcelFileDescriptor.open');
+    expect(provider).toContain('getPackageName() + ".updates"');
     expect(provider).toContain('application/vnd.android.package-archive');
     expect(java).toContain('pairRejected');
     expect(java).toContain('desktopDisconnected');
@@ -88,6 +89,44 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('echo-phone');
     expect(java).toContain('getDisplayCutout()');
     expect(java).toContain('onConfigurationChanged');
+    // 应用列表实时同步：监听安装 / 卸载广播
+    expect(java).toContain('BroadcastReceiver');
+    expect(java).toContain('Intent.ACTION_PACKAGE_ADDED');
+    expect(java).toContain('Intent.ACTION_PACKAGE_REMOVED');
+    expect(java).toContain('Intent.ACTION_PACKAGE_REPLACED');
+    expect(java).toContain('addDataScheme("package")');
+    expect(java).toContain('unregisterReceiver(packageChangeReceiver)');
+    // 不再上报固定 / 估算指标；响应电脑端 ping 用于实测延迟
+    expect(java).not.toContain('hello.put("fps"');
+    expect(java).not.toContain('status.put("fps"');
+    expect(java).not.toContain('status.put("latency"');
+    expect(java).toContain('"ping".equals(type)');
+    expect(java).toContain('pong.put("t"');
+  });
+
+  it('Android 开发版与正式版使用不同 applicationId / Provider authority / 名称与图标，可同时安装', () => {
+    const buildScript = read('android/build.sh');
+    expect(buildScript).toContain('--dev');
+    expect(buildScript).toContain('com.echo.phone.dev');
+    expect(buildScript).toContain('com.echo.phone.dev.updates');
+    expect(buildScript).toContain('EchoPhone-dev-$VERSION.apk');
+    expect(buildScript).toContain('Echo 手机端 Dev');
+    expect(buildScript).toContain('ic_launcher_dev.png');
+    expect(buildScript).toContain('--custom-package com.echo.phone');
+    expect(buildScript).toContain('android:name="com.echo.phone.MainActivity"');
+    expect(buildScript).toContain('android:name="com.echo.phone.EchoKeepAliveService"');
+    expect(buildScript).toContain('android:name="com.echo.phone.UpdateFileProvider"');
+
+    // 正式版清单使用资源中的应用名（主界面 / 通知栏同步读取），开发版构建时覆盖为带 Dev 的名称
+    const manifest = read('android/AndroidManifest.xml');
+    expect(manifest).toContain('package="com.echo.phone"');
+    expect(manifest).toContain('android:label="@string/app_name"');
+    expect(manifest).toContain('android:authorities="com.echo.phone.updates"');
+    const strings = read('android/res/values/strings.xml');
+    expect(strings).toContain('name="app_name">Echo 手机端</string>');
+    expect(fs.existsSync(path.join(root, 'android/res/mipmap-xxhdpi/ic_launcher_dev.png'))).toBe(
+      true,
+    );
   });
 
   it('模拟手机脚本使用 TLS 并支持配对确认 / 令牌与图标按需响应', () => {
@@ -99,5 +138,7 @@ describe('安全与 Android 兼容性配置', () => {
     expect(script).not.toContain('pairingCode');
     expect(script).toContain('icon-request');
     expect(script).toContain('icon-data');
+    expect(script).toContain("case 'ping':");
+    expect(script).not.toContain('fps: 60');
   });
 });

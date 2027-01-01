@@ -52,8 +52,9 @@ async function setup(device) {
   const store = storeModule.useDevices();
   const CastStage = (await import('../src/renderer/src/components/CastStage.vue')).default;
   const AppPicker = (await import('../src/renderer/src/components/AppPicker.vue')).default;
+  const RecentView = (await import('../src/renderer/src/components/RecentView.vue')).default;
   await flushPromises();
-  return { store, CastStage, AppPicker, api, listeners };
+  return { store, CastStage, AppPicker, RecentView, api, listeners };
 }
 
 function mountStage(CastStage, device) {
@@ -290,5 +291,106 @@ describe('连接手机与配对确认弹窗', () => {
 
     wrapper.unmount();
     document.body.innerHTML = '';
+  });
+});
+
+describe('RecentView 最近投屏', () => {
+  it('点击重新投屏进入「重连中…」禁用状态，设备上线后恢复', async () => {
+    const { store, RecentView, api, listeners } = await setup(makeDevice());
+    const item = {
+      id: 'd2',
+      name: '小米 15',
+      os: 'Android 17',
+      connection: 'wifi',
+      via: 'app',
+      host: '192.168.1.21',
+      port: 53620,
+      time: '刚刚',
+      apps: [{ id: 'com.a', name: '相机', tone: 'from-slate-500 to-slate-700' }],
+    };
+    store.state.recent = [item];
+    const wrapper = mount(RecentView);
+    expect(wrapper.text()).toContain('相机');
+    expect(wrapper.text()).toContain('小米 15');
+    expect(wrapper.find('button').text()).toBe('重新投屏');
+    expect(wrapper.find('button').attributes('disabled')).toBeUndefined();
+
+    await wrapper.find('button').trigger('click');
+    expect(api.connect).toHaveBeenCalledWith('192.168.1.21', 53620);
+    expect(wrapper.emitted('open-devices')).toBeTruthy();
+    await nextTick();
+    expect(wrapper.find('button').text()).toContain('重连中…');
+    expect(wrapper.find('button').attributes('disabled')).toBeDefined();
+
+    // 设备上线后清除「重连中」状态，按钮恢复可用
+    const connected = makeDevice({ id: 'd2', address: '192.168.1.21' });
+    listeners.devices([makeDevice(), connected]);
+    await nextTick();
+    expect(wrapper.find('button').text()).toBe('重新投屏');
+    expect(wrapper.find('button').attributes('disabled')).toBeUndefined();
+  });
+
+  it('已连接设备点击重新投屏只切换选中设备，不发起重连', async () => {
+    const { store, RecentView, api } = await setup(makeDevice());
+    store.state.recent = [
+      {
+        id: 'd1',
+        name: '小米 15',
+        os: 'Android 17',
+        connection: 'wifi',
+        via: 'app',
+        host: '192.168.1.20',
+        port: 53620,
+        time: '刚刚',
+        apps: [{ id: 'com.a', name: '相机' }],
+      },
+    ];
+    store.state.selectedId = null;
+    const wrapper = mount(RecentView);
+    await wrapper.find('button').trigger('click');
+    expect(api.connect).not.toHaveBeenCalled();
+    expect(store.state.selectedId).toBe('d1');
+    expect(wrapper.find('button').text()).toBe('重新投屏');
+  });
+});
+
+describe('SettingsView 已配对设备管理', () => {
+  it('展示已配对设备并支持撤销配对', async () => {
+    vi.resetModules();
+    const listeners = {};
+    const api = {
+      listDevices: vi.fn().mockResolvedValue([]),
+      getInfo: vi.fn().mockResolvedValue({ host: '192.168.1.10', webPort: 53623 }),
+      getIcons: vi.fn().mockResolvedValue({}),
+      listPairingRequests: vi.fn().mockResolvedValue([]),
+      listPairedDevices: vi
+        .fn()
+        .mockResolvedValue([
+          { deviceId: 'd1', name: '小米 15', os: 'Android 17', address: '192.168.1.20' },
+        ]),
+      revokePairedDevice: vi.fn().mockResolvedValue({ ok: true, pairedDevices: [] }),
+      onDevices: vi.fn((cb) => (listeners.devices = cb)),
+      onIcons: vi.fn((cb) => (listeners.icons = cb)),
+      onDiscovered: vi.fn((cb) => (listeners.discovered = cb)),
+      onPairingRequests: vi.fn((cb) => (listeners.pairRequests = cb)),
+      onPairedDevices: vi.fn((cb) => (listeners.pairedDevices = cb)),
+      onError: vi.fn((cb) => (listeners.error = cb)),
+    };
+    window.echo = { connection: api };
+    const SettingsView = (await import('../src/renderer/src/components/SettingsView.vue')).default;
+    await flushPromises();
+    const wrapper = mount(SettingsView);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('已配对设备');
+    expect(wrapper.text()).toContain('小米 15');
+    expect(wrapper.text()).toContain('192.168.1.20');
+    const revokeButton = wrapper.find('button[aria-label="撤销 小米 15 的配对"]');
+    expect(revokeButton.exists()).toBe(true);
+    await revokeButton.trigger('click');
+    await flushPromises();
+    expect(api.revokePairedDevice).toHaveBeenCalledWith('d1');
+    expect(wrapper.text()).toContain('暂无已配对设备');
+    delete window.echo;
   });
 });
