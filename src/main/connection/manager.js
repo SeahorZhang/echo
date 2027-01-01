@@ -1333,7 +1333,7 @@ async function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
     return {
       ok: false,
       code: 'NO_PHONE_APP',
-      error: `未检测到 ${host} 上的 Echo 手机端 App，请先在手机安装并打开 App 后再连接`,
+      error: `未检测到 ${host} 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi`,
     };
   }
   // 探测期间可能已有其他连接请求建立了会话，避免重复连接

@@ -1,15 +1,47 @@
 <script setup>
 import { Icon } from '@iconify/vue';
+import { ref, watch } from 'vue';
 import { useDevices } from '../stores/devices';
 
 const emit = defineEmits(['open-devices']);
 
 const { state, reconnect } = useDevices();
 
+// 正在等待重连上线的记录：保持留在最近投屏列表展示「重连中…」，上线后再切到投屏页
+const pendingOpen = ref(null);
+
 function handleReconnect(item) {
+  const key = item.id ?? item.name;
+  const existing = item.id
+    ? state.devices.find((device) => device.id === item.id)
+    : state.devices.find((device) => device.name === item.name);
   reconnect(item);
-  emit('open-devices');
+  if (existing) {
+    emit('open-devices');
+    return;
+  }
+  if (state.reconnecting[key]) {
+    pendingOpen.value = item;
+  }
 }
+
+watch(
+  () => state.devices.map((device) => `${device.id}@${device.address ?? ''}`).join('|'),
+  () => {
+    const item = pendingOpen.value;
+    if (!item) {
+      return;
+    }
+    const online = state.devices.some(
+      (device) =>
+        (item.id && device.id === item.id) || (item.host && device.address === item.host),
+    );
+    if (online) {
+      pendingOpen.value = null;
+      emit('open-devices');
+    }
+  },
+);
 
 const appNames = (item) =>
   item.apps?.length ? item.apps.map((app) => app.name).join('、') : '未选择 App';

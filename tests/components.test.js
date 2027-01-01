@@ -248,19 +248,79 @@ describe('连接手机与配对确认弹窗', () => {
     expect(text).not.toContain('配对码');
     expect(text).not.toContain('后台保活');
 
-    // 发现手机后出现在列表，点击连接调用主进程
+    // 发现手机后出现在列表，优先展示可直接连接的手机，安装引导折叠为次要入口
     listeners.discovered([
       { id: 'd9', name: '小米 15', os: 'Android 17', host: '192.168.1.20', port: 53620 },
     ]);
     await nextTick();
     expect(document.body.textContent).toContain('小米 15');
+    expect(document.body.textContent).toContain('首次需确认');
+    expect(document.body.textContent).toContain('还没有安装手机端 App？扫码下载');
+    expect(document.body.textContent).not.toContain('手机扫码打开 Echo 手机端');
     const connectButton = [...document.body.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === '连接',
     );
     expect(connectButton).toBeTruthy();
     connectButton.click();
+    await nextTick();
     expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
+    // 点击后先展示「连接中…」，不立即关闭弹窗；失败时仍可留在弹窗重试
+    expect(wrapper.emitted('close')).toBeFalsy();
+    const connectingButton = [...document.body.querySelectorAll('button')].find((button) =>
+      button.textContent.includes('连接中…'),
+    );
+    expect(connectingButton).toBeTruthy();
+    expect(connectingButton.disabled).toBe(true);
+
+    // 设备真正上线后才自动关闭弹窗
+    listeners.devices([
+      {
+        id: 'd9',
+        name: '小米 15',
+        os: 'Android 17',
+        connection: 'wifi',
+        via: 'app',
+        address: '192.168.1.20',
+        port: 53620,
+        status: 'connected',
+        apps: [],
+        casting: [],
+      },
+    ]);
+    await nextTick();
     expect(wrapper.emitted('close')).toBeTruthy();
+
+    wrapper.unmount();
+    document.body.innerHTML = '';
+  });
+
+  it('附近手机主动连接失败时留在弹窗内展示原因并恢复可重试', async () => {
+    const { wrapper, api, listeners } = await mountDialog('AddDeviceModal', {
+      props: { open: true },
+    });
+    api.connect.mockResolvedValueOnce({
+      ok: false,
+      code: 'NO_PHONE_APP',
+      error: '未检测到 192.168.1.21 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi',
+    });
+    listeners.discovered([
+      { id: 'd9', name: '小米 15', os: 'Android 17', host: '192.168.1.21', port: 53620 },
+      { id: 'd10', name: 'Pixel 9', os: 'Android 16', host: '192.168.1.22', port: 53620 },
+    ]);
+    await nextTick();
+    const connectButton = [...document.body.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === '连接',
+    );
+    connectButton.click();
+    await flushPromises();
+    await nextTick();
+    expect(document.body.textContent).toContain('未检测到 192.168.1.21 上的 Echo 手机端 App');
+    expect(wrapper.emitted('close')).toBeFalsy();
+    const retryButton = [...document.body.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === '连接',
+    );
+    expect(retryButton).toBeTruthy();
+    expect(retryButton.disabled).toBe(false);
 
     wrapper.unmount();
     document.body.innerHTML = '';
@@ -317,15 +377,17 @@ describe('RecentView 最近投屏', () => {
 
     await wrapper.find('button').trigger('click');
     expect(api.connect).toHaveBeenCalledWith('192.168.1.21', 53620);
-    expect(wrapper.emitted('open-devices')).toBeTruthy();
+    // 重连期间留在最近投屏列表展示进度，不立即跳到空的投屏页
+    expect(wrapper.emitted('open-devices')).toBeFalsy();
     await nextTick();
     expect(wrapper.find('button').text()).toContain('重连中…');
     expect(wrapper.find('button').attributes('disabled')).toBeDefined();
 
-    // 设备上线后清除「重连中」状态，按钮恢复可用
+    // 设备上线后清除「重连中」状态，并自动切换到投屏页
     const connected = makeDevice({ id: 'd2', address: '192.168.1.21' });
     listeners.devices([makeDevice(), connected]);
     await nextTick();
+    expect(wrapper.emitted('open-devices')).toBeTruthy();
     expect(wrapper.find('button').text()).toBe('重新投屏');
     expect(wrapper.find('button').attributes('disabled')).toBeUndefined();
   });

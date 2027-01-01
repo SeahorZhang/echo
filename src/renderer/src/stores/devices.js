@@ -17,6 +17,8 @@ const state = reactive({
   icons: {},
   // 正在由桌面端重新连接的最近投屏记录：key -> true（界面显示「重连中…」）
   reconnecting: {},
+  // 电脑端主动发起连接、正在探测 / 握手中的手机：host -> true（弹窗按钮显示「连接中…」）
+  connecting: {},
   // 等待桌面端确认的首次配对请求
   pairRequests: [],
   // 已配对设备（本机保存的会话令牌）
@@ -43,6 +45,8 @@ const state = reactive({
 const pendingCast = new Map();
 // 「重连中」超时定时器：key -> timer
 const reconnectTimers = new Map();
+// 主动连接超时定时器：host -> timer
+const connectingTimers = new Map();
 
 function clearReconnecting(key) {
   if (!key || !(key in state.reconnecting)) {
@@ -54,6 +58,41 @@ function clearReconnecting(key) {
     clearTimeout(timer);
     reconnectTimers.delete(key);
   }
+}
+
+function clearConnecting(host) {
+  if (!host || !(host in state.connecting)) {
+    return;
+  }
+  delete state.connecting[host];
+  const timer = connectingTimers.get(host);
+  if (timer) {
+    clearTimeout(timer);
+    connectingTimers.delete(host);
+  }
+}
+
+function clearAllConnecting() {
+  for (const host of Object.keys(state.connecting)) {
+    clearConnecting(host);
+  }
+}
+
+function markConnecting(host, name) {
+  state.connecting[host] = true;
+  const existing = connectingTimers.get(host);
+  if (existing) {
+    clearTimeout(existing);
+  }
+  connectingTimers.set(
+    host,
+    setTimeout(() => {
+      if (state.connecting[host]) {
+        clearConnecting(host);
+        toast(`连接 ${name || host} 超时，请确认手机端 App 已打开后重试`);
+      }
+    }, 10000),
+  );
 }
 
 function markReconnecting(key, name) {
@@ -118,6 +157,10 @@ function syncDevices(next) {
     // 重连目标已上线：清除「重连中」状态（兼容按设备 ID 与按名称记录的键）
     clearReconnecting(device.id);
     clearReconnecting(device.name);
+    // 主动连接目标已上线：清除「连接中」状态
+    if (device.address) {
+      clearConnecting(device.address);
+    }
   }
 
   state.devices = next.map((device) => ({
@@ -205,12 +248,20 @@ if (connection) {
   });
   connection.onPairingRequests?.((requests) => {
     state.pairRequests = requests ?? [];
+    // 已进入配对确认流程：由配对弹窗接管，结束「连接中」状态
+    for (const request of state.pairRequests) {
+      if (request?.address) {
+        clearConnecting(request.address);
+      }
+    }
   });
-  connection.onError((message) => {
-    // 连接失败时结束「重连中」状态（具体错误原因仍由 toast 提示）
+  connection.onError((payload) => {
+    // 连接失败时结束「重连中」与「连接中」状态（具体错误原因仍由 toast 提示）
     for (const key of Object.keys(state.reconnecting)) {
       clearReconnecting(key);
     }
+    clearAllConnecting();
+    const message = typeof payload === 'string' ? payload : payload?.message;
     toast(message ?? '连接服务异常');
   });
 }
@@ -321,18 +372,27 @@ function runAction(device, action) {
 }
 
 // 连接局域网发现的手机（主动连接手机监听端口；主进程会先检测手机端 App 是否存在）
-function connectDiscovered(item) {
+// 返回结果供弹窗展示内联错误；成功进入握手中时保留「连接中」状态，直到设备上线 / 配对 / 报错
+async function connectDiscovered(item) {
   if (!connection || !item?.host) {
-    return;
+    return { ok: false, error: '手机地址无效' };
   }
-  connection
-    .connect(item.host, item.port)
-    .then((result) => {
-      if (result?.ok === false) {
-        toast(result.error ?? `无法连接到 ${item.host}`);
-      }
-    })
-    .catch(() => toast(`无法连接到 ${item.host}`));
+  const host = item.host;
+  if (state.connecting[host]) {
+    return { ok: true, connecting: true };
+  }
+  markConnecting(host, item.name);
+  try {
+    const result = await connection.connect(host, item.port);
+    if (result?.ok === false) {
+      clearConnecting(host);
+      return result;
+    }
+    return result;
+  } catch {
+    clearConnecting(host);
+    return { ok: false, error: `无法连接到 ${host}` };
+  }
 }
 
 // 处理等待确认的首次配对请求：允许后由主进程签发令牌并完成握手，拒绝会通知手机并断开

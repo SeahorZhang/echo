@@ -146,6 +146,11 @@ public class MainActivity extends Activity {
     private volatile int lastPort = DESKTOP_TCP_PORT;
     private volatile int reconnectAttempt = 0;
     private volatile Runnable pendingReconnect;
+    // 是否已完成握手（已连接时隐藏手机端「重新连接」按钮，避免误触断开正常连接）
+    private volatile boolean connected = false;
+    // 是否曾成功连接过电脑（用于区分「首次搜索电脑」与「电脑端断开后等待重连」的文案）
+    private volatile boolean hasConnected = false;
+    private Button retryButton;
 
     private TextView statusText;
     private TextView detailText;
@@ -510,7 +515,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowParams.topMargin = dp(10);
 
-        Button retryButton = new Button(this);
+        retryButton = new Button(this);
         retryButton.setText("重新连接");
         retryButton.setTextColor(TEXT);
         retryButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -536,6 +541,7 @@ public class MainActivity extends Activity {
         });
         actionRow.addView(retryButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        updateRetryButton();
 
         // App 列表标题
         appsTitle = new TextView(this);
@@ -1238,7 +1244,7 @@ public class MainActivity extends Activity {
         final String host = lastHost;
         final int port = lastPort;
         if (TextUtils.isEmpty(host)) {
-            postStatus("未连接，正在搜索电脑…");
+            postStatus(hasConnected ? "电脑端已断开，正在搜索电脑…" : "正在搜索电脑…");
             return;
         }
         cancelPendingReconnect();
@@ -1250,7 +1256,7 @@ public class MainActivity extends Activity {
         }
         final long delayMs = delay;
         // 不展示倒计时 / 重试次数，避免电脑端断开后手机状态栏一直闪烁「几秒后重试」
-        postStatus("电脑端已断开，正在等待重新连接…");
+        postStatus(hasConnected ? "电脑端已断开，正在等待重新连接…" : "正在搜索电脑…");
         final Runnable task = new Runnable() {
             @Override
             public void run() {
@@ -1313,6 +1319,8 @@ public class MainActivity extends Activity {
     }
 
     private void closeSocket() {
+        connected = false;
+        updateRetryButton();
         synchronized (sendLock) {
             if (writer != null) {
                 try {
@@ -1490,14 +1498,21 @@ public class MainActivity extends Activity {
             pairRejected = false;
             desktopDisconnected = false;
             reconnectAttempt = 0;
+            connected = true;
+            hasConnected = true;
             cancelPendingReconnect();
+            updateRetryButton();
             postStatus("已连接 " + desktopName);
             checkUpdate(message.optString("apkVersion", ""));
         } else if ("pair-pending".equals(type)) {
             // 首次连接：等待用户在电脑端点击「允许并连接」
-            postStatus("等待电脑端确认连接…");
+            connected = false;
+            updateRetryButton();
+            postStatus("等待电脑端确认连接…请在电脑上点击「允许并连接」");
         } else if ("pair-rejected".equals(type)) {
             pairRejected = true;
+            connected = false;
+            updateRetryButton();
             // 电脑端拒绝或超时：清除旧令牌，等待用户点击「重新连接」重试
             clearSessionToken();
             final String text = "电脑端已拒绝连接或确认超时，请点击「重新连接」重试";
@@ -1512,6 +1527,8 @@ public class MainActivity extends Activity {
             // 电脑端用户主动断开：暂停自动重连，等待用户点击「重新连接」或在电脑端重新连接
             desktopDisconnected = true;
             pairRejected = false;
+            connected = false;
+            updateRetryButton();
             cancelPendingReconnect();
             final String text = "电脑端已断开连接，点击「重新连接」可重新连接";
             postStatus("电脑端已断开连接，请点击「重新连接」");
@@ -1933,6 +1950,19 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- 状态展示
+
+    /** 已连接时隐藏「重新连接」按钮，避免误触断开当前连接；断开 / 等待确认时恢复显示 */
+    private void updateRetryButton() {
+        final boolean show = !connected;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (retryButton != null) {
+                    retryButton.setVisibility(show ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
+    }
 
     private void postStatus(final String text) {
         statusValue = text;

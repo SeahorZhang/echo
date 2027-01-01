@@ -475,28 +475,43 @@ describe('devices store 投屏操作', () => {
     runAction(null, 'shot');
   });
 
-  it('connectDiscovered / disconnect 调用主进程连接接口', async () => {
+  it('connectDiscovered / disconnect 调用主进程连接接口，并维护连接中状态与错误返回', async () => {
     const fake = createFakeConnection();
-    const { connectDiscovered, disconnect, api, toasts } = await loadStore(fake);
+    const { state, listeners, connectDiscovered, disconnect, api } = await loadStore(fake);
 
-    connectDiscovered({ host: '192.168.1.40', port: 53620 });
+    const pending = connectDiscovered({ host: '192.168.1.40', port: 53620 });
     expect(api.connect).toHaveBeenCalledWith('192.168.1.40', 53620);
+    expect(state.connecting['192.168.1.40']).toBe(true);
+    await pending;
+    expect(state.connecting['192.168.1.40']).toBe(true);
+
+    // 设备上线后结束「连接中」状态
+    listeners.devices([makeDevice('d1', { address: '192.168.1.40' })]);
+    expect(state.connecting['192.168.1.40']).toBeUndefined();
 
     api.connect.mockResolvedValueOnce({
       ok: false,
       code: 'NO_PHONE_APP',
-      error: '未检测到 192.168.1.42 上的 Echo 手机端 App，请先在手机安装并打开 App 后再连接',
+      error: '未检测到 192.168.1.42 上的 Echo 手机端 App，请确认手机已打开 Echo App，并与电脑连接同一 Wi-Fi',
     });
-    connectDiscovered({ host: '192.168.1.42', port: 53620 });
+    const noApp = connectDiscovered({ host: '192.168.1.42', port: 53620 });
+    expect(state.connecting['192.168.1.42']).toBe(true);
+    expect(await noApp).toMatchObject({ ok: false, code: 'NO_PHONE_APP' });
     await flushPromises();
-    expect(
-      toasts.map((item) => item.message).some((text) => text.includes('未检测到 192.168.1.42')),
-    ).toBe(true);
+    expect(state.connecting['192.168.1.42']).toBeUndefined();
 
     api.connect.mockRejectedValueOnce(new Error('refused'));
-    connectDiscovered({ host: '192.168.1.41', port: 53620 });
-    await flushPromises();
-    expect(toasts.map((item) => item.message)).toContain('无法连接到 192.168.1.41');
+    const rejected = connectDiscovered({ host: '192.168.1.41', port: 53620 });
+    expect(state.connecting['192.168.1.41']).toBe(true);
+    expect(await rejected).toEqual({ ok: false, error: '无法连接到 192.168.1.41' });
+    expect(state.connecting['192.168.1.41']).toBeUndefined();
+
+    // 连接失败通知会清理全部「连接中」状态
+    api.connect.mockResolvedValueOnce({ ok: true, connecting: true });
+    await connectDiscovered({ host: '192.168.1.43', port: 53620 });
+    expect(state.connecting['192.168.1.43']).toBe(true);
+    listeners.error('无法连接到 192.168.1.43:53620');
+    expect(state.connecting['192.168.1.43']).toBeUndefined();
 
     disconnect({ id: 'd1' });
     expect(api.disconnect).toHaveBeenCalledWith('d1');
