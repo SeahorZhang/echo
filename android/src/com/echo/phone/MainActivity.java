@@ -130,6 +130,8 @@ public class MainActivity extends Activity {
     private String sessionToken = "";
     // 电脑端拒绝了连接请求：暂停自动重连，等待用户点击「重新连接」
     private volatile boolean pairRejected = false;
+    // 用户在手机上手动点击「重新连接」：下一次 hello 携带 manual=true，解除电脑端的主动断开抑制
+    private volatile boolean manualReconnect = false;
     // 电脑端用户主动断开连接：同样暂停自动重连，直到用户点击「重新连接」或在电脑端重新发起连接
     private volatile boolean desktopDisconnected = false;
 
@@ -155,6 +157,7 @@ public class MainActivity extends Activity {
     // 是否曾成功连接过电脑（用于区分「首次搜索电脑」与「电脑端断开后等待重连」的文案）
     private volatile boolean hasConnected = false;
     private Button retryButton;
+    private Button disconnectButton;
 
     private TextView statusText;
     private View statusDot;
@@ -553,6 +556,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 pairRejected = false;
                 desktopDisconnected = false;
+                manualReconnect = true;
                 reconnectAttempt = 0;
                 cancelPendingReconnect();
                 String host = lastHost;
@@ -567,6 +571,29 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         retryParams.topMargin = dp(12);
         statusCard.addView(retryButton, retryParams);
+
+        // 断开连接：已连接时显示，与「重新连接」按钮互斥
+        disconnectButton = new Button(this);
+        disconnectButton.setText("断开连接");
+        disconnectButton.setTextColor(MUTED);
+        disconnectButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        disconnectButton.setAllCaps(false);
+        disconnectButton.getPaint().setFakeBoldText(true);
+        disconnectButton.setBackground(rounded(Color.WHITE, 12, LINE));
+        disconnectButton.setPadding(dp(12), dp(10), dp(12), dp(10));
+        disconnectButton.setMinHeight(0);
+        disconnectButton.setMinimumHeight(0);
+        disconnectButton.setElevation(0);
+        disconnectButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                disconnectFromPhone();
+            }
+        });
+        LinearLayout.LayoutParams disconnectParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        disconnectParams.topMargin = dp(10);
+        statusCard.addView(disconnectButton, disconnectParams);
         updateRetryButton();
 
         // 应用列表标题
@@ -1407,6 +1434,9 @@ public class MainActivity extends Activity {
             if (!TextUtils.isEmpty(sessionToken)) {
                 hello.put("token", sessionToken);
             }
+            if (manualReconnect) {
+                hello.put("manual", true);
+            }
             hello.put("battery", readBattery());
             hello.put("resolution", resolution);
             send(hello);
@@ -1534,6 +1564,7 @@ public class MainActivity extends Activity {
             }
             pairRejected = false;
             desktopDisconnected = false;
+            manualReconnect = false;
             reconnectAttempt = 0;
             connected = true;
             hasConnected = true;
@@ -1696,18 +1727,43 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- 状态展示
 
-    /** 已连接时隐藏「重新连接」按钮，避免误触断开当前连接；断开 / 等待确认时恢复显示 */
+    /** 已连接时显示「断开连接」、隐藏「重新连接」；断开 / 等待确认时相反 */
     private void updateRetryButton() {
-        final boolean show = !connected;
+        final boolean showRetry = !connected;
+        final boolean showDisconnect = connected;
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 if (retryButton != null) {
-                    retryButton.setVisibility(show ? View.VISIBLE : View.GONE);
+                    retryButton.setVisibility(showRetry ? View.VISIBLE : View.GONE);
+                }
+                if (disconnectButton != null) {
+                    disconnectButton.setVisibility(showDisconnect ? View.VISIBLE : View.GONE);
                 }
                 updateStatusDot();
             }
         });
+    }
+
+    /** 手机端主动断开连接：通知电脑端清理会话与 ADB 保活并暂停自动重连，等待用户点击「重新连接」 */
+    private void disconnectFromPhone() {
+        if (!connected) {
+            return;
+        }
+        desktopDisconnected = true;
+        pairRejected = false;
+        manualReconnect = false;
+        cancelPendingReconnect();
+        try {
+            JSONObject message = new JSONObject();
+            message.put("type", "disconnect");
+            message.put("source", "phone");
+            message.put("message", "手机端已断开连接");
+            send(message);
+        } catch (Exception ignored) {
+        }
+        closeSocket();
+        postStatus("已断开连接，点击「重新连接」可重新连接");
     }
 
     /** 状态圆点：已连接为绿色，需要用户处理为琥珀色，搜索 / 等待中为灰色 */

@@ -1106,10 +1106,42 @@ function handleDeviceMessage(session, message) {
   }
 
   switch (message.type) {
+    case 'disconnect': {
+      // 手机端用户主动断开：清理会话与无线调试保活 / 投屏，并抑制自动重连，直到手机端手动重新连接确认
+      if (message.source !== 'phone') {
+        break;
+      }
+      const device = session.device;
+      if (!device || state.sessions.get(device.id) !== session) {
+        break;
+      }
+      rememberManualDisconnect(device.id, device.address || '');
+      state.sessions.delete(device.id);
+      const adbDevice = state.adbDevices.get(device.id);
+      if (adbDevice) {
+        state.adbDevices.delete(device.id);
+        if (adbDevice.adbSerial) {
+          state.adbDisconnectHandler?.(adbDevice.adbSerial);
+        }
+      }
+      pushDevices();
+      notifyCastChange({ ...device, casting: [] });
+      clearPendingPairing(session);
+      const timer = setTimeout(() => destroySession(session), 60);
+      timer.unref?.();
+      break;
+    }
+
     case 'hello': {
       const info = message.device ?? {};
       const id = info.id || `${session.address}:${session.port}`;
-      // 电脑端主动断开过的设备：通知手机停止自动重连并关闭连接，等待用户在电脑端重新发起连接
+      // 用户在手机上手动点击「重新连接」：解除电脑端主动断开抑制，并弹出电脑端确认框
+      if (message.manual === true) {
+        state.manuallyDisconnected.delete(id);
+        requestPairing(session, message, id);
+        break;
+      }
+      // 电脑端主动断开过的设备：拒绝自动重连，避免电脑断开后手机又自动连上
       if (isManuallyDisconnected(id)) {
         sendToSession(session, { type: 'disconnect', message: '电脑端已断开连接' });
         const timer = setTimeout(() => destroySession(session), 100);

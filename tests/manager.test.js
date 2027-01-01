@@ -112,6 +112,7 @@ function helloPayload(id, overrides = {}) {
   return {
     type: 'hello',
     ...('token' in overrides ? { token: overrides.token } : {}),
+    ...('manual' in overrides ? { manual: overrides.manual } : {}),
     device: {
       id,
       name: 'Pixel 9',
@@ -658,7 +659,7 @@ describe('首次配对确认与会话令牌鉴权', () => {
     expect(invoke('pairing:list')).toEqual([]);
   });
 
-  it('电脑端主动断开后通知手机并抑制自动重连，直到用户在电脑端重新连接', async () => {
+  it('电脑端主动断开后抑制自动重连，手机手动重连或电脑端发起连接可恢复', async () => {
     const first = createTcpClient(ports.tcp);
     first.send(helloPayload('manual-1', { device: { name: '手动断开手机' } }));
     const welcome = await first.waitFor((message) => message.type === 'welcome');
@@ -679,6 +680,35 @@ describe('首次配对确认与会话令牌鉴权', () => {
     expect(invoke('devices:list').some((item) => item.id === 'manual-1')).toBe(false);
     expect(invoke('pairing:list')).toEqual([]);
 
+    // 用户在手机上手动点击「重新连接」（hello 携带 manual=true）：电脑端弹出确认框
+    harness.autoApprovePairings = false;
+    const manualRetry = createTcpClient(ports.tcp);
+    manualRetry.send(
+      helloPayload('manual-1', {
+        token: welcome.token,
+        manual: true,
+        device: { name: '手动断开手机' },
+      }),
+    );
+    const pending = await manualRetry.waitFor((message) => message.type === 'pair-pending');
+    expect(pending.type).toBe('pair-pending');
+    const request = await waitFor(() =>
+      lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'manual-1'),
+    );
+    expect(request.name).toBe('手动断开手机');
+    expect(invoke('devices:list').some((item) => item.id === 'manual-1')).toBe(false);
+    const allowed = invoke('pairing:respond', request.requestId, true);
+    expect(allowed).toMatchObject({ ok: true, allowed: true });
+    const manualWelcome = await manualRetry.waitFor((message) => message.type === 'welcome');
+    expect(manualWelcome.token).toBe(welcome.token);
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'manual-1'));
+    harness.autoApprovePairings = true;
+
+    // 再次在电脑端断开并验证：用户在电脑端主动发起连接也能解除抑制
+    invoke('devices:disconnect', 'manual-1');
+    await manualRetry.waitFor((message) => message.type === 'disconnect');
+    await manualRetry.closed();
+
     // 用户在电脑端主动发起连接（附近的手机 / 最近投屏）后解除抑制
     await invoke('devices:connect', '127.0.0.1', ports.phone);
     const again = createTcpClient(ports.tcp);
@@ -688,7 +718,44 @@ describe('首次配对确认与会话令牌鉴权', () => {
 
     again.end();
     retry.end();
+    manualRetry.end();
     first.end();
+  });
+
+  it('手机端主动断开：电脑端清理会话并抑制自动重连，手机手动重新连接需电脑端确认', async () => {
+    const client = createTcpClient(ports.tcp);
+    client.send(helloPayload('phone-off-1', { device: { name: '手机端断开测试' } }));
+    const welcome = await client.waitFor((message) => message.type === 'welcome');
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'phone-off-1'));
+
+    client.send({ type: 'disconnect', source: 'phone', message: '手机端已断开连接' });
+    await client.closed();
+    await waitFor(() => !invoke('devices:list').some((item) => item.id === 'phone-off-1'));
+
+    // 手机自动重连（即使携带有效令牌）被抑制，不弹确认框
+    const auto = createTcpClient(ports.tcp);
+    auto.send(helloPayload('phone-off-1', { token: welcome.token }));
+    const blocked = await auto.waitFor((message) => message.type === 'disconnect');
+    expect(blocked.message).toContain('断开');
+    await auto.closed();
+    expect(invoke('pairing:list')).toEqual([]);
+
+    // 手机点击「重新连接」（manual=true）：电脑端弹出确认框，允许后恢复
+    harness.autoApprovePairings = false;
+    const manual = createTcpClient(ports.tcp);
+    manual.send(
+      helloPayload('phone-off-1', { token: welcome.token, manual: true, device: { name: '手机端断开测试' } }),
+    );
+    await manual.waitFor((message) => message.type === 'pair-pending');
+    const request = await waitFor(() =>
+      lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'phone-off-1'),
+    );
+    expect(invoke('pairing:respond', request.requestId, true)).toMatchObject({ ok: true, allowed: true });
+    const again = await manual.waitFor((message) => message.type === 'welcome');
+    expect(again.token).toBe(welcome.token);
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'phone-off-1'));
+    harness.autoApprovePairings = true;
+    manual.end();
   });
 
   it('查看并撤销已配对设备：撤销后移除令牌、断开当前会话，旧令牌再次连接需要重新确认', async () => {
