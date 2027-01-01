@@ -1,6 +1,6 @@
 <script setup>
 import { Icon } from '@iconify/vue';
-import { AnimatePresence, motion } from 'motion-v';
+import { motion } from 'motion-v';
 import { computed } from 'vue';
 import AppTooltip from './AppTooltip.vue';
 import { useDevices } from '../stores/devices';
@@ -15,10 +15,17 @@ const props = defineProps({
 const { runAction, toggleApp } = useDevices();
 
 const stageLabel = computed(() => {
-  if (props.device.status === 'connecting') return '正在连接手机';
-  if (props.device.apps.length) return `正在投屏 ${props.device.apps.length} 个 App`;
+  if (props.device.status !== 'connected') return '正在连接手机';
+  if (props.device.casting.length) return `正在投屏 ${props.device.casting.length} 个 App`;
   return '等待选择 App';
 });
+
+// 正在投屏的 App（按主进程推送的 casting id 关联手机上报的 App 信息）
+const castingApps = computed(() =>
+  props.device.casting.map((id) => props.device.apps.find((app) => app.id === id)).filter(Boolean),
+);
+
+const orDash = (value) => value ?? '—';
 </script>
 
 <template>
@@ -65,11 +72,11 @@ const stageLabel = computed(() => {
 
       <span class="inline-flex items-center gap-1">
         <Icon icon="lucide:battery-medium" class="h-3 w-3" />
-        {{ device.battery }}%
+        {{ orDash(device.battery != null ? `${device.battery}%` : null) }}
       </span>
-      <span>{{ device.latency }}</span>
-      <span>{{ device.resolution }}</span>
-      <span>{{ device.fps }} fps</span>
+      <span>{{ orDash(device.latency) }}</span>
+      <span>{{ orDash(device.resolution) }}</span>
+      <span>{{ orDash(device.fps != null ? `${device.fps} fps` : null) }}</span>
 
       <div class="ml-auto flex shrink-0 items-center gap-0.5">
         <AppTooltip text="旋转画面">
@@ -92,42 +99,42 @@ const stageLabel = computed(() => {
         {{ stageLabel }}
       </p>
 
-      <div v-if="device.apps.length" class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-        <AnimatePresence>
-          <motion.span
-            v-for="app in device.apps"
-            :key="app.id"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-accent/20 bg-accent/[0.06] py-1 pr-1 pl-1 text-xs font-medium"
-            :initial="{ opacity: 0, scale: 0.8 }"
-            :animate="{ opacity: 1, scale: 1 }"
-            :exit="{ opacity: 0, scale: 0.8 }"
-            :transition="{ type: 'spring', stiffness: 500, damping: 30 }"
+      <div v-if="castingApps.length" class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        <!-- 仅做入场动画：退场由 v-for 直接移除节点，避免 AnimatePresence 残留 -->
+        <motion.span
+          v-for="app in castingApps"
+          :key="app.id"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-accent/20 bg-accent/[0.06] py-1 pr-1 pl-1 text-xs font-medium"
+          :initial="{ opacity: 0, scale: 0.8 }"
+          :animate="{ opacity: 1, scale: 1 }"
+          :transition="{ type: 'spring', stiffness: 500, damping: 30 }"
+        >
+          <span
+            class="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-linear-to-br text-[10px] font-bold text-white"
+            :class="app.tone"
           >
-            <span
-              class="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-linear-to-br text-[10px] font-bold text-white"
-              :class="app.tone"
+            {{ app.name.slice(0, 1) }}
+          </span>
+          {{ app.name }}
+          <AppTooltip :text="`断开「${app.name}」投屏`">
+            <button
+              type="button"
+              class="grid h-5 w-5 shrink-0 place-items-center rounded-md text-muted transition hover:bg-red-500/10 hover:text-red-500 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+              :aria-label="`断开「${app.name}」投屏`"
+              @click="toggleApp(app)"
             >
-              {{ app.name.slice(0, 1) }}
-            </span>
-            {{ app.name }}
-            <AppTooltip :text="`断开「${app.name}」投屏`">
-              <button
-                type="button"
-                class="grid h-5 w-5 shrink-0 place-items-center rounded-md text-muted transition hover:bg-red-500/10 hover:text-red-500 dark:hover:bg-red-500/15 dark:hover:text-red-400"
-                :aria-label="`断开「${app.name}」投屏`"
-                @click="toggleApp(app)"
-              >
-                <Icon icon="lucide:x" class="h-3 w-3" />
-              </button>
-            </AppTooltip>
-          </motion.span>
-        </AnimatePresence>
+              <Icon icon="lucide:x" class="h-3 w-3" />
+            </button>
+          </AppTooltip>
+        </motion.span>
       </div>
       <p v-else class="min-w-0 flex-1 text-xs text-muted">
         {{
-          device.status === 'connecting'
+          device.status !== 'connected'
             ? '连接完成后可从下方选择要投屏的 App'
-            : '未选择 App，从下方选择要投屏的 App'
+            : device.apps.length
+              ? '未选择 App，从下方选择要投屏的 App'
+              : '等待手机端提供已安装的 App 列表'
         }}
       </p>
     </div>

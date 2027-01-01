@@ -1,49 +1,89 @@
 import { computed, reactive } from 'vue';
-import { APP_CATALOG, INITIAL_DEVICES, INITIAL_DISCOVERED, INITIAL_RECENT } from '../data/devices';
+import { toneForApp } from '../data/devices';
 import { toast } from '../composables/useToast';
 
-const cloneApps = (apps) => (Array.isArray(apps) ? apps.map((app) => ({ ...app })) : []);
+// 主进程的连接服务（TCP 服务 + UDP 局域网发现），经由 preload 暴露
+const connection = window.echo?.connection;
 
 const state = reactive({
-  devices: INITIAL_DEVICES.map((device) => ({
-    ...device,
-    apps: cloneApps(device.apps),
-    sessionApps: cloneApps(device.apps),
-  })),
-  discovered: INITIAL_DISCOVERED,
-  recent: INITIAL_RECENT.map((item) => ({ ...item, apps: cloneApps(item.apps) })),
-  selectedId: 'd1',
+  // 已连接 / 连接中的手机（来自主进程真实会话）
+  devices: [],
+  // 局域网发现的手机（UDP 广播）
+  discovered: [],
+  // 最近投屏记录（仅前端本地）
+  recent: [],
+  selectedId: null,
   keyword: '',
+  // 本机连接服务信息（host / 端口 / 二维码内容）
+  info: null,
 });
 
-let deviceCursor = 0;
+/** 应用主进程推送的设备列表，并处理增删的 UI 反馈 */
+function syncDevices(next) {
+  const nextIds = new Set(next.map((device) => device.id));
 
-// 演示数据中初始处于「连接中」的设备，稍后自动完成连接
-state.devices
-  .filter((device) => device.status === 'connecting')
-  .forEach((device) => {
-    setTimeout(() => {
-      if (state.devices.includes(device)) {
-        device.status = 'connected';
-        device.latency = '26 ms';
-      }
-    }, 1800);
+  // 移除的设备：写入最近投屏并提示
+  const knownIds = new Set(state.devices.map((device) => device.id));
+  for (const old of state.devices) {
+    if (nextIds.has(old.id)) {
+      continue;
+    }
+    const castingApps = (old.apps ?? []).filter((app) => old.casting?.includes(app.id));
+    if (castingApps.length) {
+      recordRecent(old, castingApps);
+    }
+    toast(`已断开 ${old.name} 的投屏`);
+  }
+
+  // 新增的设备：提示连接成功
+  for (const device of next) {
+    if (!knownIds.has(device.id)) {
+      toast(`${device.name} 已连接，请选择要投屏的 App`);
+    }
+  }
+
+  state.devices = next.map((device) => ({
+    ...device,
+    apps: (device.apps ?? []).map((app) => ({ ...app, tone: toneForApp(app.id) })),
+  }));
+
+  if (!state.devices.some((device) => device.id === state.selectedId)) {
+    state.selectedId = state.devices[0]?.id ?? null;
+  }
+}
+
+if (connection) {
+  connection
+    .listDevices()
+    .then(syncDevices)
+    .catch(() => {});
+  connection
+    .getInfo()
+    .then((info) => (state.info = info))
+    .catch(() => {});
+  connection.onDevices(syncDevices);
+  connection.onDiscovered((devices) => {
+    state.discovered = devices ?? [];
   });
+  connection.onError((message) => toast(message ?? '连接服务异常'));
+}
 
 // 当前选中的投屏手机
 const selectedDevice = computed(
   () => state.devices.find((device) => device.id === state.selectedId) ?? null,
 );
 
-// 搜索过滤后的可投屏 App 列表
+// 搜索过滤后当前手机的可投屏 App
 const filteredApps = computed(() => {
   const keyword = state.keyword.trim().toLowerCase();
+  const apps = selectedDevice.value?.apps ?? [];
   if (!keyword) {
-    return APP_CATALOG;
+    return apps;
   }
-  return APP_CATALOG.filter(
+  return apps.filter(
     (app) =>
-      app.name.toLowerCase().includes(keyword) || app.category.toLowerCase().includes(keyword),
+      app.name.toLowerCase().includes(keyword) ||
+      (app.category ?? '').toLowerCase().includes(keyword),
   );
 });
 
@@ -51,7 +91,7 @@ function selectDevice(id) {
   state.selectedId = id;
 }
 
-// 记录一次投屏到「最近投屏」（同一台手机只保留最近一条，并合并本次依次停止的 App）
+// 记录一次投屏到「最近投屏」（同一台手机只保留最近一条，合并 App 去重）
 function recordRecent(device, apps) {
   if (!apps.length) {
     return;
@@ -70,114 +110,92 @@ function recordRecent(device, apps) {
     name: device.name,
     os: device.os,
     connection: device.connection,
+    via: device.via ?? 'app',
+    host: device.address,
+    port: device.port,
     time: '刚刚',
     apps: merged,
   });
 }
 
-// 切换某个 App 的投屏状态：未投屏则开始投屏，已投屏则停止投屏（可同时投屏多个 App）
+// 切换某个 App 的投屏状态：指令经主进程下发到手机端，设备状态以主进程推送为准
 function toggleApp(app) {
   const device = selectedDevice.value;
   if (!device) {
     toast('请先连接一台手机');
     return;
   }
-
-  const index = device.apps.findIndex((item) => item.id === app.id);
-  if (index >= 0) {
-    const beforeStop = cloneApps(device.apps);
-    device.apps.splice(index, 1);
-    // 该手机所有 App 都停止投屏后，把本次投屏的全部 App 记录写入最近投屏
-    if (!device.apps.length) {
-      recordRecent(device, device.sessionApps.length ? device.sessionApps : beforeStop);
-      device.sessionApps = [];
-    }
-    toast(`已停止投屏「${app.name}」`);
+  if (device.status !== 'connected') {
+    toast(`${device.name} 正在连接，请稍候`);
     return;
   }
-
-  // 记录本次投屏会话中的 App，全部停止时用于写入最近投屏
-  if (!device.apps.length) {
-    device.sessionApps = [{ ...app }];
-  } else if (!device.sessionApps.some((item) => item.id === app.id)) {
-    device.sessionApps.push({ ...app });
-  }
-  device.apps.push(app);
-  if (device.status === 'connecting') {
-    toast(`正在将「${app.name}」投屏到 ${device.name}…`);
+  if (!connection) {
     return;
   }
-  toast(`已开始投屏「${app.name}」`);
+  const active = !device.casting.includes(app.id);
+  connection.cast(device.id, app.id, active).catch(() => toast('发送投屏指令失败'));
 }
 
-function addDevice({ name, os, connection, apps = [] }) {
-  deviceCursor += 1;
-  state.devices.unshift({
-    id: `d${Date.now()}${deviceCursor}`,
-    name,
-    os,
-    connection,
-    status: 'connecting',
-    battery: 55 + ((deviceCursor * 7) % 40),
-    resolution: '1220 × 2712',
-    fps: 60,
-    latency: '—',
-    apps: cloneApps(apps),
-    sessionApps: cloneApps(apps),
-  });
-
-  // 取响应式代理，后续定时器内修改状态才能触发视图更新
-  const device = state.devices[0];
-  state.selectedId = device.id;
-  toast(`正在连接 ${name}…`);
-
-  setTimeout(() => {
-    device.status = 'connected';
-    device.latency = `${14 + ((deviceCursor * 11) % 30)} ms`;
-    toast(
-      device.apps.length
-        ? `${name} 已开始投屏 ${device.apps.length} 个 App`
-        : `${name} 已连接，请选择要投屏的 App`,
-    );
-  }, 1600);
-
-  return device;
-}
-
+// 旋转 / 截图等画面操作（视频流接入前先给界面反馈）
 function runAction(device, action) {
   if (!device) {
     return;
   }
-
-  if (device.status === 'connecting') {
+  if (device.status !== 'connected') {
     toast(`${device.name} 正在连接，请稍候`);
     return;
   }
-  if (!device.apps.length) {
+  if (!device.casting.length) {
     toast('请先选择要投屏的 App');
     return;
   }
-
   if (action === 'rotate') toast(`${device.name} 的投屏画面已旋转 90°`);
   if (action === 'shot') toast(`已截取 ${device.name} 的投屏画面`);
 }
 
+// 连接局域网发现的手机（主动连接手机监听端口）
 function connectDiscovered(item) {
-  addDevice(item);
+  if (!connection || !item?.host) {
+    return;
+  }
+  connection.connect(item.host, item.port).catch(() => toast(`无法连接到 ${item.host}`));
 }
 
+// 手动输入 IP 连接；返回是否发起了连接（供弹窗决定是否关闭）
+function connectManual(ip) {
+  const host = ip?.trim();
+  if (!host) {
+    toast('请输入手机 IP 地址');
+    return false;
+  }
+  connection?.connect(host).catch(() => toast(`无法连接到 ${host}`));
+  return true;
+}
+
+// 断开某台手机
+function disconnect(device) {
+  connection?.disconnect(device.id);
+}
+
+// 最近投屏的重连：已连接则直接选中，否则按记录的地址重新连接
 function reconnect(item) {
   const existing = state.devices.find((device) => device.name === item.name);
   if (existing) {
     state.selectedId = existing.id;
-    if (item.apps?.length) {
-      existing.apps = cloneApps(item.apps);
-      existing.sessionApps = cloneApps(item.apps);
-    }
     toast(`${item.name} 已在投屏列表中`);
     return;
   }
-  addDevice(item);
+  // 通过手机连接页（浏览器）接入的设备无法由电脑主动连入，需手机重新扫码
+  if (item.via === 'web') {
+    toast(`请用 ${item.name} 重新扫描二维码打开连接页`);
+    return;
+  }
+  if (!connection || !item.host) {
+    toast(`暂无法自动重连 ${item.name}，请重新扫码或手动输入 IP`);
+    return;
+  }
+  toast(`正在重新连接 ${item.name}…`);
+  connection.connect(item.host, item.port).catch(() => toast(`无法连接到 ${item.host}`));
 }
 
 export function useDevices() {
@@ -187,9 +205,10 @@ export function useDevices() {
     filteredApps,
     selectDevice,
     toggleApp,
-    addDevice,
     runAction,
     connectDiscovered,
+    connectManual,
+    disconnect,
     reconnect,
   };
 }

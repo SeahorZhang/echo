@@ -12,6 +12,7 @@ import {
   SelectValue,
   SelectViewport,
 } from 'reka-ui';
+import { computed } from 'vue';
 import AppTooltip from './AppTooltip.vue';
 import UpdateCard from './UpdateCard.vue';
 import { useDevices } from '../stores/devices';
@@ -25,7 +26,10 @@ defineProps({
 
 const emit = defineEmits(['update:view', 'add']);
 
-const { state, selectDevice } = useDevices();
+const { state, selectedDevice, selectDevice } = useDevices();
+
+// reka-ui 的 SelectValue 读取已注册选项的文本，选项未挂载时不会随设备改名刷新，这里直接取 store 中的名称
+const selectedName = computed(() => selectedDevice.value?.name ?? '');
 
 const navItems = [
   { id: 'devices', label: '投屏', icon: 'cast' },
@@ -62,7 +66,7 @@ function pickDevice(id) {
           aria-label="选择投屏手机"
           class="flex h-8 min-w-0 flex-1 items-center justify-between gap-1 rounded-lg border border-line bg-surface px-2 text-xs transition outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 disabled:pointer-events-none disabled:opacity-50 data-[placeholder]:text-muted"
         >
-          <SelectValue placeholder="暂无手机" />
+          <SelectValue placeholder="暂无手机">{{ selectedName || '暂无手机' }}</SelectValue>
           <SelectIcon as-child>
             <Icon icon="lucide:chevron-down" class="h-3.5 w-3.5 shrink-0 text-muted" />
           </SelectIcon>

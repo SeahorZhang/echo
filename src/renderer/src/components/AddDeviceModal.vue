@@ -11,9 +11,8 @@ import {
   DialogTitle,
 } from 'reka-ui';
 import { renderSVG } from 'uqr';
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useDevices } from '../stores/devices';
-import { toast } from '../composables/useToast';
 
 const props = defineProps({
   open: {
@@ -24,15 +23,21 @@ const props = defineProps({
 
 const emit = defineEmits(['close']);
 
-const { state, connectDiscovered } = useDevices();
+const { state, connectDiscovered, connectManual } = useDevices();
 
 const manualIp = ref('');
 const manualInput = ref(null);
 
-// 用 uqr 生成真实的配对二维码（透明底，颜色跟随文字色）
-const qrSvg = renderSVG('echo://connect?host=192.168.1.10&port=53621', { ecc: 'M' })
-  .replace('fill="white"', 'fill="none"')
-  .replace('fill="black"', 'fill="currentColor"');
+// 用 uqr 生成真实的配对二维码（内容来自主进程的本机局域网地址与端口）
+const qrSvg = computed(() => {
+  const qrText = state.info?.qrText;
+  if (!qrText) {
+    return '';
+  }
+  return renderSVG(qrText, { ecc: 'M' })
+    .replace('fill="white"', 'fill="none"')
+    .replace('fill="black"', 'fill="currentColor"');
+});
 
 const isAdded = (item) => state.devices.some((device) => device.name === item.name);
 
@@ -54,14 +59,11 @@ function connect(item) {
 }
 
 function submitManual() {
-  const ip = manualIp.value.trim();
-  if (!ip) {
-    toast('请输入手机 IP 地址');
+  if (connectManual(manualIp.value)) {
+    emit('close');
+  } else {
     manualInput.value?.focus();
-    return;
   }
-  emit('close');
-  connectDiscovered({ name: `手机 ${ip}`, os: 'Android 14', connection: 'wifi' });
 }
 </script>
 
@@ -111,21 +113,31 @@ function submitManual() {
             class="mt-4 flex items-center gap-4 rounded-xl border border-line bg-canvas/60 p-3.5"
           >
             <div
+              v-if="qrSvg"
               class="grid h-24 w-24 shrink-0 place-items-center rounded-xl bg-white p-1.5 text-[#16181d] [&>svg]:h-full [&>svg]:w-full"
               v-html="qrSvg"
             ></div>
+            <div
+              v-else
+              class="grid h-24 w-24 shrink-0 place-items-center rounded-xl border border-dashed border-line text-center text-[10px] leading-relaxed text-muted"
+            >
+              正在获取本机网络信息…
+            </div>
             <div class="min-w-0">
               <p class="text-xs font-semibold">扫码连接，开始投屏</p>
               <p class="mt-1 text-[11px] leading-relaxed text-muted">
-                在手机端打开想投屏的 App，点击「扫一扫」扫描左侧二维码，即可把 App
-                画面投屏到这台电脑。
+                用手机相机或浏览器扫描左侧二维码，打开 Echo 连接页后会自动连上这台电脑，无需安装
+                App。
+              </p>
+              <p v-if="state.info" class="mt-1 truncate font-mono text-[10px] text-muted/80">
+                {{ state.info.host }}:{{ state.info.webPort }}
               </p>
             </div>
           </div>
 
           <div class="mt-4">
             <p class="text-[11px] font-medium tracking-wide text-muted">同一局域网发现的手机</p>
-            <ul class="mt-2 space-y-2">
+            <ul v-if="state.discovered.length" class="mt-2 space-y-2">
               <li
                 v-for="item in state.discovered"
                 :key="item.id"
@@ -134,11 +146,8 @@ function submitManual() {
                 <div class="min-w-0">
                   <p class="truncate text-xs font-medium">{{ item.name }}</p>
                   <p class="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
-                    <Icon
-                      :icon="item.connection === 'usb' ? 'lucide:usb' : 'lucide:wifi'"
-                      class="h-3 w-3"
-                    />
-                    {{ item.os }} · {{ item.connection === 'usb' ? 'USB' : 'Wi-Fi' }}
+                    <Icon icon="lucide:wifi" class="h-3 w-3" />
+                    {{ item.os ? `${item.os} · ` : '' }}{{ item.host }}
                   </p>
                 </div>
                 <button
@@ -147,10 +156,16 @@ function submitManual() {
                   :disabled="isAdded(item)"
                   @click="connect(item)"
                 >
-                  {{ isAdded(item) ? '已投屏' : '投屏' }}
+                  {{ isAdded(item) ? '已连接' : '连接' }}
                 </button>
               </li>
             </ul>
+            <p
+              v-else
+              class="mt-2 rounded-xl border border-dashed border-line px-3 py-4 text-center text-[11px] leading-relaxed text-muted"
+            >
+              正在监听局域网广播…也可以用手机扫码，或手动输入 IP 连接
+            </p>
           </div>
 
           <div class="mt-4 flex gap-2">

@@ -12,7 +12,7 @@ defineProps({
 
 const { state, filteredApps, toggleApp } = useDevices();
 
-const isCasting = (device, app) => device.apps.some((item) => item.id === app.id);
+const isCasting = (device, app) => device.casting?.includes(app.id);
 </script>
 
 <template>
@@ -25,7 +25,7 @@ const isCasting = (device, app) => device.apps.some((item) => item.id === app.id
 
       <div class="flex shrink-0 items-center gap-3">
         <span class="text-[11px] text-muted">
-          已投屏 {{ device.apps.length }} 个 ·
+          已投屏 {{ device.casting.length }} 个 ·
           {{
             state.keyword.trim()
               ? `找到 ${filteredApps.length} 个 App`
@@ -46,7 +46,10 @@ const isCasting = (device, app) => device.apps.some((item) => item.id === app.id
       </div>
     </div>
 
-    <div v-if="filteredApps.length" class="mt-3 grid grid-cols-3 gap-2.5 min-[900px]:grid-cols-6">
+    <div
+      v-if="device.apps.length && filteredApps.length"
+      class="mt-3 grid grid-cols-3 gap-2.5 min-[900px]:grid-cols-6"
+    >
       <motion.button
         v-for="(app, index) in filteredApps"
         :key="app.id"
@@ -78,10 +81,19 @@ const isCasting = (device, app) => device.apps.some((item) => item.id === app.id
     </div>
 
     <div
-      v-else
+      v-else-if="device.apps.length"
       class="mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs text-muted"
     >
       没有找到与「{{ state.keyword.trim() }}」匹配的 App
+    </div>
+
+    <div
+      v-else
+      class="mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs leading-relaxed text-muted"
+    >
+      等待手机端提供已安装的 App 列表
+      <br />
+      手机完成连接后会自动上报，届时即可在这里点选要投屏的 App
     </div>
   </div>
 </template>

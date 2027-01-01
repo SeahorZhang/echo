@@ -1,6 +1,7 @@
 import { app, BrowserWindow, nativeImage, shell } from 'electron';
 import path from 'node:path';
 import iconPath from '../../src/assets/img/icon.png?asset';
+import { startConnection, stopConnection } from './connection/manager';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
 // 应用图标：开发模式下 Electron 默认显示自身图标，需显式设置 Dock / 窗口图标；
@@ -56,6 +57,7 @@ app.whenReady().then(() => {
 
   createWindow();
   initAutoUpdater();
+  startConnection();
 
   // macOS: re-create a window when the dock icon is clicked and no windows are open.
   app.on('activate', () => {
@@ -67,6 +69,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   disposeAutoUpdater();
+  stopConnection();
 });
 
 app.on('window-all-closed', () => {

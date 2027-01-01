@@ -19,4 +19,27 @@ contextBridge.exposeInMainWorld('echo', {
       return () => ipcRenderer.removeListener('updater:status', listener);
     },
   },
+  // 手机连接与投屏控制
+  connection: {
+    getInfo: () => ipcRenderer.invoke('connection:get-info'),
+    listDevices: () => ipcRenderer.invoke('devices:list'),
+    connect: (ip, port) => ipcRenderer.invoke('devices:connect', ip, port),
+    disconnect: (deviceId) => ipcRenderer.invoke('devices:disconnect', deviceId),
+    cast: (deviceId, appId, active) => ipcRenderer.invoke('devices:cast', deviceId, appId, active),
+    onDevices: (callback) => {
+      const listener = (_event, devices) => callback(devices);
+      ipcRenderer.on('connection:devices', listener);
+      return () => ipcRenderer.removeListener('connection:devices', listener);
+    },
+    onDiscovered: (callback) => {
+      const listener = (_event, devices) => callback(devices);
+      ipcRenderer.on('connection:discovered', listener);
+      return () => ipcRenderer.removeListener('connection:discovered', listener);
+    },
+    onError: (callback) => {
+      const listener = (_event, message) => callback(message);
+      ipcRenderer.on('connection:error', listener);
+      return () => ipcRenderer.removeListener('connection:error', listener);
+    },
+  },
 });
