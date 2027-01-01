@@ -41,7 +41,20 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      # 缓存 Android 34 平台与 build-tools，后续发布免去重复下载
+      - name: Cache Android SDK components
+        id: android-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-34
+            /usr/local/lib/android/sdk/build-tools/34.0.0
+          key: android-sdk-platform-34-buildtools-34.0.0
+          restore-keys: |
+            android-sdk-platform-34-
+
       - name: Install Android SDK components
+        if: steps.android-sdk-cache.outputs.cache-hit != 'true'
         run: sdkmanager --install "platforms;android-34" "build-tools;34.0.0"
 
       # release keystore 以 Base64 存入仓库 Secrets，构建前解码到临时目录（不进入工作区）
@@ -74,14 +87,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # 三个桌面平台并行构建（--publish never），只上传各自的安装包与 latest*.yml，由 publish job 统一发布
   release:
-    name: Build & publish (${{ matrix.platform }})
+    name: Build (${{ matrix.platform }})
     needs: android
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      # 各平台串行执行，避免同时创建同一个 GitHub Release 产生竞态
-      max-parallel: 1
       matrix:
         include:
           - os: macos-latest
@@ -105,13 +117,28 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # 缓存 Electron 与 electron-builder 的下载（Electron 二进制、NSIS / winCodeSign 等工具）
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
+
       # tag 必须与 package.json / AndroidManifest.xml 的版本号一致，避免发出错版本的包
       - name: Verify version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: node scripts/version.mjs check --tag "${{ github.ref_name }}"
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --prefer-offline
 
       # 用 android job 产出的 release 签名 APK 替换仓库里的本地调试签名 APK（extraResources 会携带它）
       - name: Remove bundled debug APK
@@ -127,11 +154,9 @@ jobs:
       - name: Build app
         run: pnpm build
 
-      - name: Build & publish
-        run: pnpm exec electron-builder --publish always --${{ matrix.platform }}
+      - name: Build platform artifacts
+        run: pnpm exec electron-builder --publish never --${{ matrix.platform }}
         env:
-          # Actions 内置令牌，无需手动配置；需要仓库 Settings → Actions → General 中 Workflow permissions 允许读写
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # macOS 代码签名与公证：在仓库 Secrets 中配置后自动生效；
           # 未配置时由 build/after-pack.mjs 补整包 ad-hoc 签名（首次运行仍需 xattr -cr）
           # CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -140,21 +165,55 @@ jobs:
           # APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-  # 所有桌面端平台发布完成后，把 release 签名的 APK 作为 Release 资产上传
-  upload-apk:
-    name: Upload APK to release
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.platform }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.blockmap
+            dist/*.AppImage
+            dist/*.deb
+            dist/latest*.yml
+          if-no-files-found: error
+          retention-days: 7
+
+  # 所有平台和 Android APK 构建完成后，由一个 job 统一创建 / 更新 GitHub Release，避免并发发布竞态
+  publish:
+    name: Publish GitHub Release
     needs: [android, release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download release-signed APK
+      - name: Download Android APK
         uses: actions/download-artifact@v8
         with:
           name: android-apk
-          path: apk
+          path: release-assets/apk
 
-      - name: Upload APK to GitHub Release
-        run: gh release upload "${{ github.ref_name }}" apk/EchoPhone-*.apk --clobber
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: release-assets/desktop
+          merge-multiple: true
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mapfile -d '' files < <(find release-assets -type f -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::没有可上传的发布产物"
+            exit 1
+          fi
+          printf '准备上传 %d 个发布文件：\n' "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
