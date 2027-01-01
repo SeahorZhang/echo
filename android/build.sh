@@ -56,6 +56,7 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/gen"
   -I "$PLATFORM_JAR" \
   --manifest "$ROOT/AndroidManifest.xml" \
   -R "$OUT/res.zip" \
+  -A "$ROOT/assets" \
   --java "$OUT/gen" \
   --min-sdk-version 24 \
   --target-sdk-version 29 \

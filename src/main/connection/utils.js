@@ -21,3 +21,26 @@ export function getLocalIp() {
   }
   return '127.0.0.1';
 }
+
+/**
+ * 取局域网 IPv4 广播地址：包含 255.255.255.255 与各网卡的子网定向广播地址。
+ * 部分路由器 / 手机 ROM 会丢弃全局广播，补充子网广播可提高发现成功率。
+ */
+export function getBroadcastAddresses() {
+  const result = new Set(['255.255.255.255']);
+  for (const addresses of Object.values(os.networkInterfaces())) {
+    for (const info of addresses ?? []) {
+      if (info.family !== 'IPv4' || info.internal || !info.netmask) {
+        continue;
+      }
+      const ip = info.address.split('.').map(Number);
+      const mask = info.netmask.split('.').map(Number);
+      if (ip.length !== 4 || mask.length !== 4 || [...ip, ...mask].some(Number.isNaN)) {
+        continue;
+      }
+      const broadcast = ip.map((part, index) => (part | (~mask[index] & 255)) & 255).join('.');
+      result.add(broadcast);
+    }
+  }
+  return [...result];
+}

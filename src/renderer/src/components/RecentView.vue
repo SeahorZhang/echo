@@ -60,9 +60,15 @@ const appNames = (item) =>
         <button
           type="button"
           class="btn-secondary h-7 px-2.5 text-[11px]"
+          :disabled="!!state.reconnecting[item.id ?? item.name]"
           @click="handleReconnect(item)"
         >
-          重新投屏
+          <Icon
+            v-if="state.reconnecting[item.id ?? item.name]"
+            icon="lucide:loader-circle"
+            class="h-3 w-3 animate-spin"
+          />
+          {{ state.reconnecting[item.id ?? item.name] ? '重连中…' : '重新投屏' }}
         </button>
       </li>
     </ul>

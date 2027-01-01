@@ -3,7 +3,9 @@ import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeMessage } from '../src/main/connection/protocol';
 
@@ -12,12 +14,14 @@ const harness = vi.hoisted(() => ({
   windows: [],
   handlers: new Map(),
   sent: [],
+  userData: '',
 }));
 
 vi.mock('electron', () => ({
   app: {
     getVersion: () => harness.version,
     getAppPath: () => process.cwd(),
+    getPath: (name) => (name === 'userData' ? harness.userData : process.cwd()),
   },
   BrowserWindow: {
     getAllWindows: () => harness.windows,
@@ -32,6 +36,22 @@ vi.mock('electron', () => ({
 import { startConnection, stopConnection } from '../src/main/connection/manager';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+const tlsDir = path.join(process.cwd(), 'src/main/connection/tls');
+const tlsKey = fs.readFileSync(path.join(tlsDir, 'server.key'));
+const tlsCert = fs.readFileSync(path.join(tlsDir, 'server.crt'));
+
+/** 模拟手机端作为 TLS 客户端的连接参数（固定校验桌面端内置自签证书） */
+function tlsClientOptions(port) {
+  return {
+    host: '127.0.0.1',
+    port,
+    key: tlsKey,
+    cert: tlsCert,
+    ca: tlsCert,
+    minVersion: 'TLSv1.2',
+    checkServerIdentity: () => undefined,
+  };
+}
 
 /** 取一个空闲端口 */
 function getFreePort() {
@@ -70,9 +90,18 @@ function invoke(channel, ...args) {
   return harness.handlers.get(channel)(null, ...args);
 }
 
+let pairingCode = '';
+
 function helloPayload(id, overrides = {}) {
+  const auth = {};
+  if ('token' in overrides) {
+    auth.token = overrides.token;
+  } else {
+    auth.pairingCode = 'pairingCode' in overrides ? overrides.pairingCode : pairingCode;
+  }
   return {
     type: 'hello',
+    ...auth,
     device: {
       id,
       name: 'Pixel 9',
@@ -96,7 +125,7 @@ function createTcpClient(port) {
   const messages = [];
   const waiters = [];
   let buffer = '';
-  const socket = net.connect(port, '127.0.0.1');
+  const socket = tls.connect(tlsClientOptions(port));
   // 服务端主动销毁会话（重连替换 / 断开）时客户端可能收到 ECONNRESET，测试中忽略
   socket.on('error', () => {});
   let closed = false;
@@ -180,6 +209,7 @@ beforeAll(async () => {
       send: (channel, payload) => harness.sent.push({ channel, payload }),
     },
   });
+  harness.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-test-'));
   const used = new Set();
   for (const key of ['tcp', 'phone', 'udp', 'web']) {
     let port;
@@ -203,12 +233,15 @@ beforeAll(async () => {
     '连接服务未启动',
   );
   await new Promise((resolve) => setTimeout(resolve, 200));
+  pairingCode = invoke('connection:get-info').pairingCode;
+  expect(pairingCode).toMatch(/^\d{6}$/);
 });
 
 afterAll(async () => {
   stopConnection();
   await new Promise((resolve) => setTimeout(resolve, 50));
   harness.windows.length = 0;
+  fs.rmSync(harness.userData, { recursive: true, force: true });
 });
 
 beforeEach(() => {
@@ -244,7 +277,9 @@ describe('TCP 入站会话', () => {
       type: 'welcome',
       desktop: { name: 'Echo', version: pkg.version },
       apkVersion: pkg.version,
+      token: expect.any(String),
     });
+    expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
 
     const devices = await waitFor(() => {
       const list = lastPush('connection:devices');
@@ -484,6 +519,173 @@ describe('投屏指令', () => {
   });
 });
 
+describe('配对码与会话令牌鉴权', () => {
+  it('未提供配对码 / 令牌时回复 auth-required 并断开，不建立会话', async () => {
+    const client = createTcpClient(ports.tcp);
+    client.send(helloPayload('unauth-1', { pairingCode: '' }));
+    const reply = await client.waitFor((message) => message.type === 'auth-required');
+    expect(reply.message).toContain('配对码');
+    await client.closed();
+    expect(invoke('devices:list').some((item) => item.id === 'unauth-1')).toBe(false);
+  });
+
+  it('配对码错误时拒绝并提示，随后用正确配对码可完成配对并拿到令牌', async () => {
+    const bad = createTcpClient(ports.tcp);
+    bad.send(
+      helloPayload('auth-1', { pairingCode: '000000' === pairingCode ? '111111' : '000000' }),
+    );
+    const rejected = await bad.waitFor((message) => message.type === 'auth-required');
+    expect(rejected.message).toContain('配对码错误');
+    await bad.closed();
+
+    const good = createTcpClient(ports.tcp);
+    good.send(helloPayload('auth-1'));
+    const welcome = await good.waitFor((message) => message.type === 'welcome');
+    expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+
+    // 令牌持久化到 userData，后续连接只需携带 token
+    const paired = JSON.parse(
+      fs.readFileSync(path.join(harness.userData, 'paired-devices.json'), 'utf8'),
+    );
+    expect(paired['auth-1']).toBe(welcome.token);
+
+    const again = createTcpClient(ports.tcp);
+    again.send(helloPayload('auth-1', { token: welcome.token }));
+    const second = await again.waitFor((message) => message.type === 'welcome');
+    expect(second.token).toBe(welcome.token);
+
+    // 错误令牌且无配对码时被拒绝
+    const wrong = createTcpClient(ports.tcp);
+    wrong.send(helloPayload('auth-1', { token: 'f'.repeat(48) }));
+    await wrong.waitFor((message) => message.type === 'auth-required');
+    await wrong.closed();
+
+    good.end();
+    again.end();
+  });
+});
+
+describe('图标按需传输与本地缓存', () => {
+  it('hello 不带图标时仅请求缺失图标，icon-data 增量推送并写入本地缓存', async () => {
+    const client = createTcpClient(ports.tcp);
+    client.send(
+      helloPayload('icon-1', {
+        apps: [
+          { id: 'com.x', name: '应用 X', iconVersion: '100' },
+          { id: 'com.y', name: '应用 Y', iconVersion: '200' },
+        ],
+      }),
+    );
+    await client.waitFor((message) => message.type === 'welcome');
+
+    // 桌面端本地无缓存：请求全部缺失图标
+    const request = await client.waitFor((message) => message.type === 'icon-request');
+    expect(request.apps.sort()).toEqual(['com.x', 'com.y']);
+
+    // 手机端分批返回图标；非法图标（非 data:image / 超限 / 未在列表中的 App）被忽略
+    const oversized = `data:image/png;base64,${'a'.repeat(256 * 1024)}`;
+    client.send({
+      type: 'icon-data',
+      icons: {
+        'com.x': 'data:image/png;base64,XXXX',
+        'com.y': 'http://example.com/y.png',
+        'com.z': 'data:image/png;base64,ZZZZ',
+        'com.w': oversized,
+      },
+    });
+    const pushed = await waitFor(() => {
+      const payload = lastPush('connection:icons');
+      return payload?.deviceId === 'icon-1' && payload.icons?.['com.x'] ? payload.icons : null;
+    });
+    expect(pushed).toEqual({ 'com.x': 'data:image/png;base64,XXXX' });
+    expect(invoke('connection:get-icons')['icon-1']).toEqual({
+      'com.x': 'data:image/png;base64,XXXX',
+    });
+
+    // 图标缓存写入 userData（防抖后落盘）
+    await waitFor(() => {
+      try {
+        const cache = JSON.parse(
+          fs.readFileSync(path.join(harness.userData, 'icon-cache.json'), 'utf8'),
+        );
+        return cache['icon-1']?.['com.x']?.icon === 'data:image/png;base64,XXXX';
+      } catch {
+        return false;
+      }
+    });
+
+    client.end();
+    await waitFor(() => !lastPush('connection:devices')?.some((item) => item.id === 'icon-1'));
+  });
+
+  it('已缓存且 iconVersion 未变化时不重复请求，版本变化只请求对应 App', async () => {
+    // 先完成一次配对并缓存图标
+    const first = createTcpClient(ports.tcp);
+    first.send(
+      helloPayload('icon-2', {
+        apps: [
+          { id: 'com.m', name: '应用 M', iconVersion: '1' },
+          { id: 'com.n', name: '应用 N', iconVersion: '2' },
+        ],
+      }),
+    );
+    const welcome = await first.waitFor((message) => message.type === 'welcome');
+    await first.waitFor((message) => message.type === 'icon-request');
+    first.send({
+      type: 'icon-data',
+      icons: {
+        'com.m': 'data:image/png;base64,MMMM',
+        'com.n': 'data:image/png;base64,NNNN',
+      },
+    });
+    await waitFor(
+      () =>
+        lastPush('connection:icons')?.deviceId === 'icon-2' &&
+        lastPush('connection:icons')?.icons?.['com.n'] === 'data:image/png;base64,NNNN',
+    );
+    first.end();
+    await waitFor(() => !lastPush('connection:devices')?.some((item) => item.id === 'icon-2'));
+
+    // 同一设备重连（token 免配对码），图标版本一致：不再发 icon-request
+    const second = createTcpClient(ports.tcp);
+    second.send(
+      helloPayload('icon-2', {
+        token: welcome.token,
+        apps: [
+          { id: 'com.m', name: '应用 M', iconVersion: '1' },
+          { id: 'com.n', name: '应用 N', iconVersion: '2' },
+        ],
+      }),
+    );
+    await second.waitFor((message) => message.type === 'welcome');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(second.messages.some((message) => message.type === 'icon-request')).toBe(false);
+    // 本地缓存的图标仍会同步给渲染层
+    const cachedPush = lastPush('connection:icons');
+    expect(cachedPush.deviceId).toBe('icon-2');
+    expect(cachedPush.icons).toEqual({
+      'com.m': 'data:image/png;base64,MMMM',
+      'com.n': 'data:image/png;base64,NNNN',
+    });
+
+    // 应用更新（iconVersion 变化）时只请求变化的 App
+    second.send({
+      type: 'apps',
+      apps: [
+        { id: 'com.m', name: '应用 M', iconVersion: '1' },
+        { id: 'com.n', name: '应用 N', iconVersion: '3' },
+      ],
+    });
+    const request = await second.waitFor(
+      (message) => message.type === 'icon-request' && message.apps.includes('com.n'),
+    );
+    expect(request.apps).toEqual(['com.n']);
+
+    second.end();
+    await waitFor(() => !lastPush('connection:devices')?.some((item) => item.id === 'icon-2'));
+  });
+});
+
 describe('HTTP 手机端网页与 APK 下载', () => {
   it('托管手机端网页、/api/info 与带版本号的 /app.apk', async () => {
     const page = await httpRequest(ports.web, '/');
@@ -502,6 +704,9 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     expect(pageHtml).toContain('id="tcpAddress"');
     expect(pageHtml).not.toContain('WebSocket');
     expect(pageHtml).not.toContain('/ws');
+    // 项目仅面向 Android 手机，页面不包含 iOS / iPhone 相关分支与文案
+    expect(pageHtml).not.toContain('iOS');
+    expect(pageHtml).not.toContain('iPhone');
     // 品牌区 Logo 与 favicon 统一使用项目图标（由 icon.svg 渲染）
     expect(pageHtml).toContain('<link rel="icon" type="image/png" href="/icon.png" />');
     expect(pageHtml).toContain('<img class="logo" src="/icon.png" alt="" />');
@@ -527,6 +732,8 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       apkName: `EchoPhone-${pkg.version}.apk`,
       apkVersion: pkg.version,
     });
+    // 配对码只通过桌面端界面展示，不能出现在未鉴权的 HTTP 信息接口中
+    expect(info).not.toHaveProperty('pairingCode');
     const apkRes = await httpRequest(ports.web, '/app.apk');
     expect(apkRes.status).toBe(200);
     expect(apkRes.headers['content-type']).toBe('application/vnd.android.package-archive');
@@ -594,14 +801,16 @@ describe('UDP 局域网发现', () => {
 
 describe('主动连接手机（devices:connect）', () => {
   it('连入手机监听端口并完成握手，设备 port 为手机监听端口', async () => {
-    const server = net.createServer();
     let serverSocket = null;
-    server.on('connection', (socket) => {
-      serverSocket = socket;
-      socket.write(
-        encodeMessage(helloPayload('outbound-1', { device: { name: 'Outbound Phone' } })),
-      );
-    });
+    const server = tls.createServer(
+      { key: tlsKey, cert: tlsCert, minVersion: 'TLSv1.2' },
+      (socket) => {
+        serverSocket = socket;
+        socket.write(
+          encodeMessage(helloPayload('outbound-1', { device: { name: 'Outbound Phone' } })),
+        );
+      },
+    );
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const phonePort = server.address().port;
 

@@ -1,0 +1,63 @@
+// @vitest-environment node
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+
+// 安全、重连与 Android 兼容性相关配置 / 实现的回归校验
+describe('安全与 Android 兼容性配置', () => {
+  it('内置 TLS 证书、Android 密钥库与打包资源齐全', () => {
+    for (const file of [
+      'src/main/connection/tls/server.crt',
+      'src/main/connection/tls/server.key',
+      'android/assets/echo-tls.crt',
+      'android/assets/echo-tls.p12',
+    ]) {
+      expect(fs.existsSync(path.join(root, file))).toBe(true);
+      expect(fs.statSync(path.join(root, file)).size).toBeGreaterThan(0);
+    }
+    const builder = read('electron-builder.yml');
+    expect(builder).toContain('from: src/main/connection/tls');
+    expect(builder).toContain('to: tls');
+    const buildScript = read('android/build.sh');
+    expect(buildScript).toContain('-A "$ROOT/assets"');
+  });
+
+  it('Android 清单放开横竖屏并声明组播锁权限', () => {
+    const manifest = read('android/AndroidManifest.xml');
+    expect(manifest).toContain('android.permission.CHANGE_WIFI_MULTICAST_STATE');
+    expect(manifest).toContain(
+      'android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"',
+    );
+    expect(manifest).not.toContain('android:screenOrientation="portrait"');
+  });
+
+  it('Android 实现包含 TLS、配对令牌、图标按需传输、指数退避与刘海屏适配', () => {
+    const java = read('android/src/com/echo/phone/MainActivity.java');
+    expect(java).toContain('SSLContext.getInstance("TLS")');
+    expect(java).toContain('echo-tls.p12');
+    expect(java).toContain('"auth-required".equals(type)');
+    expect(java).toContain('"icon-request".equals(type)');
+    expect(java).toContain('"icon-data"');
+    expect(java).toContain('PREF_TOKEN');
+    expect(java).toContain('scheduleReconnect()');
+    expect(java).toContain('reconnectAttempt');
+    expect(java).toContain('MulticastLock');
+    expect(java).toContain('echo-phone');
+    expect(java).toContain('getDisplayCutout()');
+    expect(java).toContain('onConfigurationChanged');
+  });
+
+  it('模拟手机脚本使用 TLS 并支持配对码 / 令牌与图标按需响应', () => {
+    const script = read('scripts/mock-phone.mjs');
+    expect(script).toContain('tls.createServer');
+    expect(script).toContain('tls.connect');
+    expect(script).toContain('pairingCode');
+    expect(script).toContain('icon-request');
+    expect(script).toContain('icon-data');
+    expect(script).toContain('auth-required');
+  });
+});

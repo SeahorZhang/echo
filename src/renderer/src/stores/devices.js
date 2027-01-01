@@ -12,8 +12,10 @@ const state = reactive({
   discovered: [],
   // 最近投屏记录（仅前端本地）
   recent: [],
-  // 手机上报的应用图标：deviceId -> { appId: dataUrl }（单独通道，不随设备列表刷新）
+  // 手机上报的应用图标：deviceId -> { appId: dataUrl }（单独通道，增量合并，不随设备列表刷新）
   icons: {},
+  // 正在由桌面端重新连接的最近投屏记录：key -> true（界面显示「重连中…」）
+  reconnecting: {},
   selectedId: null,
   keyword: '',
   // 本机连接服务信息（host / 端口 / 二维码内容）
@@ -24,6 +26,38 @@ const state = reactive({
 // 使用稳定设备 ID（Android 为 android-<ANDROID_ID>），
 // 设备改名后仍能匹配并恢复投屏
 const pendingCast = new Map();
+// 「重连中」超时定时器：key -> timer
+const reconnectTimers = new Map();
+
+function clearReconnecting(key) {
+  if (!key || !(key in state.reconnecting)) {
+    return;
+  }
+  delete state.reconnecting[key];
+  const timer = reconnectTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    reconnectTimers.delete(key);
+  }
+}
+
+function markReconnecting(key, name) {
+  state.reconnecting[key] = true;
+  const existing = reconnectTimers.get(key);
+  if (existing) {
+    clearTimeout(existing);
+  }
+  reconnectTimers.set(
+    key,
+    setTimeout(() => {
+      if (state.reconnecting[key]) {
+        delete state.reconnecting[key];
+        reconnectTimers.delete(key);
+        toast(`重新连接 ${name} 超时，请确认手机端 App 已打开`);
+      }
+    }, 8000),
+  );
+}
 
 /** 应用主进程推送的设备列表，并处理增删的 UI 反馈 */
 function syncDevices(next) {
@@ -61,6 +95,12 @@ function syncDevices(next) {
       }
     }
     toast(`${device.name} 已连接，请选择要投屏的 App`);
+  }
+
+  for (const device of next) {
+    // 重连目标已上线：清除「重连中」状态（兼容按设备 ID 与按名称记录的键）
+    clearReconnecting(device.id);
+    clearReconnecting(device.name);
   }
 
   state.devices = next.map((device) => ({
@@ -103,10 +143,12 @@ if (connection) {
       return;
     }
     const icons = payload.icons ?? {};
-    state.icons[deviceId] = icons;
+    // 主进程按需传输图标（只推送新增 / 变化项），这里按设备合并
+    const merged = { ...(state.icons[deviceId] ?? {}), ...icons };
+    state.icons[deviceId] = merged;
     const device = state.devices.find((item) => item.id === deviceId);
     if (device) {
-      device.apps = device.apps.map((app) => ({ ...app, icon: icons[app.id] ?? null }));
+      device.apps = device.apps.map((app) => ({ ...app, icon: merged[app.id] ?? null }));
     }
   });
   // 状态增量更新：只改对应设备的少量字段，不重建设备与 App 列表
@@ -129,7 +171,13 @@ if (connection) {
   connection.onDiscovered((devices) => {
     state.discovered = devices ?? [];
   });
-  connection.onError((message) => toast(message ?? '连接服务异常'));
+  connection.onError((message) => {
+    // 连接失败时结束「重连中」状态（具体错误原因仍由 toast 提示）
+    for (const key of Object.keys(state.reconnecting)) {
+      clearReconnecting(key);
+    }
+    toast(message ?? '连接服务异常');
+  });
 }
 
 // 当前选中的投屏手机
@@ -269,8 +317,12 @@ function reconnect(item) {
     pendingCast.set(item.id, appIds);
   }
   const port = item.port || 53620;
+  markReconnecting(item.id ?? item.name, item.name);
   toast(`正在重新连接 ${item.name}…`);
-  connection.connect(item.host, port).catch(() => toast(`无法连接到 ${item.host}`));
+  connection.connect(item.host, port).catch(() => {
+    clearReconnecting(item.id ?? item.name);
+    toast(`无法连接到 ${item.host}`);
+  });
 }
 
 export function useDevices() {

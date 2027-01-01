@@ -1,29 +1,38 @@
 package com.echo.phone;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -40,23 +49,44 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * Echo 手机端（Android）：
@@ -76,6 +106,11 @@ public class MainActivity extends Activity {
     private static final int MUTED = 0xFF6B7382;
     private static final int CANVAS = 0xFFF5F6F8;
     private static final int LINE = 0xFFE3E6EC;
+    private static final String PREFS_NAME = "echo_pairing";
+    private static final String PREF_TOKEN = "session_token";
+    private static final String TLS_STORE_PASSWORD = "echo-tls";
+    private static final int ICON_BATCH_COUNT = 20;
+    private static final int ICON_BATCH_BYTES = 200 * 1024;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object sendLock = new Object();
@@ -87,18 +122,29 @@ public class MainActivity extends Activity {
     private String resolution;
     // 当前安装的 App 版本号（取自 AndroidManifest versionName），用于界面展示与检查更新
     private String appVersion = "";
+    // 配对成功后桌面端签发的会话令牌（持久化在 SharedPreferences，后续连接免配对码）
+    private String sessionToken = "";
+    private volatile boolean authRequired = false;
+    private volatile String authMessage = "";
 
     private volatile boolean running = true;
     private volatile List<AppEntry> installedApps = new ArrayList<AppEntry>();
     private volatile Socket socketRef;
     private volatile DatagramSocket udpRef;
-    private volatile ServerSocket phoneServerRef;
+    private volatile SSLServerSocket phoneServerRef;
     private volatile BufferedWriter writer;
     private volatile String connectedHost;
     private volatile int connectedPort;
     private volatile long lastConnectAttempt;
     private volatile String desktopName = "";
     private volatile int latencyMs = -1;
+    private volatile SSLContext sslContext;
+    private volatile WifiManager.MulticastLock multicastLock;
+    // 最近一次连接目标与重连退避状态
+    private volatile String lastHost = "";
+    private volatile int lastPort = DESKTOP_TCP_PORT;
+    private volatile int reconnectAttempt = 0;
+    private volatile Runnable pendingReconnect;
 
     private TextView statusText;
     private TextView detailText;
@@ -106,7 +152,14 @@ public class MainActivity extends Activity {
     private TextView updateText;
     private TextView appsTitle;
     private EditText ipInput;
+    private EditText pairingInput;
     private AppAdapter adapter;
+    private LinearLayout rootView;
+    // 旋转 / 重建界面时保留的界面状态
+    private String statusValue = "正在搜索电脑…";
+    private String manualIpValue = "";
+    private String pairingCodeValue = "";
+    private String updateMessage = "";
     // 有新版本时可点击的 APK 下载地址
     private volatile String updateUrl = "";
 
@@ -114,6 +167,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setupSystemBars();
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        sessionToken = prefs.getString(PREF_TOKEN, "");
 
         String androidId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         if (TextUtils.isEmpty(androidId)) {
@@ -130,9 +187,14 @@ public class MainActivity extends Activity {
             appVersion = "";
         }
 
-        DisplayMetrics metrics = new DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
-        resolution = metrics.widthPixels + " × " + metrics.heightPixels;
+        updateResolution();
+
+        try {
+            sslContext = buildSslContext();
+        } catch (Exception e) {
+            sslContext = null;
+            postStatus("TLS 初始化失败，无法建立安全连接");
+        }
 
         setContentView(buildContentView());
 
@@ -160,6 +222,52 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void updateResolution() {
+        DisplayMetrics metrics = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
+        resolution = metrics.widthPixels + " × " + metrics.heightPixels;
+    }
+
+    /** 状态栏 / 导航栏配色与刘海屏（挖孔屏）适配：允许内容延伸至短边刘海区域，由 insets 补足内边距 */
+    private void setupSystemBars() {
+        getWindow().setStatusBarColor(CANVAS);
+        getWindow().setNavigationBarColor(CANVAS);
+        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= 26) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        getWindow().getDecorView().setSystemUiVisibility(flags);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams params = getWindow().getAttributes();
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(params);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // 横竖屏切换时不重建 Activity（保持连接与线程），仅按新方向重建界面并恢复状态
+        updateResolution();
+        setContentView(buildContentView());
+        if (adapter != null) {
+            adapter.setItems(installedApps);
+        }
+        if (appsTitle != null) {
+            appsTitle.setText("手机上的 App（" + installedApps.size() + "）");
+        }
+        if (statusText != null) {
+            statusText.setText(statusValue);
+        }
+        if (updateText != null && !TextUtils.isEmpty(updateMessage)) {
+            updateText.setText(updateMessage);
+            updateText.setVisibility(View.VISIBLE);
+        }
+        renderCasting();
+        renderDetail();
+    }
+
     // ---------------------------------------------------------------- UI
 
     private int dp(int value) {
@@ -180,10 +288,17 @@ public class MainActivity extends Activity {
     }
 
     private View buildContentView() {
+        if (ipInput != null) {
+            manualIpValue = ipInput.getText().toString();
+        }
+        if (pairingInput != null) {
+            pairingCodeValue = pairingInput.getText().toString();
+        }
+
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(CANVAS);
-        root.setPadding(dp(16), dp(18), dp(16), dp(12));
+        boolean landscape =
+                getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
 
         // 标题
         LinearLayout header = new LinearLayout(this);
@@ -203,6 +318,7 @@ public class MainActivity extends Activity {
         appName.setText("Echo 手机端");
         appName.setTextColor(TEXT);
         appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        appName.setSingleLine(true);
         appName.getPaint().setFakeBoldText(true);
         TextView appSub = new TextView(this);
         appSub.setText(TextUtils.isEmpty(appVersion)
@@ -210,6 +326,8 @@ public class MainActivity extends Activity {
                 : "v" + appVersion + " · 将手机上的 App 列表同步到电脑");
         appSub.setTextColor(MUTED);
         appSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        appSub.setSingleLine(true);
+        appSub.setEllipsize(TextUtils.TruncateAt.END);
         titles.addView(appName);
         titles.addView(appSub);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -236,7 +354,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         upgradeParams.leftMargin = dp(8);
         header.addView(upgradeButton, upgradeParams);
-        root.addView(header);
 
         // 状态卡片
         LinearLayout statusCard = new LinearLayout(this);
@@ -248,7 +365,7 @@ public class MainActivity extends Activity {
         cardParams.topMargin = dp(14);
 
         statusText = new TextView(this);
-        statusText.setText("正在搜索电脑…");
+        statusText.setText(statusValue);
         statusText.setTextColor(TEXT);
         statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         statusText.getPaint().setFakeBoldText(true);
@@ -285,7 +402,6 @@ public class MainActivity extends Activity {
             }
         });
         statusCard.addView(updateText);
-        root.addView(statusCard, cardParams);
 
         // 手动连接
         LinearLayout connectRow = new LinearLayout(this);
@@ -303,6 +419,7 @@ public class MainActivity extends Activity {
         ipInput.setSingleLine(true);
         ipInput.setBackground(rounded(Color.WHITE, 10, LINE));
         ipInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+        ipInput.setText(manualIpValue);
         connectRow.addView(ipInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button connectButton = new Button(this);
@@ -317,14 +434,52 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 String ip = ipInput.getText().toString().trim();
                 if (TextUtils.isEmpty(ip)) {
+                    // 自动发现 / 电脑主动连入后输入配对码重试时，无需再次填写 IP
+                    ip = lastHost;
+                }
+                if (TextUtils.isEmpty(ip)) {
                     Toast.makeText(MainActivity.this, "请输入电脑 IP 地址", Toast.LENGTH_SHORT).show();
                     return;
                 }
+                manualIpValue = ip;
+                authRequired = false;
+                reconnectAttempt = 0;
+                cancelPendingReconnect();
                 connectTo(ip, DESKTOP_TCP_PORT, false);
             }
         });
         connectRow.addView(connectButton, btnParams);
-        root.addView(connectRow, rowParams);
+
+        // 配对码：首次连接时输入电脑端「添加手机」弹窗中显示的 6 位配对码，配对后自动保存令牌
+        LinearLayout pairingRow = new LinearLayout(this);
+        pairingRow.setOrientation(LinearLayout.HORIZONTAL);
+        pairingRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams pairingParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pairingParams.topMargin = dp(8);
+
+        TextView pairingLabel = new TextView(this);
+        pairingLabel.setText("配对码");
+        pairingLabel.setTextColor(MUTED);
+        pairingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        pairingRow.addView(pairingLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        pairingInput = new EditText(this);
+        pairingInput.setHint("首次连接输入电脑端 6 位配对码");
+        pairingInput.setHintTextColor(0xFF9AA1AE);
+        pairingInput.setTextColor(TEXT);
+        pairingInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        pairingInput.setSingleLine(true);
+        pairingInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        pairingInput.setFilters(new InputFilter[] { new InputFilter.LengthFilter(6) });
+        pairingInput.setBackground(rounded(Color.WHITE, 10, LINE));
+        pairingInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+        pairingInput.setText(pairingCodeValue);
+        LinearLayout.LayoutParams pairingInputParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pairingInputParams.leftMargin = dp(8);
+        pairingRow.addView(pairingInput, pairingInputParams);
 
         // App 列表标题
         appsTitle = new TextView(this);
@@ -332,7 +487,6 @@ public class MainActivity extends Activity {
         appsTitle.setTextColor(MUTED);
         appsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         appsTitle.setPadding(dp(2), dp(14), 0, dp(6));
-        root.addView(appsTitle);
 
         // App 列表
         ListView listView = new ListView(this);
@@ -341,10 +495,68 @@ public class MainActivity extends Activity {
         listView.setClipToPadding(false);
         adapter = new AppAdapter();
         listView.setAdapter(adapter);
-        root.addView(listView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        if (landscape) {
+            // 横屏：左右两栏，左侧为状态与连接操作，右侧为应用列表，避免纵向空间不足
+            root.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout left = new LinearLayout(this);
+            left.setOrientation(LinearLayout.VERTICAL);
+            left.addView(header);
+            left.addView(statusCard, cardParams);
+            left.addView(connectRow, rowParams);
+            left.addView(pairingRow, pairingParams);
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            right.setPadding(dp(14), 0, 0, 0);
+            right.addView(appsTitle);
+            right.addView(listView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.addView(header);
+            root.addView(statusCard, cardParams);
+            root.addView(connectRow, rowParams);
+            root.addView(pairingRow, pairingParams);
+            root.addView(appsTitle);
+            root.addView(listView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
+
+        applyWindowInsets(root);
+        rootView = root;
         return root;
+    }
+
+    /** 适配状态栏、导航栏与刘海屏安全区：在基础内边距上叠加系统栏与挖孔安全区 */
+    private void applyWindowInsets(final View root) {
+        final int baseLeft = dp(16);
+        final int baseTop = dp(18);
+        final int baseRight = dp(16);
+        final int baseBottom = dp(12);
+        root.setPadding(baseLeft, baseTop, baseRight, baseBottom);
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                int left = insets.getSystemWindowInsetLeft();
+                int top = insets.getSystemWindowInsetTop();
+                int right = insets.getSystemWindowInsetRight();
+                int bottom = insets.getSystemWindowInsetBottom();
+                if (Build.VERSION.SDK_INT >= 28) {
+                    DisplayCutout cutout = insets.getDisplayCutout();
+                    if (cutout != null) {
+                        left = Math.max(left, cutout.getSafeInsetLeft());
+                        top = Math.max(top, cutout.getSafeInsetTop());
+                        right = Math.max(right, cutout.getSafeInsetRight());
+                        bottom = Math.max(bottom, cutout.getSafeInsetBottom());
+                    }
+                }
+                view.setPadding(baseLeft + left, baseTop + top, baseRight + right, baseBottom + bottom);
+                return insets;
+            }
+        });
+        root.requestApplyInsets();
     }
 
     // ---------------------------------------------------------------- 已安装应用
@@ -352,8 +564,11 @@ public class MainActivity extends Activity {
     static class AppEntry {
         String label;
         String pkg;
+        // 应用图标版本（PackageInfo.lastUpdateTime），桌面端据此判断本地缓存是否仍有效
+        long iconVersion;
+        // 仅用于本机列表展示，按需加载
         Drawable drawable;
-        // 应用图标的 PNG data URL（随 hello / apps 上报给电脑端显示）
+        // 应用图标的 PNG data URL（按需生成并缓存到本机 cacheDir/icons）
         String iconData;
     }
 
@@ -399,12 +614,11 @@ public class MainActivity extends Activity {
             CharSequence label = info.loadLabel(pm);
             entry.label = TextUtils.isEmpty(label) ? pkg : label.toString().trim();
             try {
-                entry.drawable = info.loadIcon(pm);
-                entry.iconData = drawableToDataUrl(entry.drawable);
+                entry.iconVersion = pm.getPackageInfo(pkg, 0).lastUpdateTime;
             } catch (Exception ignored) {
-                entry.drawable = null;
-                entry.iconData = null;
+                entry.iconVersion = 0;
             }
+            // 图标不再在启动时全量加载 / 编码，仅在列表展示或电脑端请求时按需读取
             result.add(entry);
         }
         Collections.sort(result, new Comparator<AppEntry>() {
@@ -413,7 +627,115 @@ public class MainActivity extends Activity {
                 return a.label.compareToIgnoreCase(b.label);
             }
         });
+        pruneIconCache(result);
         return result;
+    }
+
+    private File iconCacheDir() {
+        File dir = new File(getCacheDir(), "icons");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private String iconCacheName(AppEntry entry) {
+        return entry.pkg.replaceAll("[^a-zA-Z0-9._-]", "_") + "-" + entry.iconVersion + ".png";
+    }
+
+    /** 清理已卸载或已更新版本遗留的图标缓存文件 */
+    private void pruneIconCache(List<AppEntry> apps) {
+        try {
+            Set<String> expected = new HashSet<String>();
+            for (AppEntry app : apps) {
+                expected.add(iconCacheName(app));
+            }
+            File[] files = iconCacheDir().listFiles();
+            if (files == null) {
+                return;
+            }
+            for (File file : files) {
+                if (file.isFile() && !expected.contains(file.getName())) {
+                    file.delete();
+                }
+            }
+        } catch (Exception ignored) {
+            // 缓存清理失败不影响功能
+        }
+    }
+
+    private static byte[] readFileBytes(File file) throws IOException {
+        FileInputStream input = new FileInputStream(file);
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } finally {
+            try {
+                input.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void writeFileBytes(File file, byte[] bytes) {
+        FileOutputStream output = null;
+        try {
+            output = new FileOutputStream(file);
+            output.write(bytes);
+        } catch (Exception ignored) {
+            // 写缓存失败时下次重新生成
+        } finally {
+            if (output != null) {
+                try {
+                    output.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /** 按需获取应用图标 data URL：内存缓存 -> 本机磁盘缓存 -> 实时绘制并写入磁盘缓存 */
+    private String getIconData(AppEntry entry) {
+        if (entry.iconData != null) {
+            return entry.iconData;
+        }
+        File file = new File(iconCacheDir(), iconCacheName(entry));
+        try {
+            if (file.isFile() && file.length() > 0) {
+                byte[] bytes = readFileBytes(file);
+                entry.iconData = "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+                return entry.iconData;
+            }
+        } catch (Exception ignored) {
+            // 缓存不可读时重新生成
+        }
+        try {
+            Drawable drawable = entry.drawable != null
+                    ? entry.drawable
+                    : getPackageManager().getApplicationIcon(entry.pkg);
+            entry.drawable = drawable;
+            String data = drawableToDataUrl(drawable);
+            if (data != null) {
+                entry.iconData = data;
+                int comma = data.indexOf(',');
+                if (comma > 0) {
+                    try {
+                        byte[] bytes = Base64.decode(data.substring(comma + 1), Base64.DEFAULT);
+                        writeFileBytes(file, bytes);
+                    } catch (Exception ignored) {
+                        // 写磁盘缓存失败不影响本次返回
+                    }
+                }
+            }
+            return data;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     class AppAdapter extends BaseAdapter {
@@ -453,6 +775,13 @@ public class MainActivity extends Activity {
             row.setPadding(dp(12), dp(9), dp(12), dp(9));
 
             ImageView icon = new ImageView(MainActivity.this);
+            if (entry.drawable == null) {
+                try {
+                    entry.drawable = getPackageManager().getApplicationIcon(entry.pkg);
+                } catch (Exception ignored) {
+                    // 无图标时留空
+                }
+            }
             if (entry.drawable != null) {
                 icon.setImageDrawable(entry.drawable);
             }
@@ -487,50 +816,228 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------------------------------------------------------- 安全（TLS 与配对）
+
+    /**
+     * 构建 TLS 上下文：使用打包在 assets 中的自签证书与 PKCS12 私钥（与桌面端一致），
+     * 客户端 / 服务端均固定校验同一证书，防止局域网内明文窃听与中间人替换。
+     */
+    private SSLContext buildSslContext() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        InputStream keyInput = getAssets().open("echo-tls.p12");
+        try {
+            keyStore.load(keyInput, TLS_STORE_PASSWORD.toCharArray());
+        } finally {
+            keyInput.close();
+        }
+        KeyManagerFactory keyManagerFactory =
+                KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keyManagerFactory.init(keyStore, TLS_STORE_PASSWORD.toCharArray());
+
+        CertificateFactory certificateFactory = CertificateFactory.getInstance("X.509");
+        InputStream certInput = getAssets().open("echo-tls.crt");
+        final X509Certificate pinned;
+        try {
+            pinned = (X509Certificate) certificateFactory.generateCertificate(certInput);
+        } finally {
+            certInput.close();
+        }
+        final byte[] pinnedEncoded = pinned.getEncoded();
+        TrustManager[] trustManagers = new TrustManager[] {
+                new X509TrustManager() {
+                    @Override
+                    public void checkClientTrusted(X509Certificate[] chain, String authType)
+                            throws CertificateException {
+                        checkPinned(chain, pinnedEncoded);
+                    }
+
+                    @Override
+                    public void checkServerTrusted(X509Certificate[] chain, String authType)
+                            throws CertificateException {
+                        checkPinned(chain, pinnedEncoded);
+                    }
+
+                    @Override
+                    public X509Certificate[] getAcceptedIssuers() {
+                        return new X509Certificate[] { pinned };
+                    }
+                }
+        };
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keyManagerFactory.getKeyManagers(), trustManagers, null);
+        return context;
+    }
+
+    private static void checkPinned(X509Certificate[] chain, byte[] pinnedEncoded)
+            throws CertificateException {
+        if (chain == null || chain.length == 0) {
+            throw new CertificateException("缺少服务端证书");
+        }
+        try {
+            if (!Arrays.equals(chain[0].getEncoded(), pinnedEncoded)) {
+                throw new CertificateException("证书与内置证书不匹配");
+            }
+        } catch (CertificateEncodingException e) {
+            throw new CertificateException(e);
+        }
+    }
+
+    private void saveSessionToken(String token) {
+        sessionToken = token;
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_TOKEN, token)
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void clearSessionToken() {
+        sessionToken = "";
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(PREF_TOKEN)
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---------------------------------------------------------------- 网络
 
     private void startUdpDiscovery() {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                try {
-                    DatagramSocket udp = new DatagramSocket(null);
-                    udp.setReuseAddress(true);
-                    udp.setBroadcast(true);
-                    udp.bind(new InetSocketAddress(DISCOVERY_UDP_PORT));
-                    udpRef = udp;
-                    byte[] buffer = new byte[2048];
-                    while (running) {
-                        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-                        udp.receive(packet);
-                        String text = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8).trim();
+                while (running) {
+                    DatagramSocket udp = null;
+                    WifiManager.MulticastLock lock = null;
+                    try {
+                        // 部分厂商 ROM 默认丢弃局域网广播 / 组播，持有 MulticastLock 可提高接收成功率
                         try {
-                            JSONObject message = new JSONObject(text);
-                            if ("echo-host".equals(message.optString("type"))) {
-                                String host = message.optString("host");
-                                int port = message.optInt("port", DESKTOP_TCP_PORT);
-                                if (!TextUtils.isEmpty(host)) {
-                                    connectTo(host, port, true);
-                                }
+                            WifiManager wifi = (WifiManager) getApplicationContext()
+                                    .getSystemService(Context.WIFI_SERVICE);
+                            if (wifi != null) {
+                                lock = wifi.createMulticastLock("echo-discovery");
+                                lock.setReferenceCounted(false);
+                                lock.acquire();
+                                multicastLock = lock;
                             }
                         } catch (Exception ignored) {
-                            // 忽略非本协议广播
+                        }
+                        udp = new DatagramSocket(null);
+                        udp.setReuseAddress(true);
+                        udp.setBroadcast(true);
+                        udp.bind(new InetSocketAddress(DISCOVERY_UDP_PORT));
+                        udp.setSoTimeout(1000);
+                        udpRef = udp;
+                        byte[] buffer = new byte[2048];
+                        long lastAnnounce = 0;
+                        while (running) {
+                            long now = System.currentTimeMillis();
+                            if (now - lastAnnounce >= 3000) {
+                                announcePhone(udp);
+                                lastAnnounce = now;
+                            }
+                            try {
+                                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                                udp.receive(packet);
+                                String text = new String(packet.getData(), 0, packet.getLength(),
+                                        StandardCharsets.UTF_8).trim();
+                                try {
+                                    JSONObject message = new JSONObject(text);
+                                    if ("echo-host".equals(message.optString("type"))) {
+                                        String host = message.optString("host");
+                                        int port = message.optInt("port", DESKTOP_TCP_PORT);
+                                        if (!TextUtils.isEmpty(host)) {
+                                            connectTo(host, port, true);
+                                        }
+                                    }
+                                } catch (Exception ignored) {
+                                    // 忽略非本协议广播
+                                }
+                            } catch (SocketTimeoutException timeout) {
+                                // 超时仅用于周期广播与检查 running
+                            }
+                        }
+                    } catch (Exception e) {
+                        if (running) {
+                            postStatus("局域网自动发现不可用，请手动输入电脑 IP");
+                        }
+                        try {
+                            Thread.sleep(3000);
+                        } catch (InterruptedException ignored) {
+                            break;
+                        }
+                    } finally {
+                        if (udp != null) {
+                            try {
+                                udp.close();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (lock != null) {
+                            try {
+                                lock.release();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (multicastLock == lock) {
+                            multicastLock = null;
                         }
                     }
-                } catch (Exception e) {
-                    postStatus("局域网自动发现不可用，请手动输入电脑 IP");
                 }
             }
         }).start();
     }
 
-    /** 监听 53620：接受电脑端主动连入（手动 IP / 重新投屏），复用同一套协议处理 */
+    /** 周期广播 echo-phone：即使手机收不到电脑广播，电脑端也能在局域网列表中发现并主动连入 */
+    private void announcePhone(DatagramSocket udp) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("type", "echo-phone");
+            payload.put("id", deviceId);
+            payload.put("name", deviceName);
+            payload.put("os", deviceOs);
+            payload.put("port", PHONE_LISTEN_PORT);
+            byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try {
+                udp.send(new DatagramPacket(data, data.length,
+                        java.net.InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT));
+            } catch (Exception ignored) {
+            }
+            try {
+                for (NetworkInterface iface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (!iface.isUp() || iface.isLoopback()) {
+                        continue;
+                    }
+                    for (InterfaceAddress address : iface.getInterfaceAddresses()) {
+                        if (address.getBroadcast() != null) {
+                            udp.send(new DatagramPacket(data, data.length,
+                                    address.getBroadcast(), DISCOVERY_UDP_PORT));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // 子网广播不可用时仅使用全局广播
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 监听 53620（TLS）：接受电脑端主动连入（手动 IP / 重新投屏），复用同一套协议处理 */
     private void startPhoneServer() {
+        if (sslContext == null) {
+            postStatus("TLS 初始化失败，无法监听电脑连接");
+            return;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    ServerSocket server = new ServerSocket();
+                    SSLServerSocket server = (SSLServerSocket) sslContext.getServerSocketFactory()
+                            .createServerSocket();
                     server.setReuseAddress(true);
                     server.bind(new InetSocketAddress(PHONE_LISTEN_PORT));
                     phoneServerRef = server;
@@ -543,12 +1050,29 @@ public class MainActivity extends Activity {
                         new Thread(new Runnable() {
                             @Override
                             public void run() {
+                                try {
+                                    SSLSocket sslSocket = (SSLSocket) socket;
+                                    sslSocket.setUseClientMode(false);
+                                    sslSocket.startHandshake();
+                                } catch (Exception e) {
+                                    try {
+                                        socket.close();
+                                    } catch (Exception ignored) {
+                                    }
+                                    return;
+                                }
                                 synchronized (MainActivity.this) {
                                     // 电脑主动连入时替换旧会话，保证手动连接 / 重新投屏始终生效
                                     closeSocket();
                                     socketRef = socket;
                                     connectedHost = remote;
                                     connectedPort = PHONE_LISTEN_PORT;
+                                    // 下次主动重连应连桌面端 TCP 53621，而不是手机自身监听端口
+                                    lastHost = remote;
+                                    lastPort = DESKTOP_TCP_PORT;
+                                    authRequired = false;
+                                    reconnectAttempt = 0;
+                                    cancelPendingReconnect();
                                     try {
                                         writer = new BufferedWriter(new OutputStreamWriter(
                                                 socket.getOutputStream(), StandardCharsets.UTF_8));
@@ -568,17 +1092,28 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void connectTo(final String host, final int port, final boolean auto) {
+    private void connectTo(final String host, final int port, final boolean throttle) {
+        if (sslContext == null) {
+            postStatus("TLS 初始化失败，无法连接电脑");
+            return;
+        }
+        // 需要配对时暂停 UDP 广播触发的自动重连，避免反复被拒绝；手动点击「连接」会先清除 authRequired
+        if (throttle && authRequired) {
+            return;
+        }
         synchronized (this) {
             Socket current = socketRef;
             if (current != null && !current.isClosed() && host.equals(connectedHost) && port == connectedPort) {
                 return;
             }
             long now = System.currentTimeMillis();
-            if (auto && now - lastConnectAttempt < 2500) {
+            if (throttle && now - lastConnectAttempt < 2500) {
                 return;
             }
             lastConnectAttempt = now;
+            lastHost = host;
+            lastPort = port;
+            cancelPendingReconnect();
             closeSocket();
         }
         postStatus("正在连接 " + host + ":" + port + "…");
@@ -586,28 +1121,88 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                Socket socket = new Socket();
+                SSLSocket socket = null;
                 try {
+                    socket = (SSLSocket) sslContext.getSocketFactory().createSocket();
                     socket.connect(new InetSocketAddress(host, port), 4000);
                     socket.setTcpNoDelay(true);
+                    socket.startHandshake();
                     synchronized (MainActivity.this) {
+                        if (!running) {
+                            try {
+                                socket.close();
+                            } catch (Exception ignored) {
+                            }
+                            return;
+                        }
                         socketRef = socket;
                         connectedHost = host;
                         connectedPort = port;
-                        writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+                        lastHost = host;
+                        lastPort = port;
+                        writer = new BufferedWriter(new OutputStreamWriter(
+                                socket.getOutputStream(), StandardCharsets.UTF_8));
                     }
                 } catch (Exception e) {
-                    // 连接失败或断开，继续等待局域网发现
-                    try {
-                        socket.close();
-                    } catch (Exception ignored) {
+                    if (socket != null) {
+                        try {
+                            socket.close();
+                        } catch (Exception ignored) {
+                        }
                     }
-                    postStatus("未连接，正在搜索电脑…");
+                    // 连接失败或握手失败：按指数退避安排下一次重连
+                    if (running && !authRequired) {
+                        scheduleReconnect();
+                    }
                     return;
                 }
                 runSession(socket);
             }
         }).start();
+    }
+
+    /** 取消待执行的重连任务（连接成功 / 手动重连时调用） */
+    private void cancelPendingReconnect() {
+        Runnable pending = pendingReconnect;
+        if (pending != null) {
+            mainHandler.removeCallbacks(pending);
+            pendingReconnect = null;
+        }
+    }
+
+    /** 断线后按指数退避重连（1s、2s、4s … 上限 30s），并在状态卡片显示重连次数 */
+    private void scheduleReconnect() {
+        if (!running || authRequired) {
+            return;
+        }
+        final String host = lastHost;
+        final int port = lastPort;
+        if (TextUtils.isEmpty(host)) {
+            postStatus("未连接，正在搜索电脑…");
+            return;
+        }
+        cancelPendingReconnect();
+        reconnectAttempt += 1;
+        final int attempt = reconnectAttempt;
+        long delay = 1000L * (1L << Math.min(attempt - 1, 5));
+        if (delay > 30000L) {
+            delay = 30000L;
+        }
+        final long delayMs = delay;
+        postStatus("未连接，" + (delayMs / 1000) + " 秒后重连（第 " + attempt + " 次）…");
+        final Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                if (pendingReconnect == this) {
+                    pendingReconnect = null;
+                }
+                if (running && !authRequired && socketRef == null) {
+                    connectTo(host, port, false);
+                }
+            }
+        };
+        pendingReconnect = task;
+        mainHandler.postDelayed(task, delayMs);
     }
 
     /** 会话主循环：握手、心跳、读取消息；连接断开时清理状态（主动 / 被动连接共用） */
@@ -644,7 +1239,11 @@ public class MainActivity extends Activity {
                             renderCasting();
                         }
                     });
-                    postStatus("未连接，正在搜索电脑…");
+                    if (authRequired) {
+                        postStatus("需要配对：请输入电脑端显示的 6 位配对码并点击「连接」");
+                    } else {
+                        scheduleReconnect();
+                    }
                 }
             }
         }
@@ -695,7 +1294,15 @@ public class MainActivity extends Activity {
             device.put("platform", "android");
             device.put("connection", "wifi");
             hello.put("device", device);
+            // 仅上报 App 元数据与图标版本；图标由电脑端按需发起 icon-request 后再传输
             hello.put("apps", buildAppsJson());
+            if (!TextUtils.isEmpty(sessionToken)) {
+                hello.put("token", sessionToken);
+            }
+            String code = pairingInput == null ? pairingCodeValue : pairingInput.getText().toString().trim();
+            if (!TextUtils.isEmpty(code)) {
+                hello.put("pairingCode", code);
+            }
             hello.put("battery", readBattery());
             hello.put("resolution", resolution);
             hello.put("fps", 60);
@@ -721,14 +1328,59 @@ public class MainActivity extends Activity {
                 JSONObject item = new JSONObject();
                 item.put("id", app.pkg);
                 item.put("name", app.label);
-                if (app.iconData != null) {
-                    item.put("icon", app.iconData);
-                }
+                item.put("iconVersion", app.iconVersion);
                 array.put(item);
             } catch (Exception ignored) {
             }
         }
         return array;
+    }
+
+    /** 响应电脑端 icon-request：按需生成 / 读取本机缓存图标并分批返回（每批 ≤20 个且 ≤200KB） */
+    private void sendIcons(final List<String> ids) {
+        Map<String, AppEntry> map = new HashMap<String, AppEntry>();
+        for (AppEntry app : installedApps) {
+            map.put(app.pkg, app);
+        }
+        JSONObject batch = new JSONObject();
+        int count = 0;
+        int bytes = 0;
+        for (String pkg : ids) {
+            AppEntry entry = map.get(pkg);
+            if (entry == null) {
+                continue;
+            }
+            String data = getIconData(entry);
+            if (data == null) {
+                continue;
+            }
+            try {
+                batch.put(pkg, data);
+            } catch (Exception e) {
+                continue;
+            }
+            count += 1;
+            bytes += data.length();
+            if (count >= ICON_BATCH_COUNT || bytes >= ICON_BATCH_BYTES) {
+                sendIconBatch(batch);
+                batch = new JSONObject();
+                count = 0;
+                bytes = 0;
+            }
+        }
+        if (count > 0) {
+            sendIconBatch(batch);
+        }
+    }
+
+    private void sendIconBatch(JSONObject icons) {
+        try {
+            JSONObject message = new JSONObject();
+            message.put("type", "icon-data");
+            message.put("icons", icons);
+            send(message);
+        } catch (Exception ignored) {
+        }
     }
 
     private void sendStatus() {
@@ -774,8 +1426,50 @@ public class MainActivity extends Activity {
             } else {
                 desktopName = "Echo";
             }
+            // 配对 / 鉴权成功：保存会话令牌（后续连接免配对码），重置重连退避
+            String token = message.optString("token", "");
+            if (!TextUtils.isEmpty(token)) {
+                saveSessionToken(token);
+            }
+            authRequired = false;
+            authMessage = "";
+            reconnectAttempt = 0;
+            cancelPendingReconnect();
             postStatus("已连接 " + desktopName);
             checkUpdate(message.optString("apkVersion", ""));
+        } else if ("auth-required".equals(type)) {
+            authRequired = true;
+            authMessage = message.optString("message", "");
+            // 令牌失效或未配对：清除旧令牌，等待用户输入电脑端显示的最新配对码
+            clearSessionToken();
+            final String text = "需要配对：请输入电脑端显示的 6 位配对码并点击「连接」";
+            postStatus(text);
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(MainActivity.this, text, Toast.LENGTH_LONG).show();
+                }
+            });
+        } else if ("icon-request".equals(type)) {
+            JSONArray requested = message.optJSONArray("apps");
+            if (requested != null) {
+                final List<String> ids = new ArrayList<String>();
+                for (int i = 0; i < requested.length(); i += 1) {
+                    String pkg = requested.optString(i);
+                    if (!TextUtils.isEmpty(pkg)) {
+                        ids.add(pkg);
+                    }
+                }
+                if (!ids.isEmpty()) {
+                    // 图标读取 / 编码可能较慢，放到独立线程避免阻塞会话消息读取
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            sendIcons(ids);
+                        }
+                    }).start();
+                }
+            }
         } else if ("cast-request".equals(type)) {
             final String appId = message.optString("appId");
             final boolean active = message.optBoolean("active");
@@ -855,6 +1549,7 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     updateUrl = "";
+                    updateMessage = "";
                     updateText.setVisibility(View.GONE);
                 }
             });
@@ -865,11 +1560,13 @@ public class MainActivity extends Activity {
             return;
         }
         final String url = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
+        final String text = "发现新版本 v" + remoteVersion + "（当前 v" + appVersion + "），点击下载更新";
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 updateUrl = url;
-                updateText.setText("发现新版本 v" + remoteVersion + "（当前 v" + appVersion + "），点击下载更新");
+                updateMessage = text;
+                updateText.setText(text);
                 updateText.setVisibility(View.VISIBLE);
             }
         });
@@ -924,8 +1621,9 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             updateUrl = downloadUrl;
-                            updateText.setText("发现新版本 v" + remoteVersion
-                                    + "（当前 v" + appVersion + "），点击下载更新");
+                            updateMessage = "发现新版本 v" + remoteVersion
+                                    + "（当前 v" + appVersion + "），点击下载更新";
+                            updateText.setText(updateMessage);
                             updateText.setVisibility(View.VISIBLE);
                             Toast.makeText(MainActivity.this,
                                     "发现新版本 v" + remoteVersion + "，开始下载安装包", Toast.LENGTH_LONG).show();
@@ -993,16 +1691,22 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- 状态展示
 
     private void postStatus(final String text) {
+        statusValue = text;
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                statusText.setText(text);
+                if (statusText != null) {
+                    statusText.setText(text);
+                }
                 renderDetail();
             }
         });
     }
 
     private void renderDetail() {
+        if (detailText == null) {
+            return;
+        }
         String suffix = latencyMs >= 0 ? " · 延迟 " + latencyMs + " ms" : "";
         detailText.setText(deviceName + " · " + deviceOs + suffix);
     }
@@ -1031,10 +1735,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         running = false;
+        cancelPendingReconnect();
         closeSocket();
         if (udpRef != null) {
             try {
                 udpRef.close();
+            } catch (Exception ignored) {
+            }
+        }
+        WifiManager.MulticastLock lock = multicastLock;
+        multicastLock = null;
+        if (lock != null) {
+            try {
+                lock.release();
             } catch (Exception ignored) {
             }
         }

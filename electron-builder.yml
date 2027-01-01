@@ -22,6 +22,12 @@ extraResources:
   # 手机连接页 Logo / favicon（与桌面端、Android 共用 src/assets/img/icon.svg 渲染的 PNG）
   - from: src/assets/img/icon.png
     to: icon.png
+  # TCP 会话 TLS 证书与私钥（与 Android 端内置自签证书一致，用于局域网传输加密）
+  - from: src/main/connection/tls
+    to: tls
+    filter:
+      - server.crt
+      - server.key
 
 # 未配置 Developer ID 证书时的 macOS ad-hoc 签名兜底（见 build/after-pack.mjs）
 afterPack: ./build/after-pack.mjs

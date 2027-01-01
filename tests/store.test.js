@@ -14,6 +14,7 @@ function createFakeConnection(overrides = {}) {
       webPort: 53623,
       qrText: 'http://192.168.1.10:53623/',
       webUrl: 'http://192.168.1.10:53623/',
+      pairingCode: '123456',
     }),
     getIcons: vi.fn().mockResolvedValue({}),
     onDevices: vi.fn((cb) => {
@@ -112,6 +113,15 @@ describe('devices store 初始化与推送', () => {
     expect(state.icons.d1['com.a']).toBe('data:image/png;base64,BBB');
     expect(state.devices[0].apps[0].icon).toBe('data:image/png;base64,BBB');
     expect(state.devices[0].apps[1].icon).toBeNull();
+
+    // 图标增量推送按设备合并，不覆盖已有图标
+    listeners.icons({ deviceId: 'd1', icons: { 'com.b': 'data:image/png;base64,CCC' } });
+    expect(state.icons.d1).toEqual({
+      'com.a': 'data:image/png;base64,BBB',
+      'com.b': 'data:image/png;base64,CCC',
+    });
+    expect(state.devices[0].apps[0].icon).toBe('data:image/png;base64,BBB');
+    expect(state.devices[0].apps[1].icon).toBe('data:image/png;base64,CCC');
 
     // 新推送的设备会自动带上已缓存的图标
     listeners.devices([makeDevice('d1')]);
@@ -248,6 +258,8 @@ describe('devices store 最近投屏重连与自动恢复', () => {
     reconnect(state.recent[0]);
     expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
     expect(toasts.map((item) => item.message)).toContain('正在重新连接 手机 1…');
+    // 重连发起后界面进入「重连中」状态
+    expect(state.reconnecting.d1).toBe(true);
 
     // 重连后手机上只剩 com.a 与 com.c，只恢复 com.a
     listeners.devices([
@@ -258,6 +270,7 @@ describe('devices store 最近投屏重连与自动恢复', () => {
         ],
       }),
     ]);
+    expect(state.reconnecting.d1).toBeUndefined();
     expect(api.cast).toHaveBeenCalledTimes(1);
     expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
     expect(toasts.map((item) => item.message)).toContain('已重新连接 手机 1，恢复投屏 1 个 App');
@@ -309,6 +322,19 @@ describe('devices store 最近投屏重连与自动恢复', () => {
       }),
     ]);
     expect(api.cast).not.toHaveBeenCalled();
+  });
+
+  it('重连失败（connection:error）时清除「重连中」状态', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
+    listeners.devices([]);
+    reconnect(state.recent[0]);
+    expect(state.reconnecting.d1).toBe(true);
+
+    listeners.error('无法连接到 192.168.1.20:53620');
+    expect(state.reconnecting.d1).toBeUndefined();
   });
 
   it('设备已在线时重连只提示并选中，不重复下发连接', async () => {

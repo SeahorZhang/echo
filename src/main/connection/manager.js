@@ -1,18 +1,31 @@
+import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import path from 'node:path';
+import tls from 'node:tls';
 import { BrowserWindow, app, ipcMain } from 'electron';
 import { MOBILE_PAGE_HTML } from './mobile-page';
 import { createMessageParser, encodeMessage } from './protocol';
-import { PHONE_PORT, TCP_PORT, UDP_PORT, WEB_PORT, getLocalIp } from './utils';
+import {
+  PHONE_PORT,
+  TCP_PORT,
+  UDP_PORT,
+  WEB_PORT,
+  getBroadcastAddresses,
+  getLocalIp,
+} from './utils';
 
 const HEARTBEAT_INTERVAL_MS = 10 * 1000;
 const SESSION_TIMEOUT_MS = 30 * 1000;
 const DISCOVERY_INTERVAL_MS = 3 * 1000;
 const DISCOVERY_TTL_MS = 30 * 1000;
 const CONNECT_TIMEOUT_MS = 5 * 1000;
+const AUTH_MAX_FAILURES = 10;
+const AUTH_LOCK_MS = 5 * 60 * 1000;
+const ICON_REQUEST_LIMIT = 500;
+const PAIRED_DEVICES_FILE = 'paired-devices.json';
+const ICON_CACHE_FILE = 'icon-cache.json';
 
 const state = {
   started: false,
@@ -27,8 +40,15 @@ const state = {
   pendingSockets: new Set(),
   // `${host}:${port}` -> discovered info（局域网发现的手机，带 lastSeen 过期）
   discovered: new Map(),
-  // deviceId -> Map<appId, iconDataUrl>（应用图标单独缓存与推送，避免随状态心跳重复传输）
-  icons: new Map(),
+  // deviceId -> Map<appId, { icon, version }>（图标本地缓存：按需请求、增量推送并持久化到 userData）
+  iconCache: new Map(),
+  // deviceId -> 会话令牌（首次配对后签发并持久化，后续连接免配对码）
+  paired: new Map(),
+  // 本次运行的 6 位配对码，显示在「添加手机」弹窗中
+  pairingCode: '',
+  // remoteAddress -> { count, since }（配对码暴力尝试限制）
+  authFailures: new Map(),
+  iconSaveTimer: null,
   info: null,
   // 实际监听端口（默认取 utils.js 常量，测试时可通过 startConnection 参数覆盖）
   ports: null,
@@ -56,24 +76,254 @@ function listDevices() {
     .map((session) => session.device);
 }
 
-/** 缓存设备上报的应用图标并推送给渲染层 */
-function syncIcons(deviceId, apps) {
-  const icons = {};
-  for (const app of apps) {
-    if (app.icon) {
-      icons[app.id] = app.icon;
+/** 数据目录：持久化配对令牌与图标缓存（测试中通过 mock app.getPath('userData') 隔离） */
+function userDataDir() {
+  try {
+    const dir = app.getPath?.('userData');
+    if (dir) {
+      return dir;
     }
+  } catch {
+    // 忽略，回退到应用目录
   }
-  state.icons.set(deviceId, icons);
-  notify('connection:icons', { deviceId, icons });
+  return path.join(app.getAppPath(), '.echo-data');
+}
+
+/** 生成 6 位数字配对码（保留前导 0） */
+function generatePairingCode() {
+  return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+}
+
+/** 恒定时间字符串比较，避免配对码 / 令牌比较的时序泄露 */
+function safeEqual(left, right) {
+  const a = Buffer.from(String(left ?? ''), 'utf8');
+  const b = Buffer.from(String(right ?? ''), 'utf8');
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
+function loadPairedDevices() {
+  state.paired = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(userDataDir(), PAIRED_DEVICES_FILE), 'utf8'));
+    if (raw && typeof raw === 'object') {
+      for (const [deviceId, token] of Object.entries(raw)) {
+        if (typeof token === 'string' && token) {
+          state.paired.set(deviceId, token);
+        }
+      }
+    }
+  } catch {
+    // 首次运行或文件损坏时从空列表开始
+  }
+}
+
+function savePairedDevices() {
+  try {
+    const dir = userDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, PAIRED_DEVICES_FILE),
+      JSON.stringify(Object.fromEntries(state.paired)),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 持久化失败不影响本次会话
+  }
+}
+
+/**
+ * 校验 hello 的鉴权信息：优先匹配已签发令牌；否则校验配对码并签发新令牌。
+ * 返回 { ok, reason }，失败时由调用方回复 auth-required 并断开。
+ */
+function authorizeHello(session, deviceId, message) {
+  const token = typeof message.token === 'string' ? message.token : '';
+  const code = typeof message.pairingCode === 'string' ? message.pairingCode : '';
+  const stored = state.paired.get(deviceId);
+  if (stored && token && safeEqual(stored, token)) {
+    session.token = stored;
+    return { ok: true };
+  }
+
+  const now = Date.now();
+  const failure = state.authFailures.get(session.address);
+  if (failure && now - failure.since > AUTH_LOCK_MS) {
+    state.authFailures.delete(session.address);
+  }
+  const current = state.authFailures.get(session.address);
+  if (current && current.count >= AUTH_MAX_FAILURES) {
+    return { ok: false, reason: '配对尝试次数过多，请稍后再试' };
+  }
+
+  if (code && state.pairingCode && safeEqual(code, state.pairingCode)) {
+    const issued = stored || crypto.randomBytes(24).toString('hex');
+    state.paired.set(deviceId, issued);
+    savePairedDevices();
+    state.authFailures.delete(session.address);
+    session.token = issued;
+    return { ok: true };
+  }
+
+  if (current) {
+    current.count += 1;
+  } else {
+    state.authFailures.set(session.address, { count: 1, since: now });
+  }
+  return {
+    ok: false,
+    reason: code
+      ? '配对码错误，请查看电脑端显示的最新配对码'
+      : '首次连接需要输入电脑端显示的配对码',
+  };
+}
+
+function getDeviceIconCache(deviceId) {
+  let cache = state.iconCache.get(deviceId);
+  if (!cache) {
+    cache = new Map();
+    state.iconCache.set(deviceId, cache);
+  }
+  return cache;
+}
+
+function loadIconCache() {
+  state.iconCache = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(userDataDir(), ICON_CACHE_FILE), 'utf8'));
+    if (!raw || typeof raw !== 'object') {
+      return;
+    }
+    for (const [deviceId, entries] of Object.entries(raw)) {
+      if (!entries || typeof entries !== 'object') {
+        continue;
+      }
+      const cache = new Map();
+      for (const [appId, entry] of Object.entries(entries)) {
+        if (entry && typeof entry.icon === 'string' && entry.icon.startsWith('data:image/')) {
+          cache.set(appId, {
+            icon: entry.icon,
+            version: entry.version == null ? null : String(entry.version),
+          });
+        }
+      }
+      if (cache.size) {
+        state.iconCache.set(deviceId, cache);
+      }
+    }
+  } catch {
+    // 首次运行或缓存损坏时从空缓存开始
+  }
+}
+
+function saveIconCache() {
+  if (state.iconSaveTimer) {
+    clearTimeout(state.iconSaveTimer);
+    state.iconSaveTimer = null;
+  }
+  try {
+    const dir = userDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const payload = {};
+    for (const [deviceId, cache] of state.iconCache) {
+      const entries = {};
+      for (const [appId, entry] of cache) {
+        entries[appId] = { icon: entry.icon, version: entry.version };
+      }
+      if (Object.keys(entries).length) {
+        payload[deviceId] = entries;
+      }
+    }
+    fs.writeFileSync(path.join(dir, ICON_CACHE_FILE), JSON.stringify(payload));
+  } catch {
+    // 持久化失败不影响图标展示
+  }
+}
+
+function scheduleIconCacheSave() {
+  if (state.iconSaveTimer) {
+    return;
+  }
+  state.iconSaveTimer = setTimeout(() => {
+    state.iconSaveTimer = null;
+    saveIconCache();
+  }, 150);
+  state.iconSaveTimer.unref?.();
 }
 
 function getIconsMap() {
   const result = {};
-  for (const [deviceId, icons] of state.icons) {
-    result[deviceId] = icons;
+  for (const session of state.sessions.values()) {
+    const device = session.device;
+    if (!device) {
+      continue;
+    }
+    const cache = state.iconCache.get(device.id);
+    if (!cache) {
+      continue;
+    }
+    const icons = {};
+    for (const app of device.apps) {
+      const entry = cache.get(app.id);
+      if (entry?.icon) {
+        icons[app.id] = entry.icon;
+      }
+    }
+    if (Object.keys(icons).length) {
+      result[device.id] = icons;
+    }
   }
   return result;
+}
+
+/**
+ * 应用图标按需同步：
+ * - 兼容旧版客户端在 hello / apps 内联上报图标（写入缓存并推送）
+ * - 优先复用本地缓存（按 iconVersion 判断是否失效），仅把缺失 / 变化的图标经 icon-request 向手机请求
+ * - 推送给渲染层的 connection:icons 只包含本次可用的图标，由渲染层合并
+ */
+function syncDeviceIcons(session, device, apps) {
+  const cache = getDeviceIconCache(device.id);
+  const icons = {};
+  const requested = [];
+  const validIds = new Set();
+  let changed = false;
+  for (const app of apps) {
+    validIds.add(app.id);
+    if (app.icon) {
+      cache.set(app.id, { icon: app.icon, version: app.iconVersion });
+      icons[app.id] = app.icon;
+      changed = true;
+      continue;
+    }
+    const cached = cache.get(app.id);
+    if (cached?.icon && (app.iconVersion == null || cached.version === app.iconVersion)) {
+      icons[app.id] = cached.icon;
+      continue;
+    }
+    requested.push(app.id);
+  }
+  if (apps.length) {
+    for (const key of [...cache.keys()]) {
+      if (!validIds.has(key)) {
+        cache.delete(key);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    scheduleIconCacheSave();
+  }
+  if (Object.keys(icons).length) {
+    notify('connection:icons', { deviceId: device.id, icons });
+  }
+  for (let index = 0; index < requested.length; index += ICON_REQUEST_LIMIT) {
+    sendToSession(session, {
+      type: 'icon-request',
+      apps: requested.slice(index, index + ICON_REQUEST_LIMIT),
+    });
+  }
 }
 
 function listDiscovered() {
@@ -105,6 +355,7 @@ function normalizeApps(apps) {
           name: String(app.name),
           category: app.category ? String(app.category) : null,
           icon: normalizeIcon(app.icon),
+          iconVersion: app.iconVersion == null ? null : String(app.iconVersion),
         }))
     : [];
 }
@@ -129,11 +380,23 @@ function handleDeviceMessage(session, message) {
     return;
   }
   session.lastSeen = Date.now();
+  if (session.rejected) {
+    return;
+  }
 
   switch (message.type) {
     case 'hello': {
       const info = message.device ?? {};
       const id = info.id || `${session.address}:${session.port}`;
+      // 鉴权：已配对令牌或首次配对码，未通过时不建立会话并回复 auth-required 后断开
+      const auth = authorizeHello(session, id, message);
+      if (!auth.ok) {
+        session.rejected = true;
+        sendToSession(session, { type: 'auth-required', message: auth.reason });
+        const timer = setTimeout(() => destroySession(session), 80);
+        timer.unref?.();
+        return;
+      }
       // 同一设备重连：替换旧会话
       const existing = state.sessions.get(id);
       if (existing && existing !== session) {
@@ -141,7 +404,6 @@ function handleDeviceMessage(session, message) {
       }
 
       const apps = normalizeApps(message.apps);
-      syncIcons(id, apps);
       session.device = {
         id,
         name: info.name || '未命名手机',
@@ -170,8 +432,10 @@ function handleDeviceMessage(session, message) {
         desktop: { name: 'Echo', version: app.getVersion() },
         // 当前桌面端携带的手机端 APK 版本，Android App 据此提示更新
         apkVersion: resolvePhoneApk()?.version ?? '',
+        token: session.token,
       });
       pushDevices();
+      syncDeviceIcons(session, session.device, apps);
       break;
     }
 
@@ -228,11 +492,39 @@ function handleDeviceMessage(session, message) {
         break;
       }
       const apps = normalizeApps(message.apps);
-      syncIcons(device.id, apps);
       device.apps = apps.map(({ icon: _icon, ...rest }) => rest);
       const available = new Set(device.apps.map((app) => app.id));
       device.casting = device.casting.filter((appId) => available.has(appId));
+      syncDeviceIcons(session, device, apps);
       pushDevices();
+      break;
+    }
+
+    case 'icon-data': {
+      const device = session.device;
+      if (!device) {
+        break;
+      }
+      const incoming = message.icons && typeof message.icons === 'object' ? message.icons : {};
+      const allowed = new Map(device.apps.map((app) => [app.id, app.iconVersion ?? null]));
+      const cache = getDeviceIconCache(device.id);
+      const icons = {};
+      for (const [appId, raw] of Object.entries(incoming)) {
+        if (!allowed.has(appId)) {
+          continue;
+        }
+        const icon = normalizeIcon(raw);
+        if (!icon) {
+          continue;
+        }
+        cache.set(appId, { icon, version: allowed.get(appId) });
+        icons[appId] = icon;
+      }
+      if (Object.keys(icons).length) {
+        // 增量推送给渲染层（渲染层按 deviceId 合并），并持久化到本地缓存
+        notify('connection:icons', { deviceId: device.id, icons });
+        scheduleIconCacheSave();
+      }
       break;
     }
 
@@ -257,7 +549,6 @@ function handleSocketClose(session) {
   state.pendingSockets.delete(session);
   if (session.device && state.sessions.get(session.device.id) === session) {
     state.sessions.delete(session.device.id);
-    state.icons.delete(session.device.id);
     pushDevices();
   }
 }
@@ -437,17 +728,71 @@ function handleHttpRequest(req, res) {
   res.end('Not Found');
 }
 
-/** 手动输入 IP 主动连接手机（手机端需在 PHONE_PORT 监听） */
+/** 查找内置 TLS 证书 / 私钥（打包后位于 resources/tls，开发时位于 src/main/connection/tls） */
+function resolveTlsFile(name) {
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'tls', name));
+  }
+  candidates.push(path.join(app.getAppPath(), 'src', 'main', 'connection', 'tls', name));
+  candidates.push(path.join(process.cwd(), 'src', 'main', 'connection', 'tls', name));
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // 忽略不可读路径，继续尝试下一个位置
+    }
+  }
+  throw new Error(`未找到 TLS 证书文件：${name}`);
+}
+
+let tlsCredentials = null;
+
+/** 读取桌面端与手机端共用的自签证书（两端固定校验同一证书，用于局域网传输加密） */
+function loadTlsCredentials() {
+  if (!tlsCredentials) {
+    tlsCredentials = {
+      key: fs.readFileSync(resolveTlsFile('server.key')),
+      cert: fs.readFileSync(resolveTlsFile('server.crt')),
+    };
+  }
+  return tlsCredentials;
+}
+
+/** 桌面端作为 TLS 客户端的连接参数（固定校验内置自签证书） */
+function tlsClientOptions(host, port) {
+  const { key, cert } = loadTlsCredentials();
+  return {
+    host,
+    port,
+    key,
+    cert,
+    ca: cert,
+    minVersion: 'TLSv1.2',
+    checkServerIdentity: () => undefined,
+  };
+}
+
+/** 手动输入 IP 主动连接手机（手机端需在 PHONE_PORT 监听 TLS） */
 function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
   const host = String(ip ?? '').trim();
   if (!host || state.pendingSocketsHas(host)) {
     return;
   }
 
-  const socket = net.connect({ host, port });
+  const socket = tls.connect(tlsClientOptions(host, port));
   const session = setupSocket(socket, 'outbound');
   session.address = host;
   session.port = port;
+  let errorNotified = false;
+  socket.once('error', () => {
+    if (!errorNotified && !session.device) {
+      errorNotified = true;
+      notify('connection:error', `无法连接到 ${host}:${port}`);
+    }
+  });
 
   session.connectTimer = setTimeout(() => {
     if (!session.device) {
@@ -464,6 +809,7 @@ state.pendingSocketsHas = (host) =>
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
+    pairingCode: state.pairingCode,
     qrText: `http://${state.info.host}:${state.info.webPort}/`,
     webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));
@@ -507,10 +853,23 @@ export function startConnection(options = {}) {
     webPort: ports.web,
   };
 
+  // 鉴权与本地缓存：配对令牌、图标缓存从 userData 恢复；每次启动生成新的 6 位配对码
+  loadPairedDevices();
+  loadIconCache();
+  state.pairingCode = generatePairingCode();
+  state.authFailures.clear();
+
   registerIpc();
 
-  // TCP 服务：接收手机端的主动连接（App 自动发现 / 扫码后手动连接）
-  state.tcpServer = net.createServer((socket) => setupSocket(socket, 'inbound'));
+  // TLS 服务：接收手机端的主动连接（App 自动发现 / 手动输入 IP），传输内容加密
+  const credentials = loadTlsCredentials();
+  state.tcpServer = tls.createServer(
+    { key: credentials.key, cert: credentials.cert, minVersion: 'TLSv1.2' },
+    (socket) => setupSocket(socket, 'inbound'),
+  );
+  state.tcpServer.on('tlsClientError', (_err, socket) => {
+    socket.destroy();
+  });
   state.tcpServer.on('error', (err) => {
     notify('connection:error', `投屏服务启动失败：${err.message}`);
   });
@@ -570,7 +929,10 @@ export function startConnection(options = {}) {
       host: state.info.host,
       port: ports.tcp,
     });
-    state.udpSocket.send(payload, ports.udp, '255.255.255.255', () => {});
+    // 同时向全局广播与各网卡子网广播地址发送，兼容会丢弃全局广播的路由器 / 手机 ROM
+    for (const address of getBroadcastAddresses()) {
+      state.udpSocket.send(payload, ports.udp, address, () => {});
+    }
   }, DISCOVERY_INTERVAL_MS);
 
   // 心跳超时清理：长时间无消息的连接视为已断开
@@ -594,6 +956,10 @@ export function stopConnection() {
   for (const session of [...state.sessions.values(), ...state.pendingSockets]) {
     destroySession(session);
   }
+  // 落盘图标缓存（若有待写入的防抖任务则立即写出），便于下次启动直接复用
+  saveIconCache();
+  state.authFailures.clear();
+  state.pairingCode = '';
   state.httpServer?.close();
   state.tcpServer?.close();
   state.udpSocket?.close();

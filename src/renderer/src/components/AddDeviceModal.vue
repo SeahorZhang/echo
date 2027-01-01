@@ -87,7 +87,7 @@ function submitManual() {
       </DialogOverlay>
 
       <DialogContent
-        class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[540px] rounded-2xl border border-line bg-surface shadow-2xl outline-none"
+        class="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-3rem)] w-[calc(100%-3rem)] max-w-[540px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-line bg-surface shadow-2xl outline-none"
       >
         <motion.div
           class="rounded-2xl p-5"
@@ -136,6 +136,24 @@ function submitManual() {
                 网页仅用于下载 App 与展示连接信息，不提供网页投屏。
               </p>
             </div>
+          </div>
+
+          <div
+            class="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5"
+          >
+            <div class="min-w-0">
+              <p class="text-xs font-semibold">首次配对码</p>
+              <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
+                手机首次连接时在 App 中输入此配对码；配对成功后自动保存令牌，后续连接无需再次输入。
+              </p>
+            </div>
+            <span
+              v-if="state.info?.pairingCode"
+              class="shrink-0 font-mono text-lg font-semibold tracking-[0.2em] text-accent"
+            >
+              {{ state.info.pairingCode }}
+            </span>
+            <span v-else class="shrink-0 font-mono text-sm text-muted">— — —</span>
           </div>
 
           <div class="mt-4">

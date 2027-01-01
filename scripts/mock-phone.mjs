@@ -3,20 +3,24 @@
  * 模拟手机端脚本：用于在没有真机的情况下联调 Echo 的连接功能。
  *
  * 行为：
- *  - 作为 TCP 服务端监听 53620（电脑主动连接 / 局域网发现后连接）
- *  - 作为 TCP 客户端连接桌面端 53621（模拟扫码连入，可用 --no-connect 跳过）
+ *  - 作为 TLS 服务端监听 53620（电脑主动连接 / 局域网发现后连接）
+ *  - 作为 TLS 客户端连接桌面端 53621（模拟手机主动连入，可用 --no-connect 跳过）
  *  - 在 UDP 53622 周期广播 echo-phone（供桌面端「局域网发现」列表展示）
- *  - 连接后发送 hello（设备信息 + 已安装 App 列表），周期上报 status / ping
+ *  - 连接后发送 hello（设备信息 + 已安装 App 元数据，首次配对带配对码 / 后续带会话令牌），周期上报 status / ping
+ *  - 响应 icon-request 按需返回 icon-data（模拟图标按需传输）
  *  - 收到 cast-request 后模拟开始 / 停止投屏（回报 cast-started / cast-stopped）
  *
- * 用法：node scripts/mock-phone.mjs [host] [--port 53621] [--name 名称] [--id id] [--no-connect]
+ * 用法：node scripts/mock-phone.mjs [host] [--port 53621] [--name 名称] [--id id] [--code 配对码] [--token 令牌] [--no-connect]
  */
 import dgram from 'node:dgram';
-import net from 'node:net';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
-const VALUE_OPTIONS = ['port', 'name', 'id'];
+const VALUE_OPTIONS = ['port', 'name', 'id', 'code', 'token'];
 
 // 解析参数：--name 值 形式的选项，第一个不以 -- 开头且不属于选项值的参数视为主机地址
 let host = '127.0.0.1';
@@ -45,12 +49,34 @@ const AUTO_CONNECT = !options['no-connect'];
 
 const UDP_PORT = 53622;
 const PHONE_PORT = 53620;
+const PAIRING_CODE = options.code ?? '';
+let TOKEN = options.token ?? '';
+
+// 与桌面端 / Android 端共用的内置自签证书（TLS 固定校验同一证书）
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const tlsDir = path.resolve(scriptDir, '../src/main/connection/tls');
+const TLS_KEY = fs.readFileSync(path.join(tlsDir, 'server.key'));
+const TLS_CERT = fs.readFileSync(path.join(tlsDir, 'server.crt'));
+const tlsServerOptions = { key: TLS_KEY, cert: TLS_CERT, minVersion: 'TLSv1.2' };
+const tlsClientOptions = {
+  host: HOST,
+  port: PORT,
+  key: TLS_KEY,
+  cert: TLS_CERT,
+  ca: TLS_CERT,
+  minVersion: 'TLSv1.2',
+  checkServerIdentity: () => undefined,
+};
+
+// 1×1 透明 PNG，用于模拟按需返回的应用图标
+const SAMPLE_ICON =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 const APPS = [
-  { id: 'com.demo.douyin', name: '抖音' },
-  { id: 'com.demo.wechat', name: '微信' },
-  { id: 'com.demo.bilibili', name: '哔哩哔哩' },
-  { id: 'com.demo.wangzhe', name: '王者荣耀' },
+  { id: 'com.demo.douyin', name: '抖音', iconVersion: '1' },
+  { id: 'com.demo.wechat', name: '微信', iconVersion: '1' },
+  { id: 'com.demo.bilibili', name: '哔哩哔哩', iconVersion: '1' },
+  { id: 'com.demo.wangzhe', name: '王者荣耀', iconVersion: '1' },
 ];
 
 const log = (...parts) => console.log('[mock-phone]', ...parts);
@@ -78,6 +104,7 @@ const createParser = (onMessage) => {
 
 const helloPayload = () => ({
   type: 'hello',
+  ...(TOKEN ? { token: TOKEN } : PAIRING_CODE ? { pairingCode: PAIRING_CODE } : {}),
   device: {
     id: DEVICE_ID,
     name: NAME,
@@ -85,7 +112,7 @@ const helloPayload = () => ({
     platform: 'android',
     connection: 'wifi',
   },
-  apps: APPS,
+  apps: APPS.map(({ id, name, iconVersion }) => ({ id, name, iconVersion })),
   battery: 77,
 });
 
@@ -98,7 +125,26 @@ const attachSession = (socket, label) => {
     switch (message?.type) {
       case 'welcome':
         log(`[${label}] 握手完成：`, JSON.stringify(message.desktop));
+        if (message.token) {
+          TOKEN = message.token;
+          log(`[${label}] 已保存会话令牌（后续可用 --token ${TOKEN} 免配对码连接）`);
+        }
         break;
+      case 'auth-required':
+        log(`[${label}] 需要配对：${message.message ?? ''}（使用 --code <电脑端配对码> 重新运行）`);
+        break;
+      case 'icon-request': {
+        const icons = {};
+        for (const pkg of message.apps ?? []) {
+          if (APPS.some((app) => app.id === pkg)) {
+            icons[pkg] = SAMPLE_ICON;
+          }
+        }
+        if (Object.keys(icons).length) {
+          send(socket, { type: 'icon-data', icons });
+        }
+        break;
+      }
       case 'cast-request':
         log(`[${label}] 收到投屏指令：${message.appId} → ${message.active ? '开始' : '停止'}`);
         // 模拟手机端处理指令后回报实际状态
@@ -131,7 +177,7 @@ const send = (socket, message) => {
 };
 
 // 手机端监听 53620：接收电脑主动发起的连接（局域网发现 / 手动 IP）
-const phoneServer = net.createServer((socket) => {
+const phoneServer = tls.createServer(tlsServerOptions, (socket) => {
   log(`电脑已连入 ${socket.remoteAddress}`);
   attachSession(socket, '被动连接');
   socket.write(encodeMessage(helloPayload()));
@@ -146,7 +192,7 @@ if (AUTO_CONNECT) {
     if (stopping) {
       return;
     }
-    const desktopSocket = net.connect({ host: HOST, port: PORT }, () => {
+    const desktopSocket = tls.connect(tlsClientOptions, () => {
       log(`已连入桌面端 ${HOST}:${PORT}，发送 hello`);
       desktopSocket.write(encodeMessage(helloPayload()));
     });

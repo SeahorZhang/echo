@@ -143,7 +143,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
 
   <section class="card">
     <div class="row-head"><h2>说明</h2></div>
-    <p class="tip">Echo 目前仅支持 Android 手机端 App；iOS 设备暂不支持投屏。本网页不读取手机应用、不参与投屏，仅用于下载安装包与查看连接信息。</p>
+    <p class="tip">Echo 仅支持 Android 手机端 App。本网页不读取手机应用、不参与投屏，仅用于下载安装包与查看连接信息。</p>
   </section>
 
   <footer class="foot">Echo · 将手机 App 画面投屏到电脑</footer>
@@ -152,14 +152,13 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
 (function () {
   function detectOs() {
     var ua = navigator.userAgent || '';
-    if (/iPhone|iPad|iPod/i.test(ua)) return { os: 'iOS', platform: 'ios' };
     if (/Android/i.test(ua)) {
       var match = ua.match(/Android\\s([\\d.]+)/);
       return { os: 'Android' + (match ? ' ' + match[1] : ''), platform: 'android' };
     }
     if (/Macintosh/i.test(ua)) return { os: 'macOS 浏览器', platform: 'web' };
     if (/Windows/i.test(ua)) return { os: 'Windows 浏览器', platform: 'web' };
-    return { os: '未知设备', platform: 'web' };
+    return { os: '其他设备', platform: 'web' };
   }
   function formatSize(bytes) {
     if (!bytes || bytes <= 0) return '—';
@@ -169,7 +168,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
   }
 
   var detected = detectOs();
-  // 下载 Android App 卡片仅对 Android 设备显示（iOS / 桌面浏览器按 UA 隐藏）
+  // 下载 Android App 卡片仅对 Android 设备显示（非 Android 设备按 UA 隐藏并提示用 Android 手机打开）
   var downloadCard = document.getElementById('downloadCard');
   if (downloadCard && detected.platform !== 'android') {
     downloadCard.style.display = 'none';
