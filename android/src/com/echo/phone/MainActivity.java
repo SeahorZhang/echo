@@ -55,6 +55,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.reflect.Method;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
@@ -209,7 +210,7 @@ public class MainActivity extends Activity {
             androidId = "unknown";
         }
         deviceId = "android-" + androidId;
-        deviceName = TextUtils.isEmpty(Build.MODEL) ? "Android 手机" : Build.MODEL.replace('_', ' ');
+        deviceName = resolveDeviceName();
         deviceOs = "Android " + Build.VERSION.RELEASE;
 
         try {
@@ -332,6 +333,62 @@ public class MainActivity extends Activity {
             stopService(new Intent(this, EchoKeepAliveService.class));
         } catch (Exception ignored) {
         }
+    }
+
+    /** 读取 Android 系统属性；小米等厂商通过 ro.product.marketname 提供上市中文机型名 */
+    private static String readSystemProperty(String key) {
+        try {
+            Class<?> systemProperties = Class.forName("android.os.SystemProperties");
+            Method get = systemProperties.getMethod("get", String.class, String.class);
+            Object value = get.invoke(null, key, "");
+            return value instanceof String ? ((String) value).trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** 将厂商市场名称中的英文品牌前缀转成中文，例如 Xiaomi 17 Pro Max → 小米 17 Pro Max */
+    private static String toChineseMarketName(String raw) {
+        String name = raw == null ? "" : raw.trim().replace('_', ' ');
+        if (TextUtils.isEmpty(name)) {
+            return "";
+        }
+        if (name.equalsIgnoreCase("Xiaomi")) {
+            return "小米";
+        }
+        if (name.regionMatches(true, 0, "Xiaomi ", 0, 7)) {
+            return "小米" + name.substring(7);
+        }
+        if (name.equalsIgnoreCase("Redmi")) {
+            return "红米";
+        }
+        if (name.regionMatches(true, 0, "Redmi ", 0, 6)) {
+            return "红米" + name.substring(6);
+        }
+        return name;
+    }
+
+    /**
+     * 解析用于展示和上报给电脑端的手机型号名称：
+     * 优先读取 ro.product.marketname（如「Xiaomi 17 Pro Max」），
+     * 没有时回退到 Build.MODEL（部分机型 Build.MODEL 只是 2509FPN0BC 这类认证型号）。
+     */
+    private static String resolveDeviceName() {
+        String[] keys = {
+                "ro.product.marketname",
+                "ro.product.vendor.marketname",
+                "ro.product.odm.marketname",
+                "ro.product.system.marketname"
+        };
+        for (String key : keys) {
+            String marketName = toChineseMarketName(readSystemProperty(key));
+            if (!TextUtils.isEmpty(marketName)) {
+                return marketName;
+            }
+        }
+        String model = TextUtils.isEmpty(Build.MODEL) ? readSystemProperty("ro.product.model") : Build.MODEL;
+        String fallback = toChineseMarketName(model);
+        return TextUtils.isEmpty(fallback) ? "Android 手机" : fallback;
     }
 
     private void updateResolution() {
