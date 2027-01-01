@@ -29,11 +29,6 @@ const managerTypes = collect(read('src/main/connection/manager.js'), [
   /case\s+'([a-z-]+)':/g,
   /message\?\.type\s*!==\s*'([a-z-]+)'/g,
 ]);
-const mobilePageTypes = collect(read('src/main/connection/mobile-page.js'), [
-  /type:\s*'([a-z-]+)'/g,
-  /case\s+'([a-z-]+)':/g,
-  /type:\s*[^,\n]*\?\s*'([a-z-]+)'\s*:\s*'([a-z-]+)'/g,
-]);
 const androidTypes = collect(read('android/src/com/echo/phone/MainActivity.java'), [
   /"type",\s*"([a-z-]+)"/g,
   /"([a-z-]+)"\.equals\(type\)/g,
@@ -47,12 +42,7 @@ const mockPhoneTypes = collect(read('scripts/mock-phone.mjs'), [
   /type:\s*[^,\n]*\?\s*'([a-z-]+)'\s*:\s*'([a-z-]+)'/g,
 ]);
 
-const implemented = new Set([
-  ...managerTypes,
-  ...mobilePageTypes,
-  ...androidTypes,
-  ...mockPhoneTypes,
-]);
+const implemented = new Set([...managerTypes, ...androidTypes, ...mockPhoneTypes]);
 
 // protocol.js 顶部注释中的消息类型（type: 'xxx'）
 const protocolSource = read('src/main/connection/protocol.js');
@@ -78,7 +68,6 @@ for (const line of protocolSection.split('\n')) {
 describe('协议文档与实现同步', () => {
   it('各端实现引用的消息类型与 protocol.js 注释完全一致', () => {
     expect(sorted(managerTypes).length).toBeGreaterThan(0);
-    expect(sorted(mobilePageTypes).length).toBeGreaterThan(0);
     expect(sorted(androidTypes).length).toBeGreaterThan(0);
     expect(sorted(mockPhoneTypes).length).toBeGreaterThan(0);
     expect(sorted(implemented)).toEqual(sorted(protocolTypes));

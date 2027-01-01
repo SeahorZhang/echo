@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue';
-import { Icon } from '@iconify/vue';
+import appIcon from '../../../assets/img/icon.svg';
 
 const versions = computed(() => {
   const info = window.echo?.versions;
@@ -15,7 +15,7 @@ const versions = computed(() => {
 });
 
 const tips = [
-  '手机与电脑需处于同一局域网：Android 手机安装 Echo 手机端 App 后会自动发现电脑；也可扫码打开连接页免安装使用。',
+  '手机与电脑需处于同一局域网：Android 手机安装 Echo 手机端 App 后会自动发现电脑；扫描电脑端二维码可打开手机端网页，下载 App 并查看连接信息。',
   '在「投屏」页上方选择投屏手机，在下方 App 列表中点选要投屏的 App，可同时投屏多个 App，点击投屏胶囊上的 × 可单独停止。',
   'Android 手机端 App 会同步手机上真实已安装的 App 与图标，并支持电脑主动重连（最近投屏「重新投屏」）。',
   '应用更新通过 GitHub Releases 自动推送，可在左下角手动检查。',
@@ -31,9 +31,7 @@ const tips = [
         的画面投屏到电脑，支持同时连接多台手机并切换管理。
       </p>
       <div class="mt-4 flex items-center gap-3">
-        <div class="grid h-12 w-12 place-items-center rounded-2xl bg-[#111111] text-white">
-          <Icon icon="lucide:monitor-smartphone" class="h-7 w-7" />
-        </div>
+        <img :src="appIcon" alt="" class="h-12 w-12 shrink-0" />
         <div>
           <p class="text-sm font-semibold">Echo</p>
           <p class="text-[11px] text-muted">手机 App 投屏到电脑</p>

@@ -6,7 +6,7 @@ export const TCP_PORT = 53621;
 export const PHONE_PORT = 53620;
 // 局域网发现广播端口（UDP）
 export const UDP_PORT = 53622;
-// 手机连接页 HTTP 服务端口（手机扫码后用浏览器打开，WebSocket 走同端口 /ws）
+// 手机端网页 HTTP 服务端口（手机扫码后用浏览器打开，下载 Android App 与展示连接信息）
 export const WEB_PORT = 53623;
 
 /** 取本机局域网 IPv4 地址（用于生成扫码连接链接与 UDP 广播） */

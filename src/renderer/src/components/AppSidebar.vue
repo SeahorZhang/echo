@@ -13,6 +13,7 @@ import {
   SelectViewport,
 } from 'reka-ui';
 import { computed } from 'vue';
+import appIcon from '../../../assets/img/icon.svg';
 import AppTooltip from './AppTooltip.vue';
 import UpdateCard from './UpdateCard.vue';
 import { useDevices } from '../stores/devices';
@@ -46,9 +47,7 @@ function pickDevice(id) {
 <template>
   <aside class="flex w-56 shrink-0 flex-col border-r border-line bg-surface px-3 py-4">
     <div class="flex items-center gap-2.5 px-2">
-      <div class="grid h-9 w-9 place-items-center rounded-xl bg-[#111111] text-white shadow-sm">
-        <Icon icon="lucide:monitor-smartphone" class="h-5 w-5" />
-      </div>
+      <img :src="appIcon" alt="" class="h-9 w-9 shrink-0" />
       <div class="leading-tight">
         <p class="text-sm font-semibold tracking-tight">Echo</p>
         <p class="text-[11px] text-muted">App 投屏</p>

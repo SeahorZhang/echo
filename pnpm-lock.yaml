@@ -26,9 +26,6 @@ importers:
       vue:
         specifier: ^3.5.48
         version: 3.5.48
-      ws:
-        specifier: ^8.23.4
-        version: 8.23.4
     devDependencies:
       '@iconify-json/lucide':
         specifier: ^1.2.171

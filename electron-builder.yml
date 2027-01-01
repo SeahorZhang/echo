@@ -13,12 +13,15 @@ files:
 
 asar: true
 
-# 手机端 APK 以额外资源形式随桌面端打包（文件名带版本号，如 EchoPhone-0.3.0.apk）
+# 手机端 APK 以额外资源形式随桌面端打包（文件名带版本号，如 EchoPhone-0.2.0.apk）
 extraResources:
   - from: android
     to: android
     filter:
       - EchoPhone-*.apk
+  # 手机连接页 Logo / favicon（与桌面端、Android 共用 src/assets/img/icon.svg 渲染的 PNG）
+  - from: src/assets/img/icon.png
+    to: icon.png
 
 # 未配置 Developer ID 证书时的 macOS ad-hoc 签名兜底（见 build/after-pack.mjs）
 afterPack: ./build/after-pack.mjs

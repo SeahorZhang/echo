@@ -283,7 +283,7 @@ describe('devices store 最近投屏重连与自动恢复', () => {
     expect(toasts.map((item) => item.message)).toContain('已重新连接 新名字，恢复投屏 1 个 App');
   });
 
-  it('网页连接页设备：不主动连接，提示重新扫码，扫码连上后自动恢复投屏', async () => {
+  it('历史网页连接页设备（via=web）：不主动连接，提示改用手机端 App', async () => {
     const fake = createFakeConnection();
     const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
 
@@ -295,10 +295,11 @@ describe('devices store 最近投屏重连与自动恢复', () => {
 
     reconnect(state.recent[0]);
     expect(api.connect).not.toHaveBeenCalled();
-    expect(toasts.map((item) => item.message).some((text) => text.includes('重新扫描二维码'))).toBe(
-      true,
-    );
+    expect(
+      toasts.map((item) => item.message).some((text) => text.includes('网页已不再支持投屏')),
+    ).toBe(true);
 
+    // 不再登记待恢复投屏：即使同 ID 设备重新出现也不会自动下发投屏
     listeners.devices([
       makeDevice('w1', {
         name: '浏览器手机',
@@ -307,10 +308,7 @@ describe('devices store 最近投屏重连与自动恢复', () => {
         apps: [{ id: 'com.a', name: '相机' }],
       }),
     ]);
-    expect(api.cast).toHaveBeenCalledWith('w1', 'com.a', true);
-    expect(toasts.map((item) => item.message)).toContain(
-      '已重新连接 浏览器手机，恢复投屏 1 个 App',
-    );
+    expect(api.cast).not.toHaveBeenCalled();
   });
 
   it('设备已在线时重连只提示并选中，不重复下发连接', async () => {

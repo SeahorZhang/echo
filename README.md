@@ -79,14 +79,14 @@ echo/
 ├── src/
 │   ├── assets/
 │   │   └── img/              # 图片资源目录（图标、图片等，遵循 Vue 的 src/assets 约定）
-│   │       ├── icon.svg      # 应用图标矢量源文件（圆角深色底板 + 白色双屏线稿，外部透明，按 macOS 图标网格 824px 底板 / 1024 画布）
-│   │       └── icon.png      # 由 icon.svg 渲染的 1024×1024 PNG，electron-builder 自动转换为 icns / ico
+│   │       ├── icon.svg      # 项目图标唯一矢量源（圆角深色底板 + 白色双屏线稿，外部透明，按 macOS 图标网格 824px 底板 / 1024 画布）
+│   │       └── icon.png      # 由 icon.svg 渲染的 1024×1024 PNG（pnpm icons 生成），桌面端、手机端网页与打包共用
 │   ├── main/
 │   │   ├── index.js          # 主进程入口：创建窗口、生命周期、外链处理
 │   │   ├── updater.js        # 自动更新：electron-updater 检查 / 下载 / 安装与状态推送
-│   │   └── connection/       # 手机连接服务：TCP 服务与主动连接、UDP 局域网发现、手机连接页与协议
-│   │       ├── manager.js    # 会话管理（hello 握手、心跳超时、投屏指令转发）、HTTP/WebSocket 服务与 IPC
-│   │       ├── mobile-page.js# 手机连接页（免安装，扫码后在手机浏览器打开）
+│   │   └── connection/       # 手机连接服务：TCP 服务与主动连接、UDP 局域网发现、手机端下载与信息页、协议
+│   │       ├── manager.js    # 会话管理（hello 握手、心跳超时、投屏指令转发）、HTTP 下载 / 信息页服务与 IPC
+│   │       ├── mobile-page.js# 手机端网页（扫码后在手机浏览器打开，仅下载 Android App 与展示连接信息）
 │   │       ├── protocol.js   # 换行分隔 JSON 消息编解码与流式解析
 │   │       └── utils.js      # 端口约定与本机局域网 IP
 │   ├── preload/
@@ -106,6 +106,7 @@ echo/
 ├── tests/                    # Vitest 自动化测试（协议、连接服务、store、组件、版本与协议文档同步）
 ├── scripts/
 │   ├── mock-phone.mjs        # 模拟手机端脚本：无真机联调连接、投屏指令与状态上报
+│   ├── render-icons.sh       # 图标渲染脚本：从 icon.svg 生成桌面端 PNG 与 Android ic_launcher.png
 │   └── version.mjs           # 版本号统一脚本：package.json / AndroidManifest.xml / tag 校验与更新
 ├── build/
 │   ├── after-pack.mjs        # afterPack 钩子：未配置证书时为 macOS 产物补整包 ad-hoc 签名
@@ -122,31 +123,31 @@ echo/
 
 桌面端在启动时拉起连接服务（`src/main/connection/manager.js`），与手机端通过局域网通信：
 
-| 端口 / 协议  | 用途                                                                     |
-| ------------ | ------------------------------------------------------------------------ |
-| HTTP `53623` | 托管手机连接页（`/`）与信息接口（`/api/info`），WebSocket 走同端口 `/ws` |
-| TCP `53621`  | 桌面端监听；手机端原生 App 扫码后主动连入                                |
-| TCP `53620`  | 手机端监听；电脑在「局域网发现」或手动输入 IP 后主动连入                 |
-| UDP `53622`  | 双向发现广播：电脑广播 `echo-host`，手机广播 `echo-phone`                |
+| 端口 / 协议  | 用途                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------ |
+| HTTP `53623` | 托管手机端网页（`/`，下载 App 与展示信息）、信息接口 `/api/info` 与安装包 `/app.apk` |
+| TCP `53621`  | 桌面端监听；手机端原生 App 扫码后主动连入                                            |
+| TCP `53620`  | 手机端监听；电脑在「局域网发现」或手动输入 IP 后主动连入                             |
+| UDP `53622`  | 双向发现广播：电脑广播 `echo-host`，手机广播 `echo-phone`                            |
 
-### 手机连接页（免安装，扫码即用）
+### 手机端网页（仅下载 App 与展示信息）
 
-电脑端内置了一个手机网页（`src/main/connection/mobile-page.js`），任何 Android / iPhone 无需安装 App：
+电脑端内置了一个手机网页（`src/main/connection/mobile-page.js`），**仅用于下载 Android 手机端 App 与展示连接信息，不提供网页投屏**：
 
 1. 启动 Echo，点击侧边栏「添加手机」，用手机相机或浏览器扫描二维码（内容为 `http://<电脑局域网 IP>:53623/`）。
-2. 手机浏览器打开页面后自动通过 WebSocket 连上电脑：页面上可修改手机名称、开关允许投屏的 App，并实时看到电脑正在投屏哪些 App。
-3. 电脑端设备列表随即出现该手机，可直接点选 App 开始 / 停止投屏。
-4. 请保持页面在前台并让屏幕常亮；切到后台或锁屏后桌面端 30 秒会判定断线，回到页面后页面会自动重连。
+2. 手机浏览器打开页面后展示：电脑端版本、手机端 App 版本与安装包大小、本页地址、投屏服务地址（`<IP>:53621`）以及下载与使用步骤。
+3. 页面不建立 WebSocket / 投屏连接，不会在电脑端设备列表中出现；投屏请下载安装 Android 手机端 App。
+4. 页面通过 `GET /api/info` 获取版本与地址信息，通过 `GET /app.apk` 下载带版本号的安装包；`/icon.png`、`/favicon.ico` 提供项目图标。
 
-> 通过网页接入的设备在「最近投屏」中点击「重新投屏」不会由电脑主动回连，需要手机重新扫码打开连接页；最近投屏与待恢复投屏按稳定设备 ID 匹配（网页端 ID 持久化在浏览器 localStorage），设备改名后仍能自动恢复之前的投屏 App。
+> 页面顶部的「下载 Echo 手机端 App」卡片仅在 Android 设备上显示，iOS / 桌面浏览器按 UA 自动隐藏并提示改用 Android 手机扫码。
 >
-> 页面顶部的「下载 Android App」卡片仅在 Android 设备上显示，iOS / 桌面浏览器按 UA 自动隐藏。
+> 历史版本中通过网页接入的「最近投屏」记录（`via=web`）点击「重新投屏」时会提示网页已不再支持投屏，请在手机安装 App 后重新连接。
 
-### 协议（手机端 App / 连接页共用）
+### 协议（桌面端与 Android 手机端）
 
-- **配对二维码**：内容为手机连接页地址 `http://<电脑局域网 IP>:53623/`，弹窗中由 `uqr` 实时生成。
-- **消息格式**：UTF-8 JSON。TCP 连接为换行分隔的 JSON 流（`protocol.js` 负责编解码与流式解析）；WebSocket 每条消息为一条 JSON。字段后带 `?` 表示可选，完整字段定义以 `src/main/connection/protocol.js` 顶部注释为准。
-- **同步约定**：新增或修改消息类型时，需同时更新 `protocol.js` 注释、本表、桌面端 `manager.js`、手机连接页 `mobile-page.js` 与 Android 端 `MainActivity.java`；`tests/protocol-docs.test.js` 会校验各处消息类型是否一致。
+- **配对二维码**：内容为手机端网页地址 `http://<电脑局域网 IP>:53623/`，弹窗中由 `uqr` 实时生成，扫码后可下载 Android App 并查看连接信息。
+- **消息格式**：UTF-8 JSON，走 TCP 连接，为换行分隔的 JSON 流（`protocol.js` 负责编解码与流式解析）。字段后带 `?` 表示可选，完整字段定义以 `src/main/connection/protocol.js` 顶部注释为准。
+- **同步约定**：新增或修改消息类型时，需同时更新 `protocol.js` 注释、本表、桌面端 `manager.js` 与 Android 端 `MainActivity.java`；`tests/protocol-docs.test.js` 会校验各处消息类型是否一致。
 
 | 消息                            | 方向      | 说明                                                                                                                                                          |
 | ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -154,8 +155,8 @@ echo/
 | `welcome`                       | 电脑→手机 | 握手应答：`desktop{name,version}`，`apkVersion` 为桌面端携带的手机端 APK 版本（供 Android App 检查更新）                                                      |
 | `ping` / `pong`                 | 双向      | 心跳：`ping{t}` / `pong{t}` 原样带回时间戳；桌面端 30 秒无消息即判定断线                                                                                      |
 | `status`                        | 手机→电脑 | 可选状态上报：`battery?`、`resolution?`、`fps?`、`latency?`（未上报时界面显示「—」）；桌面端仅把变化字段增量推送给界面                                        |
-| `device`                        | 手机→电脑 | 增量更新设备信息：`device{name?,os?,connection?}`（连接页修改名称时发送）                                                                                     |
-| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表：`apps[{id,name,icon?,category?}]`（连接页开关 App 时发送，电脑端同步裁剪列表）                                                       |
+| `device`                        | 手机→电脑 | 增量更新设备信息：`device{name?,os?,connection?}`（手机端修改名称时发送）                                                                                     |
+| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表：`apps[{id,name,icon?,category?}]`（电脑端同步裁剪已不存在的投屏项）                                                                  |
 | `cast-request`                  | 电脑→手机 | 投屏指令：`{appId, active}` 开始 / 停止投屏某 App                                                                                                             |
 | `cast-started` / `cast-stopped` | 手机→电脑 | 手机端实际投屏状态回报：`{appId}`                                                                                                                             |
 | `echo-host`                     | 电脑→广播 | UDP 53622 局域网发现广播（每 3 秒）：`{name, host, port}`，`port` 为桌面端 TCP 端口                                                                           |
@@ -176,30 +177,32 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 - **Prettier**：`pnpm format` 格式化全项目，`pnpm format:check` 仅校验。`prettier-plugin-tailwindcss` 会按 Tailwind 推荐的类名顺序自动排序，并读取 `tailwindStylesheet` 指向的入口以识别自定义工具类。
 - **深色模式**：Tailwind v4 默认使用 `prefers-color-scheme` 媒体查询，模板已使用 `dark:` 变体适配系统主题；如需手动切换，可在 `app.css` 中启用 `@custom-variant dark`。
 
-| 命令                 | 说明                                       |
-| -------------------- | ------------------------------------------ |
-| `pnpm dev`           | 启动开发模式（HMR）                        |
-| `pnpm build`         | 构建 `out/` 下的主进程 / 预加载 / 渲染产物 |
-| `pnpm test`          | 运行 Vitest 自动化测试                     |
-| `pnpm test:watch`    | 监听模式运行测试                           |
-| `pnpm format`        | 使用 Prettier 格式化项目（含类名排序）     |
-| `pnpm format:check`  | 检查格式是否符合规范                       |
-| `pnpm version:check` | 校验桌面端 / Android / tag 版本号是否一致  |
-| `pnpm version:set`   | 同时设置桌面端与 Android 版本号            |
-| `pnpm version:bump`  | 递增版本号（`patch` / `minor` / `major`）  |
+| 命令                 | 说明                                                                    |
+| -------------------- | ----------------------------------------------------------------------- |
+| `pnpm dev`           | 启动开发模式（HMR）                                                     |
+| `pnpm build`         | 构建 `out/` 下的主进程 / 预加载 / 渲染产物                              |
+| `pnpm test`          | 运行 Vitest 自动化测试                                                  |
+| `pnpm test:watch`    | 监听模式运行测试                                                        |
+| `pnpm icons`         | 从 `src/assets/img/icon.svg` 重新生成各端 PNG 图标（需 `rsvg-convert`） |
+| `pnpm format`        | 使用 Prettier 格式化项目（含类名排序）                                  |
+| `pnpm format:check`  | 检查格式是否符合规范                                                    |
+| `pnpm version:check` | 校验桌面端 / Android / tag 版本号是否一致                               |
+| `pnpm version:set`   | 同时设置桌面端与 Android 版本号                                         |
+| `pnpm version:bump`  | 递增版本号（`patch` / `minor` / `major`）                               |
 
 ## 自动化测试
 
 测试基于 Vitest + happy-dom + `@vue/test-utils`，配置见 `vitest.config.mjs`，用例位于 `tests/`：
 
-| 文件                    | 覆盖内容                                                                                                                                                                                                                                                               |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                      |
-| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / `mobile-page.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                   |
-| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实服务，覆盖 TCP 入站握手与图标校验、`status` 增量补丁（无变化不推送）/`device`/`apps`/`ping` 增量消息、重复设备重连、投屏指令与回报、WebSocket 连接页、HTTP `/api/info` 与带版本号 `/app.apk`、UDP 发现、主动外连与断开 |
-| `store.test.js`         | `stores/devices.js`：设备同步与图标合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、投屏 / 名称与包名搜索 / 手动连接操作与提示                                                      |
-| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                           |
-| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                         |
+| 文件                    | 覆盖内容                                                                                                                                                                                                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                                             |
+| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                                                             |
+| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实服务，覆盖 TCP 入站握手与图标校验、`status` 增量补丁（无变化不推送）/`device`/`apps`/`ping` 增量消息、重复设备重连、投屏指令与回报、HTTP 手机端网页（无 WebSocket）、`/api/info`、`/icon.png` 与带版本号 `/app.apk`、UDP 发现、主动外连与断开 |
+| `store.test.js`         | `stores/devices.js`：设备同步与图标合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、投屏 / 名称与包名搜索 / 手动连接操作与提示                                                                             |
+| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                                                  |
+| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                                                |
+| `icons.test.js`         | 项目图标统一：`render-icons.sh` 以 `icon.svg` 为源、桌面端侧边栏 / 设置页引用图标、手机端网页 `/icon.png` 与打包资源、Android 图标与标题 Logo 均使用同一图标                                                                                                                                  |
 
 组件测试通过 `vitest.config.mjs` 的别名将 `@iconify/vue`、`motion-v` 替换为 `tests/stubs/` 下的轻量桩，不依赖网络与动画 API。运行 `pnpm test` 即可执行全部用例（约 1 秒）。
 
@@ -280,13 +283,12 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 
 ### Android 手机端 App（同步真实已安装应用）
 
-手机浏览器连接页只能显示示例 App（浏览器无法读取已安装应用）。安装 `android/` 目录下的 Echo 手机端 App 后，会通过 `PackageManager` 读取真实已安装应用并同步到电脑：
+手机端网页仅用于下载 Android App 与展示信息，不读取手机应用也不参与投屏。安装 `android/` 目录下的 Echo 手机端 App 后，会通过 `PackageManager` 读取真实已安装应用并同步到电脑：
 
-1. 手机打开连接页 `http://<电脑局域网IP>:53623/`，点击「下载 Echo 手机端 App（Android）」，下载并安装带版本号的安装包（如 `EchoPhone-0.2.0.apk`，需允许浏览器安装未知来源应用）。
+1. 手机扫描电脑端二维码打开手机端网页 `http://<电脑局域网IP>:53623/`，点击「下载 Echo 手机端 App（Android）」，下载并安装带版本号的安装包（如 `EchoPhone-0.2.0.apk`，需允许浏览器安装未知来源应用）。
 2. 打开「Echo 手机端」，标题下方显示当前 App 版本号（`vX.Y.Z`）；App 会监听 UDP `53622` 的 `echo-host` 广播自动发现电脑并连接 `53621`，同时监听 TCP `53620` 供电脑主动连入（弹窗手动输入 IP、最近投屏「重新投屏」并自动恢复之前的投屏 App）；连接后发送 `hello`（设备信息 + 真实应用列表 + 每个应用的图标）。
 3. 电脑端「添加手机」弹窗与 App 列表随即显示该手机的真实应用与图标（包名作为 App id，图标为 72×72 PNG data URL，经 `connection:icons` 独立通道推送，不随心跳重复传输）；在电脑端点选 App 时手机会显示「电脑正在投屏」，并回报 `cast-started` / `cast-stopped`。
-4. 请关闭之前的网页连接页，避免同一台手机同时出现网页与原生 App 两条连接。
-5. 升级 App：连接电脑后点击 App 右上角的「升级」按钮，会向电脑端 `/api/info` 查询最新 `apkVersion`——有新版本时直接打开浏览器下载 `http://<电脑IP>:53623/app.apk`（带版本号文件名，覆盖安装即可，同一签名保留数据），已是最新则提示当前版本；未连接电脑时会提示先连接。另外连接后电脑端 `welcome` 消息携带 `apkVersion`，若比手机当前版本新，状态卡片也会显示「发现新版本 vX.Y.Z（当前 vA.B.C），点击下载更新」；也可以重新打开连接页手动下载。
+4. 升级 App：连接电脑后点击 App 右上角的「升级」按钮，会向电脑端 `/api/info` 查询最新 `apkVersion`——有新版本时直接打开浏览器下载 `http://<电脑IP>:53623/app.apk`（带版本号文件名，覆盖安装即可，同一签名保留数据），已是最新则提示当前版本；未连接电脑时会提示先连接。另外连接后电脑端 `welcome` 消息携带 `apkVersion`，若比手机当前版本新，状态卡片也会显示「发现新版本 vX.Y.Z（当前 vA.B.C），点击下载更新」；也可以重新打开手机端网页手动下载。
 
 构建 APK（无需 Gradle，仅用 Android SDK 命令行工具）：
 

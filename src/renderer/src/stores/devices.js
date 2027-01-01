@@ -21,7 +21,7 @@ const state = reactive({
 });
 
 // 待恢复的投屏记录：设备 ID -> 之前投屏的 App id 列表（重新投屏时写入，设备重连后自动下发）
-// 使用稳定设备 ID（Android 为 android-<ANDROID_ID>，网页连接页为 localStorage 持久化的 web-<uuid>），
+// 使用稳定设备 ID（Android 为 android-<ANDROID_ID>），
 // 设备改名后仍能匹配并恢复投屏
 const pendingCast = new Map();
 
@@ -256,12 +256,9 @@ function reconnect(item) {
     return;
   }
   const appIds = (item.apps ?? []).map((app) => app.id);
-  // 通过手机连接页（浏览器）接入的设备无法由电脑主动连入，需手机重新扫码
+  // 兼容历史版本中通过网页连接页（via=web）接入的最近投屏记录：网页已不再支持投屏，需改用手机端 App
   if (item.via === 'web') {
-    if (item.id && appIds.length) {
-      pendingCast.set(item.id, appIds);
-    }
-    toast(`请用 ${item.name} 重新扫描二维码打开连接页，连接后将自动恢复投屏`);
+    toast(`网页已不再支持投屏，请在 ${item.name} 安装 Echo 手机端 App 后重新连接`);
     return;
   }
   if (!connection || !item.host) {

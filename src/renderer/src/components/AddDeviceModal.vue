@@ -124,16 +124,16 @@ function submitManual() {
               正在获取本机网络信息…
             </div>
             <div class="min-w-0">
-              <p class="text-xs font-semibold">扫码连接，开始投屏</p>
+              <p class="text-xs font-semibold">扫码下载手机端 App</p>
               <p class="mt-1 text-[11px] leading-relaxed text-muted">
-                用手机相机或浏览器扫描左侧二维码，打开 Echo 连接页后会自动连上这台电脑，无需安装
-                App。
+                用手机相机或浏览器扫描左侧二维码，打开 Echo 手机端网页，下载安装 Android App
+                后可同步真实 App 列表并投屏。
               </p>
               <p v-if="state.info" class="mt-1 truncate font-mono text-[10px] text-muted/80">
                 {{ state.info.host }}:{{ state.info.webPort }}
               </p>
               <p class="mt-1 text-[10px] leading-relaxed text-muted">
-                Android 手机可在连接页下载「Echo 手机端」App，同步手机上真实已安装的 App 列表。
+                网页仅用于下载 App 与展示连接信息，不提供网页投屏。
               </p>
             </div>
           </div>

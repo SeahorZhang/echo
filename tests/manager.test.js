@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { WebSocket } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeMessage } from '../src/main/connection/protocol';
 
@@ -485,47 +484,8 @@ describe('投屏指令', () => {
   });
 });
 
-describe('WebSocket 手机连接页', () => {
-  it('通过 /ws 握手，设备标记 via=web 且 port 为 0', async () => {
-    const ws = new WebSocket(`ws://127.0.0.1:${ports.web}/ws`);
-    const messages = [];
-    ws.on('message', (data) => messages.push(JSON.parse(data.toString('utf8'))));
-    await new Promise((resolve, reject) => {
-      ws.once('open', resolve);
-      ws.once('error', reject);
-    });
-
-    ws.send(JSON.stringify(helloPayload('web-device', { device: { name: '浏览器手机' } })));
-    const welcome = await waitFor(() => messages.find((message) => message.type === 'welcome'));
-    expect(welcome.desktop).toEqual({ name: 'Echo', version: pkg.version });
-    expect(welcome.apkVersion).toBe(pkg.version);
-
-    const device = await waitFor(() =>
-      lastPush('connection:devices')?.find((item) => item.id === 'web-device'),
-    );
-    expect(device).toMatchObject({
-      id: 'web-device',
-      name: '浏览器手机',
-      via: 'web',
-      address: '127.0.0.1',
-      port: 0,
-      status: 'connected',
-    });
-
-    // 投屏指令可经 WebSocket 下发
-    invoke('devices:cast', 'web-device', 'com.a', true);
-    const request = await waitFor(() =>
-      messages.find((message) => message.type === 'cast-request'),
-    );
-    expect(request).toEqual({ type: 'cast-request', appId: 'com.a', active: true });
-
-    ws.close();
-    await waitFor(() => !lastPush('connection:devices')?.some((item) => item.id === 'web-device'));
-  });
-});
-
-describe('HTTP 手机连接页与 APK 下载', () => {
-  it('托管连接页、/api/info 与带版本号的 /app.apk', async () => {
+describe('HTTP 手机端网页与 APK 下载', () => {
+  it('托管手机端网页、/api/info 与带版本号的 /app.apk', async () => {
     const page = await httpRequest(ports.web, '/');
     expect(page.status).toBe(200);
     expect(page.headers['content-type']).toContain('text/html');
@@ -535,6 +495,26 @@ describe('HTTP 手机连接页与 APK 下载', () => {
     expect(pageHtml).toContain('id="downloadCard"');
     expect(pageHtml).toContain("detected.platform !== 'android'");
     expect(pageHtml).toContain("downloadCard.style.display = 'none'");
+    // 网页只用于下载 App 与展示信息，不再通过 WebSocket 接入投屏
+    expect(pageHtml).toContain('id="downloadBtn"');
+    expect(pageHtml).toContain('id="desktopVersion"');
+    expect(pageHtml).toContain('id="apkSize"');
+    expect(pageHtml).toContain('id="tcpAddress"');
+    expect(pageHtml).not.toContain('WebSocket');
+    expect(pageHtml).not.toContain('/ws');
+    // 品牌区 Logo 与 favicon 统一使用项目图标（由 icon.svg 渲染）
+    expect(pageHtml).toContain('<link rel="icon" type="image/png" href="/icon.png" />');
+    expect(pageHtml).toContain('<img class="logo" src="/icon.png" alt="" />');
+
+    // 网页 Logo / favicon 接口返回项目图标 PNG
+    const iconRes = await httpRequest(ports.web, '/icon.png');
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers['content-type']).toBe('image/png');
+    const iconFile = fs.readFileSync(path.join(process.cwd(), 'src/assets/img/icon.png'));
+    expect(iconRes.body.equals(iconFile)).toBe(true);
+    const faviconRes = await httpRequest(ports.web, '/favicon.ico');
+    expect(faviconRes.status).toBe(200);
+    expect(faviconRes.headers['content-type']).toBe('image/png');
 
     const infoRes = await httpRequest(ports.web, '/api/info');
     expect(infoRes.status).toBe(200);
@@ -543,10 +523,10 @@ describe('HTTP 手机连接页与 APK 下载', () => {
       name: 'Echo',
       version: pkg.version,
       host: '127.0.0.1',
+      tcpPort: ports.tcp,
       apkName: `EchoPhone-${pkg.version}.apk`,
       apkVersion: pkg.version,
     });
-
     const apkRes = await httpRequest(ports.web, '/app.apk');
     expect(apkRes.status).toBe(200);
     expect(apkRes.headers['content-type']).toBe('application/vnd.android.package-archive');
@@ -555,7 +535,11 @@ describe('HTTP 手机连接页与 APK 下载', () => {
     );
     expect(Number(apkRes.headers['content-length'])).toBeGreaterThan(0);
     expect(apkRes.body.length).toBe(Number(apkRes.headers['content-length']));
+    // 页面展示的安装包大小与实际 APK 一致
+    expect(info.apkSize).toBe(apkRes.body.length);
 
+    const ws = await httpRequest(ports.web, '/ws');
+    expect(ws.status).toBe(404);
     const missing = await httpRequest(ports.web, '/not-exist');
     expect(missing.status).toBe(404);
   });

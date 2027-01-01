@@ -190,12 +190,10 @@ public class MainActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView logo = new TextView(this);
-        logo.setText("E");
-        logo.setTextColor(Color.WHITE);
-        logo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        logo.setGravity(Gravity.CENTER);
-        logo.setBackground(rounded(ACCENT, 10, 0));
+        // 标题 Logo 使用项目图标（由 src/assets/img/icon.svg 渲染的 mipmap/ic_launcher）
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         header.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         LinearLayout titles = new LinearLayout(this);

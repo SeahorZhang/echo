@@ -1,11 +1,12 @@
 /**
  * 桌面端与手机端之间的消息协议：换行分隔的 JSON（UTF-8）。
  *
- * 传输方式：TCP（Android 手机端，换行分隔 JSON）或 WebSocket（手机连接页 /ws，单条消息为一条 JSON）。
- * 局域网发现走 UDP 53622 广播（见文末），其余消息均走 TCP / WebSocket 会话。
+ * 传输方式：TCP（Android 手机端，换行分隔 JSON）。
+ * 局域网发现走 UDP 53622 广播（见文末），其余消息均走 TCP 会话。
+ * 手机端网页（mobile-page.js）仅用于下载 Android App 与展示信息，不参与本协议。
  *
- * 维护约定：新增或修改消息类型时，同步更新本注释、README「协议」表、桌面端 manager.js、
- * 手机连接页 mobile-page.js 与 Android 端 MainActivity.java（tests/protocol-docs.test.js 会校验）。
+ * 维护约定：新增或修改消息类型时，同步更新本注释、README「协议」表、桌面端 manager.js
+ * 与 Android 端 MainActivity.java（tests/protocol-docs.test.js 会校验）。
  * 字段后带 `?` 表示可选。
  *
  * 握手（TCP 建立后，无论连接方向，均由手机端先发 hello）：
@@ -21,14 +22,14 @@
  *   手机 → 电脑  { type: 'ping', t }        t 为发送时间戳（毫秒）
  *   电脑 → 手机  { type: 'pong', t }        原样返回 t
  *
- * 状态同步（手机端可选；Android 与连接页每 5 秒随心跳发送）：
+ * 状态同步（手机端可选；Android 每 5 秒随心跳发送）：
  *   手机 → 电脑  { type: 'status', battery?, resolution?, fps?, latency? }
  *                 - latency 为字符串（如 '12 ms'）或 null
  *                 - 桌面端仅把发生变化的字段经内部 IPC connection:status 增量推送给渲染层
  *
  * 增量更新：
  *   手机 → 电脑  { type: 'device', device: { name?, os?, connection? } }
- *                 - 修改设备名称 / 系统 / 连接方式（连接页改名时发送）
+ *                 - 修改设备名称 / 系统 / 连接方式
  *   手机 → 电脑  { type: 'apps', apps: [{ id, name, icon?, category? }] }
  *                 - 全量替换已安装 App 列表；桌面端同步裁剪已不存在的投屏项
  *
@@ -36,9 +37,9 @@
  *   电脑 → 手机  { type: 'cast-request', appId, active }   active 为 true 开始 / false 停止
  *   手机 → 电脑  { type: 'cast-started', appId } / { type: 'cast-stopped', appId }
  *
- * 局域网发现（UDP 53622 广播，非 TCP / WebSocket 会话）：
+ * 局域网发现（UDP 53622 广播，非 TCP 会话）：
  *   电脑 → 广播  { type: 'echo-host', name, host, port }     每 3 秒广播一次；port 为桌面端 TCP 端口
- *   手机 → 广播  { type: 'echo-phone', id, name, os, port }  手机连接页 / Android / mock-phone 发送
+ *   手机 → 广播  { type: 'echo-phone', id, name, os, port }  Android / mock-phone 发送
  */
 
 import { StringDecoder } from 'node:string_decoder';

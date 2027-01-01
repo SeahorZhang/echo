@@ -4,7 +4,6 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { BrowserWindow, app, ipcMain } from 'electron';
-import { WebSocketServer } from 'ws';
 import { MOBILE_PAGE_HTML } from './mobile-page';
 import { createMessageParser, encodeMessage } from './protocol';
 import { PHONE_PORT, TCP_PORT, UDP_PORT, WEB_PORT, getLocalIp } from './utils';
@@ -20,7 +19,6 @@ const state = {
   tcpServer: null,
   udpSocket: null,
   httpServer: null,
-  wss: null,
   discoveryTimer: null,
   heartbeatTimer: null,
   // deviceId -> session（已完成 hello 握手的手机）
@@ -150,8 +148,7 @@ function handleDeviceMessage(session, message) {
         os: info.os ?? '',
         platform: info.platform ?? '',
         connection: info.connection === 'usb' ? 'usb' : 'wifi',
-        // 通过手机连接页（浏览器 WebSocket）接入的设备标记为 web，重连时需重新扫码
-        via: session.direction === 'web' ? 'web' : 'app',
+        via: 'app',
         address: session.address,
         // 手机主动连入时，手机端监听固定端口 53620，便于最近投屏 / 手动 IP 再次主动连入
         port: session.direction === 'inbound' ? (state.ports?.phone ?? PHONE_PORT) : session.port,
@@ -273,7 +270,7 @@ function destroySession(session) {
   handleSocketClose(session);
 }
 
-/** 创建会话（TCP 与 WebSocket 共用，仅传输层不同） */
+/** 创建会话（TCP 传输） */
 function createSession(transport, { direction, address, port }) {
   const session = {
     transport,
@@ -310,42 +307,6 @@ function setupSocket(socket, direction) {
   return session;
 }
 
-/** 接入手机连接页的 WebSocket：消息为单条 JSON，复用同一套协议处理 */
-function setupWebSocket(ws, request) {
-  const transport = {
-    destroyed: false,
-    send: (text) => {
-      if (ws.readyState === 1) {
-        ws.send(text);
-      }
-    },
-    close: () => {
-      transport.destroyed = true;
-      try {
-        ws.close();
-      } catch {
-        // 忽略关闭异常
-      }
-    },
-  };
-  const session = createSession(transport, {
-    direction: 'web',
-    address: request.socket.remoteAddress?.replace('::ffff:', '') ?? '',
-    port: 0,
-  });
-
-  const parser = createMessageParser((message) => handleDeviceMessage(session, message));
-  ws.on('message', (data) => {
-    session.lastSeen = Date.now();
-    parser.feed(`${data.toString('utf8')}\n`);
-  });
-  ws.on('error', () => destroySession(session));
-  ws.on('close', () => {
-    transport.destroyed = true;
-    handleSocketClose(session);
-  });
-}
-
 /** 查找带版本号的手机端 APK（打包后位于 resources/android，开发时位于项目 android/ 目录） */
 function resolvePhoneApk() {
   const dirs = [];
@@ -362,7 +323,14 @@ function resolvePhoneApk() {
       if (files.length) {
         const file = files[files.length - 1];
         const match = /^EchoPhone-(.+)\.apk$/.exec(file);
-        return { path: path.join(dir, file), name: file, version: match?.[1] ?? '' };
+        const fullPath = path.join(dir, file);
+        let size = 0;
+        try {
+          size = fs.statSync(fullPath).size;
+        } catch {
+          // 读取失败时保持 0，仅用于页面展示
+        }
+        return { path: fullPath, name: file, version: match?.[1] ?? '', size };
       }
     } catch {
       // 目录不存在时继续尝试下一个位置
@@ -371,7 +339,26 @@ function resolvePhoneApk() {
   return null;
 }
 
-/** 托管手机连接页（GET /）与基础信息接口（GET /api/info） */
+/** 查找项目图标 PNG（由 src/assets/img/icon.svg 渲染；打包后位于 resources/icon.png，开发时位于项目 src/assets/img） */
+function resolveIconPng() {
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'icon.png'));
+  }
+  candidates.push(path.join(app.getAppPath(), 'src', 'assets', 'img', 'icon.png'));
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // 忽略不可读路径，继续尝试下一个位置
+    }
+  }
+  return null;
+}
+
+/** 托管手机端网页（GET /，仅下载 App 与展示信息）与基础信息接口（GET /api/info） */
 function handleHttpRequest(req, res) {
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
   if (pathname === '/' || pathname === '/connect' || pathname === '/index.html') {
@@ -380,6 +367,28 @@ function handleHttpRequest(req, res) {
       'Cache-Control': 'no-store',
     });
     res.end(MOBILE_PAGE_HTML);
+    return;
+  }
+  // 网页 Logo 与 favicon：与桌面端、Android 端共用同一项目图标
+  if (pathname === '/icon.png' || pathname === '/favicon.ico') {
+    const iconPath = resolveIconPng();
+    if (!iconPath) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Icon Not Found');
+      return;
+    }
+    try {
+      const content = fs.readFileSync(iconPath);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': content.length,
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end(content);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Icon Not Found');
+    }
     return;
   }
   if (pathname === '/api/info') {
@@ -393,13 +402,15 @@ function handleHttpRequest(req, res) {
         name: 'Echo',
         version: app.getVersion(),
         host: state.info?.host ?? '',
+        tcpPort: state.info?.tcpPort ?? null,
         apkName: apk?.name ?? null,
         apkVersion: apk?.version ?? '',
+        apkSize: apk?.size ?? 0,
       }),
     );
     return;
   }
-  // Android 手机端 APK：手机连接页提供下载，安装后可同步真实已安装应用
+  // Android 手机端 APK：手机端网页提供下载，安装后可同步真实已安装应用
   if (pathname === '/app.apk') {
     const apk = resolvePhoneApk();
     if (!apk) {
@@ -498,26 +509,17 @@ export function startConnection(options = {}) {
 
   registerIpc();
 
-  // TCP 服务：接收手机端的主动连接（扫码连接）
+  // TCP 服务：接收手机端的主动连接（App 自动发现 / 扫码后手动连接）
   state.tcpServer = net.createServer((socket) => setupSocket(socket, 'inbound'));
   state.tcpServer.on('error', (err) => {
     notify('connection:error', `投屏服务启动失败：${err.message}`);
   });
   state.tcpServer.listen(ports.tcp, '0.0.0.0');
 
-  // HTTP + WebSocket：托管手机连接页（手机扫码后用浏览器打开，无需安装 App）
-  state.wss = new WebSocketServer({ noServer: true });
+  // HTTP：托管手机端网页（扫码打开，仅用于下载 Android App 与展示信息）
   state.httpServer = http.createServer(handleHttpRequest);
   state.httpServer.on('error', (err) => {
-    notify('connection:error', `手机连接页启动失败：${err.message}`);
-  });
-  state.httpServer.on('upgrade', (req, socket, head) => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
-    if (pathname !== '/ws') {
-      socket.destroy();
-      return;
-    }
-    state.wss.handleUpgrade(req, socket, head, (ws) => setupWebSocket(ws, req));
+    notify('connection:error', `手机端网页服务启动失败：${err.message}`);
   });
   state.httpServer.listen(ports.web, '0.0.0.0');
 
@@ -592,10 +594,6 @@ export function stopConnection() {
   for (const session of [...state.sessions.values(), ...state.pendingSockets]) {
     destroySession(session);
   }
-  for (const client of state.wss?.clients ?? []) {
-    client.terminate();
-  }
-  state.wss?.close();
   state.httpServer?.close();
   state.tcpServer?.close();
   state.udpSocket?.close();
