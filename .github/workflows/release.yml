@@ -44,7 +44,7 @@ jobs:
       # 缓存 Android 34 平台与 build-tools，后续发布免去重复下载
       - name: Cache Android SDK components
         id: android-sdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /usr/local/lib/android/sdk/platforms/android-34
@@ -119,7 +119,7 @@ jobs:
 
       # 缓存 Electron 与 electron-builder 的下载（Electron 二进制、NSIS / winCodeSign 等工具）
       - name: Cache Electron downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/electron
