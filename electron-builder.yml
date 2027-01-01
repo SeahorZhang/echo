@@ -36,6 +36,10 @@ extraResources:
 # 未配置 Developer ID 证书时的 macOS ad-hoc 签名兜底（见 build/after-pack.mjs）
 afterPack: ./build/after-pack.mjs
 
+# 使用内置自更新器下载完整安装包，不依赖 electron-updater 差分更新：
+# 构建完成后清理所有 .blockmap 文件，并移除 latest*.yml 中对应字段
+afterAllArtifactBuild: ./build/after-all-artifact-build.mjs
+
 # 自动更新发布源：electron-builder 打包时生成 latest.yml / latest-mac.yml / latest-linux.yml 并上传到 GitHub Releases，
 # 客户端由内置自更新器（src/main/self-updater.js）读取这些文件判断是否有新版本。
 publish:
@@ -60,6 +64,10 @@ mac:
     - zip
   artifactName: ${productName}-${version}-${arch}.${ext}
 
+# DMG 仅用于手动安装，不参与应用内更新，无需生成 .dmg.blockmap
+dmg:
+  writeUpdateInfo: false
+
 win:
   icon: src/assets/img/icon.png
   target:
@@ -67,6 +75,8 @@ win:
   artifactName: ${productName}-Setup-${version}-${arch}.${ext}
 
 nsis:
+  # 不生成差分更新 blockmap，应用内更新直接下载完整安装包
+  differentialPackage: false
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

@@ -253,7 +253,6 @@ jobs:
             dist/*.dmg
             dist/*.zip
             dist/*.exe
-            dist/*.blockmap
             dist/*.AppImage
             dist/*.deb
             dist/latest*.yml
