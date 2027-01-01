@@ -47,6 +47,12 @@ import {
 } from '../src/main/connection/manager';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+const androidManifest = fs.readFileSync(
+  path.join(process.cwd(), 'android', 'AndroidManifest.xml'),
+  'utf8',
+);
+// Android 版本独立于桌面端版本：APK 版本取自 AndroidManifest，而不是 package.json
+const androidVersion = /android:versionName="([^"]*)"/.exec(androidManifest)?.[1] ?? '';
 const tlsDir = path.join(process.cwd(), 'src/main/connection/tls');
 const tlsKey = fs.readFileSync(path.join(tlsDir, 'server.key'));
 const tlsCert = fs.readFileSync(path.join(tlsDir, 'server.crt'));
@@ -296,7 +302,7 @@ describe('TCP 入站会话', () => {
     expect(welcome).toEqual({
       type: 'welcome',
       desktop: { name: 'Echo', version: pkg.version },
-      apkVersion: pkg.version,
+      apkVersion: androidVersion,
       token: expect.any(String),
     });
     expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
@@ -1035,8 +1041,8 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       version: pkg.version,
       host: '127.0.0.1',
       tcpPort: ports.tcp,
-      apkName: `EchoPhone-${pkg.version}.apk`,
-      apkVersion: pkg.version,
+      apkName: `EchoPhone-${androidVersion}.apk`,
+      apkVersion: androidVersion,
     });
     // 配对码只通过桌面端界面展示，不能出现在未鉴权的 HTTP 信息接口中
     expect(info).not.toHaveProperty('pairingCode');
@@ -1044,7 +1050,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     expect(apkRes.status).toBe(200);
     expect(apkRes.headers['content-type']).toBe('application/vnd.android.package-archive');
     expect(apkRes.headers['content-disposition']).toBe(
-      `attachment; filename="EchoPhone-${pkg.version}.apk"`,
+      `attachment; filename="EchoPhone-${androidVersion}.apk"`,
     );
     expect(Number(apkRes.headers['content-length'])).toBeGreaterThan(0);
     expect(apkRes.body.length).toBe(Number(apkRes.headers['content-length']));
@@ -1062,19 +1068,19 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     try {
       const devDir = path.join(tmp, 'android', 'dev');
       fs.mkdirSync(devDir, { recursive: true });
-      fs.writeFileSync(path.join(devDir, `EchoPhone-dev-${pkg.version}.apk`), 'dev-apk');
+      fs.writeFileSync(path.join(devDir, `EchoPhone-dev-${androidVersion}.apk`), 'dev-apk');
 
       harness.appPath = tmp;
       harness.isPackaged = false;
       const info = JSON.parse((await httpRequest(ports.web, '/api/info')).body.toString('utf8'));
       expect(info).toMatchObject({
-        apkName: `EchoPhone-dev-${pkg.version}.apk`,
-        apkVersion: pkg.version,
+        apkName: `EchoPhone-dev-${androidVersion}.apk`,
+        apkVersion: androidVersion,
       });
       const res = await httpRequest(ports.web, '/app.apk');
       expect(res.status).toBe(200);
       expect(res.headers['content-disposition']).toBe(
-        `attachment; filename="EchoPhone-dev-${pkg.version}.apk"`,
+        `attachment; filename="EchoPhone-dev-${androidVersion}.apk"`,
       );
       expect(res.body.toString()).toBe('dev-apk');
 

@@ -1,6 +1,6 @@
 {
   "name": "echo",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Echo - 将手机 App 画面投屏到电脑的桌面软件",
   "main": "out/main/index.js",
   "author": {
