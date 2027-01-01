@@ -12,6 +12,9 @@ files:
 
 asar: true
 
+# 未配置 Developer ID 证书时的 macOS ad-hoc 签名兜底（见 build/after-pack.mjs）
+afterPack: ./build/after-pack.mjs
+
 # 自动更新发布源：electron-builder 打包时生成 latest.yml / latest-mac.yml 并上传到 GitHub Releases，
 # 客户端由 electron-updater 读取这些文件判断是否有新版本。
 publish:
@@ -24,6 +27,13 @@ publish:
 mac:
   category: public.app-category.productivity
   icon: src/assets/img/icon.png
+  # 签名与公证：配置了 CSC_LINK 时 electron-builder 用 Developer ID 签名并公证；
+  # 未配置时由 build/after-pack.mjs 补整包 ad-hoc 签名（签名完整，但首次运行仍需清除隔离属性）
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: true
   target:
     - dmg
     - zip

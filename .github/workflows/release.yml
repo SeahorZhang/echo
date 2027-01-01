@@ -52,7 +52,8 @@ jobs:
         env:
           # Actions 内置令牌，无需手动配置；需要仓库 Settings → Actions → General 中 Workflow permissions 允许读写
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # macOS 代码签名与公证：在仓库 Secrets 中配置后自动生效，未配置时跳过签名
+          # macOS 代码签名与公证：在仓库 Secrets 中配置后自动生效；
+          # 未配置时由 build/after-pack.mjs 补整包 ad-hoc 签名（首次运行仍需 xattr -cr）
           # CSC_LINK: ${{ secrets.CSC_LINK }}
           # CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           # APPLE_ID: ${{ secrets.APPLE_ID }}

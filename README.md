@@ -126,11 +126,13 @@ echo/
 
 > 注意：macOS 自动更新要求应用已完成代码签名（Developer ID）；未签名时下载与校验会失败。Windows 未签名安装包可以更新，但会触发 SmartScreen 提示。macOS 签名与公证凭据可在仓库 Secrets 中配置 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`，工作流已预留对应环境变量。首次正式发布前请同步修改 `appId` 与 GitHub 仓库地址。
 >
+> 未配置 `CSC_LINK` 时，`build/after-pack.mjs` 会对 macOS 产物补一次整包 ad-hoc 签名（`codesign --verify --deep --strict` 可通过，`Info.plist` 已绑定、`_CodeSignature/CodeResources` 齐全），避免出现「Echo.app 已损坏，无法打开」。但 ad-hoc 不是 Developer ID，从浏览器下载后首次运行仍需清除隔离属性：`xattr -cr /Applications/Echo.app`；且 macOS 自动更新依旧不可用。
+>
 > 工作流依赖仓库 Settings → Actions → General 中允许工作流写入仓库内容（`GITHUB_TOKEN` 已在工作流内声明 `contents: write` 权限）；如仓库策略限制为只读，需要改为读写。
 
 ## 常见配置说明
 
 - **应用标识**：`electron-builder.yml` 中的 `appId`（当前为 `com.echo.desktop`），正式发布前请改为自有域名反写
 - **版本号**：修改 `package.json` 的 `version`，安装包文件名会自动引用
-- **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等），模板默认不签名，适合本地调试与内部分发
+- **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等）；未配置时 macOS 产物默认做 ad-hoc 签名兜底（见 `build/after-pack.mjs`），签名完整但首次运行仍需 `xattr -cr`，适合本地调试与内部分发
 - **自动更新**：已接入 electron-updater，详见上文「自动更新」章节
