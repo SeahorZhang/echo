@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import iconPath from '../../src/assets/img/icon.png?asset';
 import devIconPath from '../../src/assets/img/icon-dev.png?asset';
@@ -14,7 +15,7 @@ import {
   stopConnection,
   syncAdbDevices,
 } from './connection/manager';
-import { createScrcpyManager } from './scrcpy';
+import { createScrcpyManager, getScrcpyFrameHeight, getScrcpyWindowSize } from './scrcpy';
 import { createPhoneUpdater } from './phone-updater';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
@@ -29,6 +30,330 @@ app.setName('Echo');
 let mainWindow = null;
 let aboutWindow = null;
 let adbPollTimer = null;
+
+// 打开投屏时的过渡屏幕：覆盖 scrcpy 窗口启动瞬间的空白 / 闪屏，首帧就绪并至少展示片刻后淡出
+const castSplashes = new Map();
+const CAST_SPLASH_SETTLE_MS = 80;
+const CAST_SPLASH_MAX_VISIBLE_MS = 1100;
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+let appIconDataUrl = '';
+try {
+  appIconDataUrl = `data:image/png;base64,${fs.readFileSync(APP_ICON).toString('base64')}`;
+} catch {
+  appIconDataUrl = '';
+}
+
+function buildCastSplashHtml(session) {
+  const appName = escapeHtml(session.appName || '投屏');
+  const deviceName = escapeHtml(session.deviceName || '');
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 18%,#ffffff 0,#f5f6f8 56%,#eaedf4 100%);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;color:#16181d;user-select:none;-webkit-user-select:none}
+.card{display:flex;flex-direction:column;align-items:center;text-align:center;padding:24px;animation:in .22s ease-out both}
+.icon{width:60px;height:60px;border-radius:17px;object-fit:cover;box-shadow:0 10px 28px rgba(91,91,214,.18),0 2px 6px rgba(22,24,29,.08)}
+.label{margin-top:20px;font-size:11px;letter-spacing:.08em;color:#6b7382}
+.name{margin-top:7px;max-width:260px;font-size:19px;font-weight:600;letter-spacing:-.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.device{margin-top:6px;max-width:240px;font-size:11px;color:#6b7382;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spinner{width:20px;height:20px;margin-top:24px;border-radius:50%;border:2px solid rgba(91,91,214,.16);border-top-color:#5b5bd6;animation:spin .75s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes in{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+</style></head><body><div class="card">
+${appIconDataUrl ? `<img class="icon" src="${appIconDataUrl}" alt="">` : ''}
+<div class="label">正在打开</div>
+<div class="name">${appName}</div>
+${deviceName ? `<div class="device">${deviceName}</div>` : ''}
+<div class="spinner"></div>
+</div></body></html>`;
+}
+
+function createCastSplash(key, session) {
+  if (!app?.isReady?.() || !screen) {
+    return null;
+  }
+  if (castSplashes.has(key)) {
+    return castSplashes.get(key);
+  }
+  const baseWidth = Number(session.windowWidth) || 342;
+  const baseHeight = Number(session.windowHeight) || 760;
+  // 与 scrcpy 外框完全等大：内容尺寸 + 标题栏高度
+  const width = baseWidth;
+  const height = baseHeight + getScrcpyFrameHeight(process.platform);
+  let bounds;
+  try {
+    const hasPosition =
+      Number.isFinite(Number(session.windowX)) && Number.isFinite(Number(session.windowY));
+    if (hasPosition) {
+      bounds = {
+        x: Math.round(Number(session.windowX)),
+        y: Math.round(Number(session.windowY)),
+        width,
+        height,
+      };
+    } else {
+      const display =
+        mainWindow && !mainWindow.isDestroyed()
+          ? screen.getDisplayMatching(mainWindow.getBounds())
+          : screen.getPrimaryDisplay();
+      const area = display.workArea;
+      bounds = {
+        x: Math.round(area.x + (area.width - width) / 2),
+        y: Math.round(area.y + (area.height - height) / 2),
+        width,
+        height,
+      };
+    }
+  } catch {
+    return null;
+  }
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#f5f6f8',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: false,
+    show: false,
+    hasShadow: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  try {
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setIgnoreMouseEvents(true);
+  } catch {
+    // 部分平台不支持最大化置顶级别，保持默认置顶即可
+  }
+  const entry = {
+    win,
+    timer: null,
+    fallbackTimer: null,
+    pollTimer: null,
+    pollTries: 0,
+    shownAt: Date.now(),
+    fallbackAt: Date.now() + CAST_SPLASH_MAX_VISIBLE_MS,
+    firstFrame: session.fps != null,
+    appReady: !session.appId,
+    pollStarted: false,
+    closeScheduled: false,
+    closing: false,
+  };
+  castSplashes.set(key, entry);
+  win.once('ready-to-show', () => {
+    if (entry.closing || win.isDestroyed()) {
+      return;
+    }
+    try {
+      win.showInactive();
+    } catch {
+      win.show();
+    }
+  });
+  win.on('closed', () => {
+    if (castSplashes.get(key) === entry) {
+      castSplashes.delete(key);
+    }
+  });
+  win
+    .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildCastSplashHtml(session))}`)
+    .catch(() => {});
+  entry.fallbackTimer = setTimeout(
+    () => closeCastSplash(key, false),
+    CAST_SPLASH_MAX_VISIBLE_MS,
+  );
+  entry.fallbackTimer.unref?.();
+  if (entry.firstFrame) {
+    startCastSplashReadiness(key, entry, session);
+  }
+  return entry;
+}
+
+/** 首帧已到达且目标 App 窗口已真正显示后，短暂停留再淡出 */
+function maybeFinishCastSplash(key, entry) {
+  if (!entry || entry.closing || entry.closeScheduled) {
+    return;
+  }
+  if (!entry.firstFrame || !entry.appReady) {
+    return;
+  }
+  entry.closeScheduled = true;
+  clearTimeout(entry.pollTimer);
+  clearTimeout(entry.fallbackTimer);
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => closeCastSplash(key, false), CAST_SPLASH_SETTLE_MS);
+  entry.timer.unref?.();
+}
+
+/** 首帧到达后轮询 ADB，等待目标 App 窗口真正可见；dumpsys 连续失败时回退为首帧信号 */
+function startCastSplashReadiness(key, entry, session) {
+  if (entry.pollStarted || entry.appReady || entry.closing || entry.closeScheduled) {
+    return;
+  }
+  entry.pollStarted = true;
+  const serial = String(session.serial ?? '');
+  const appId = String(session.appId ?? '');
+  if (!serial || !appId) {
+    entry.appReady = true;
+    maybeFinishCastSplash(key, entry);
+    return;
+  }
+  const poll = async () => {
+    if (
+      entry.closing ||
+      entry.closeScheduled ||
+      entry.appReady ||
+      castSplashes.get(key) !== entry
+    ) {
+      return;
+    }
+    let visible = null;
+    try {
+      visible = await scrcpy.isAppWindowVisible(serial, appId);
+    } catch {
+      visible = null;
+    }
+    if (
+      entry.closing ||
+      entry.closeScheduled ||
+      castSplashes.get(key) !== entry
+    ) {
+      return;
+    }
+    if (visible === true) {
+      entry.appReady = true;
+      maybeFinishCastSplash(key, entry);
+      return;
+    }
+    entry.pollTries += 1;
+    // 部分机型 / 权限无法读取 dumpsys 窗口信息：连续失败时退回首帧信号，避免一直等到超时
+    if (visible === null && entry.pollTries >= 3) {
+      entry.appReady = true;
+      maybeFinishCastSplash(key, entry);
+      return;
+    }
+    if (Date.now() >= entry.fallbackAt) {
+      return;
+    }
+    entry.pollTimer = setTimeout(poll, 70);
+    entry.pollTimer.unref?.();
+  };
+  poll();
+}
+
+function closeCastSplash(key, immediate = false) {
+  const entry = castSplashes.get(key);
+  if (!entry || entry.closing) {
+    return;
+  }
+  entry.closing = true;
+  clearTimeout(entry.timer);
+  clearTimeout(entry.fallbackTimer);
+  clearTimeout(entry.pollTimer);
+  const win = entry.win;
+  if (immediate || !win || win.isDestroyed()) {
+    if (win && !win.isDestroyed()) {
+      win.destroy();
+    }
+    if (castSplashes.get(key) === entry) {
+      castSplashes.delete(key);
+    }
+    return;
+  }
+  let opacity = 1;
+  const fade = () => {
+    if (!win || win.isDestroyed()) {
+      if (castSplashes.get(key) === entry) {
+        castSplashes.delete(key);
+      }
+      return;
+    }
+    opacity -= 0.2;
+    if (opacity <= 0) {
+      win.destroy();
+      return;
+    }
+    try {
+      win.setOpacity(opacity);
+    } catch {
+      win.destroy();
+      return;
+    }
+    entry.timer = setTimeout(fade, 16);
+  };
+  fade();
+}
+
+/** 计算投屏窗口与过渡屏幕共用的屏幕外框位置（居中于 Echo 当前所在显示器） */
+function withCastWindowBounds(device) {
+  if (!device || typeof device !== 'object' || !screen) {
+    return device;
+  }
+  try {
+    const display =
+      mainWindow && !mainWindow.isDestroyed()
+        ? screen.getDisplayMatching(mainWindow.getBounds())
+        : screen.getPrimaryDisplay();
+    const area = display.workArea;
+    const size = getScrcpyWindowSize(device);
+    const outerHeight = size.height + getScrcpyFrameHeight(process.platform);
+    return {
+      ...device,
+      windowX: Math.round(area.x + (area.width - size.width) / 2),
+      windowY: Math.round(area.y + (area.height - outerHeight) / 2),
+    };
+  } catch {
+    return device;
+  }
+}
+
+function syncCastSplashes(state) {
+  const sessions = state?.sessions ?? {};
+  for (const [key, entry] of [...castSplashes.entries()]) {
+    const session = sessions[key];
+    if (!session || !['starting', 'running'].includes(session.status)) {
+      closeCastSplash(key, true);
+      continue;
+    }
+    if (session.fps != null) {
+      entry.firstFrame = true;
+      startCastSplashReadiness(key, entry, session);
+      maybeFinishCastSplash(key, entry);
+    }
+  }
+  for (const [key, session] of Object.entries(sessions)) {
+    if (!session || !['starting', 'running'].includes(session.status)) {
+      continue;
+    }
+    let entry = castSplashes.get(key);
+    if (!entry) {
+      entry = createCastSplash(key, session);
+    }
+    if (entry && session.fps != null) {
+      entry.firstFrame = true;
+      startCastSplashReadiness(key, entry, session);
+      maybeFinishCastSplash(key, entry);
+    }
+  }
+}
 
 // 上一次推送给连接服务的各设备真实编码帧率（用于停止投屏后清空）
 const lastScrcpyFps = new Map();
@@ -117,6 +442,11 @@ function syncScrcpyFps(state) {
 // 视频画面统一由 scrcpy 提供：按设备投屏状态自动启动 / 关闭 scrcpy 窗口
 function broadcastScrcpyState(state) {
   try {
+    syncCastSplashes(state);
+  } catch {
+    // 过渡屏幕同步失败不影响投屏与状态推送
+  }
+  try {
     syncClosedScrcpySessions(state);
   } catch {
     // 会话关闭同步失败不影响 scrcpy 状态推送
@@ -170,7 +500,11 @@ function registerScrcpyIpc() {
       name: String(device?.name ?? ''),
       address: String(device?.address ?? ''),
     };
-    return scrcpy.start(safeDevice, appId ? String(appId) : null, appName ? String(appName) : '');
+    return scrcpy.start(
+      withCastWindowBounds(safeDevice),
+      appId ? String(appId) : null,
+      appName ? String(appName) : '',
+    );
   });
   ipcMain.handle('scrcpy:stop', (_event, deviceId, appId) =>
     scrcpy.stop(String(deviceId ?? ''), appId ? String(appId) : undefined),
@@ -395,7 +729,7 @@ app.whenReady().then(() => {
   createWindow();
   initAutoUpdater();
   registerScrcpyIpc();
-  setCastChangeHandler((device) => scrcpy.syncDevice(device));
+  setCastChangeHandler((device) => scrcpy.syncDevice(withCastWindowBounds(device)));
   setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
   // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
   setDeviceOnlineHandler((device, meta = {}) => {

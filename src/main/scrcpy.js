@@ -25,6 +25,39 @@ export function parseAdbVersion(output) {
   return match ? match[1] : '';
 }
 
+/**
+ * 判断 `adb shell dumpsys window windows` 输出中目标 App 是否已有可见窗口：
+ * 需要匹配该包名的 Window 块，且已有 Surface、未标记不可见 / 未就绪。
+ */
+export function isAppWindowVisible(output, appId) {
+  const pkg = String(appId ?? '').trim();
+  if (!pkg) {
+    return false;
+  }
+  const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const marker = new RegExp(`(^|[\\s{/])${escaped}([/\\s}]|$)`);
+  const blocks = String(output ?? '').split(/\r?\n(?=\s*Window #\d+)/);
+  for (const block of blocks) {
+    const header = block.split(/\r?\n/, 1)[0] ?? '';
+    if (!/^\s*Window #\d+/.test(header) || !marker.test(header)) {
+      continue;
+    }
+    if (!/mHasSurface\s*=\s*true/.test(block)) {
+      continue;
+    }
+    if (/isReadyForDisplay\(\)\s*=\s*false/.test(block)) {
+      continue;
+    }
+    if (/isVisible\s*=\s*false/.test(block) || /isOnScreen\s*=\s*false/.test(block)) {
+      continue;
+    }
+    if (/isVisible\s*=\s*true/.test(block) || /isOnScreen\s*=\s*true/.test(block)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 解析 scrcpy `--print-fps` 输出行中的真实编码帧率（如 "60 fps" / "60 fps (+2 frames skipped)"） */
 export function parseFpsFromLine(line) {
   const match = /(\d+)\s+fps\b/i.exec(String(line ?? ''));
@@ -155,19 +188,65 @@ export function scrcpySessionKey(deviceId, appId) {
 }
 
 /**
- * 构造 scrcpy 启动参数：指定序列号、窗口标题、保持唤醒、关闭音频。
+ * 计算投屏窗口尺寸（与手机分辨率同比例，限制最大宽高），同时用于 scrcpy 窗口与打开过渡屏幕，
+ * 避免窗口启动时大小跳变或露出空白闪烁。
+ */
+export function getScrcpyWindowSize(device) {
+  const match = /(\d+)\s*[×xX]\s*(\d+)/.exec(String(device?.resolution ?? ''));
+  let ratio = match ? Number(match[1]) / Number(match[2]) : 1080 / 2400;
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    ratio = 1080 / 2400;
+  }
+  // 防止异常分辨率导致窗口过扁或过窄
+  ratio = Math.min(1.2, Math.max(0.35, ratio));
+  const maxWidth = 390;
+  const maxHeight = 760;
+  let width = maxWidth;
+  let height = Math.round(width / ratio);
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = Math.round(height * ratio);
+  }
+  return { width: Math.max(220, width), height: Math.max(360, height) };
+}
+
+/** 投屏窗口标题栏 / 外框相对内容区的高度（用于过渡屏幕与 scrcpy 窗口精确重叠） */
+export function getScrcpyFrameHeight(platform = process.platform) {
+  if (platform === 'darwin') {
+    return 32;
+  }
+  if (platform === 'win32') {
+    return 31;
+  }
+  return 37;
+}
+
+/**
+ * 构造 scrcpy 启动参数：指定序列号、窗口标题、窗口置顶（始终显示在 Echo 应用上方）、固定初始窗口尺寸、
+ * 保持唤醒、关闭音频。
  * 打开 App 时使用 `--new-display` 创建虚拟屏幕，并通过 `--start-app=+<包名>` 在该虚拟屏幕上启动 App
  * （`+` 前缀会先强制停止该 App 再启动，确保它运行在独立虚拟屏幕而不是手机主屏幕）。
  */
 export function buildScrcpyArgs(device, serial, appId, appName) {
   const title = ['Echo', device?.name || 'Android', appName].filter(Boolean).join(' · ');
+  const size = getScrcpyWindowSize(device);
   const args = [
     `--serial=${serial}`,
     `--window-title=${title}`,
+    '--always-on-top',
+    `--window-width=${size.width}`,
+    `--window-height=${size.height}`,
     '--stay-awake',
     '--no-audio',
     '--print-fps',
   ];
+  const windowX = Number(device?.windowX);
+  const windowY = Number(device?.windowY);
+  if (Number.isFinite(windowX) && Number.isFinite(windowY)) {
+    // macOS SDL 的窗口 Y 以内容区为基准，需要加上标题栏高度才能让外框与目标位置对齐
+    const yOffset = process.platform === 'darwin' ? getScrcpyFrameHeight('darwin') : 0;
+    args.push(`--window-x=${Math.round(windowX)}`, `--window-y=${Math.round(windowY + yOffset)}`);
+  }
   if (appId) {
     args.push('--new-display', `--start-app=+${appId}`);
   }
@@ -608,12 +687,18 @@ export function createScrcpyManager({
     }
     const id = appId ? String(appId) : null;
     const key = scrcpySessionKey(deviceId, id);
+    const windowSize = getScrcpyWindowSize(device);
     const baseSession = {
       key,
       deviceId,
       deviceName: device.name ?? '',
       appId: id,
       appName: appName ?? '',
+      // 投屏窗口与过渡屏幕共用的窗口尺寸与外框位置
+      windowWidth: windowSize.width,
+      windowHeight: windowSize.height,
+      windowX: Number.isFinite(Number(device?.windowX)) ? Number(device.windowX) : null,
+      windowY: Number.isFinite(Number(device?.windowY)) ? Number(device.windowY) : null,
       // 实际编码帧率：从 scrcpy --print-fps 输出解析，未输出前为 null
       fps: null,
     };
@@ -800,6 +885,27 @@ export function createScrcpyManager({
       }
     }
     return stopped ? { ok: true } : { ok: false, error: '该设备没有运行中的 scrcpy 会话' };
+  }
+
+  /** 查询目标 App 窗口是否已经真正显示（用于关闭打开投屏时的过渡屏幕）；命令失败返回 null */
+  async function isAppWindowVisible(serial, appId) {
+    const adbPath = ensureAdb();
+    if (!adbPath || !serial || !appId) {
+      return null;
+    }
+    try {
+      const result = await runAsync(
+        adbPath,
+        ['-s', String(serial), 'shell', 'dumpsys', 'window', 'windows'],
+        2000,
+      );
+      if (!result.ok) {
+        return null;
+      }
+      return isAppWindowVisible(result.stdout, appId);
+    } catch {
+      return null;
+    }
   }
 
   /** 跟随设备投屏状态：为每个投屏 App 启动独立虚拟屏幕窗口，取消投屏 / 设备断开时关闭对应窗口 */
@@ -1022,5 +1128,6 @@ export function createScrcpyManager({
     connect,
     disconnect,
     autoConnect,
+    isAppWindowVisible,
   };
 }

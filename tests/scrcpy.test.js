@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildScrcpyArgs,
+  getScrcpyWindowSize,
   createScrcpyManager,
   matchAdbSerial,
   parseAdbDevices,
@@ -17,6 +18,7 @@ import {
   parseFpsFromLine,
   parseMdnsServiceForHost,
   parseScrcpyVersion,
+  isAppWindowVisible,
   scrcpySessionKey,
 } from '../src/main/scrcpy';
 
@@ -172,12 +174,49 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(parseMdnsServiceForHost('', '192.168.1.20')).toBe('');
   });
 
+  it('解析目标 App 窗口是否真正可见（需有 Surface 且未标记不可见 / 未就绪）', () => {
+    const visible = `WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #0 Window{1a2b u0 com.android.systemui/com.android.systemui.keyguard.KeyguardService}:
+    mHasSurface=true isReadyForDisplay()=true
+    isOnScreen=true
+    isVisible=true
+  Window #1 Window{3c4d u0 com.demo.douyin/com.demo.douyin.SplashActivity}:
+    mDisplayId=2 mSession=Session{9f8e}
+    mHasSurface=true isReadyForDisplay()=true
+    isOnScreen=true
+    isVisible=true
+`;
+    expect(isAppWindowVisible(visible, 'com.demo.douyin')).toBe(true);
+    expect(isAppWindowVisible(visible, 'com.demo.douyin.util')).toBe(false);
+    expect(isAppWindowVisible(visible, 'com.other.app')).toBe(false);
+
+    const notReady = `WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #1 Window{3c4d u0 com.demo.douyin/com.demo.douyin.SplashActivity}:
+    mHasSurface=true isReadyForDisplay()=false
+    isOnScreen=false
+    isVisible=false
+`;
+    expect(isAppWindowVisible(notReady, 'com.demo.douyin')).toBe(false);
+
+    const surfaceMissing = `  Window #1 Window{3c4d u0 com.demo.douyin/com.demo.douyin.MainActivity}:
+    mHasSurface=false
+    isOnScreen=true
+    isVisible=true
+`;
+    expect(isAppWindowVisible(surfaceMissing, 'com.demo.douyin')).toBe(false);
+    expect(isAppWindowVisible('', 'com.demo.douyin')).toBe(false);
+    expect(isAppWindowVisible(visible, '')).toBe(false);
+  });
+
   it('打开 App 时使用 --new-display 创建虚拟屏幕并在其中启动 App', () => {
     expect(
       buildScrcpyArgs({ name: '小米 15' }, '192.168.1.20:5555', 'com.demo.douyin', '抖音'),
     ).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · 小米 15 · 抖音',
+      '--always-on-top',
+      '--window-width=342',
+      '--window-height=760',
       '--stay-awake',
       '--no-audio',
       '--print-fps',
@@ -188,6 +227,9 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(buildScrcpyArgs({ name: '小米 15' }, 'serial-1', null)).toEqual([
       '--serial=serial-1',
       '--window-title=Echo · 小米 15',
+      '--always-on-top',
+      '--window-width=342',
+      '--window-height=760',
       '--stay-awake',
       '--no-audio',
       '--print-fps',
@@ -196,6 +238,14 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(parseFpsFromLine('45 fps (+3 frames skipped)')).toBe(45);
     expect(parseFpsFromLine('no fps info')).toBeNull();
     expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
+    expect(getScrcpyWindowSize({ resolution: '1080 × 2400' })).toEqual({
+      width: 342,
+      height: 760,
+    });
+    expect(getScrcpyWindowSize({ resolution: '1080 × 1920' })).toEqual({
+      width: 390,
+      height: 693,
+    });
     expect(scrcpySessionKey('d1', 'com.a')).toBe('d1::com.a');
     expect(scrcpySessionKey('d1', null)).toBe('d1');
   });
@@ -282,6 +332,9 @@ describe('scrcpy 管理器', () => {
     expect(spawn.mock.calls[0][1]).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · Pixel 9 · 应用 A',
+      '--always-on-top',
+      '--window-width=342',
+      '--window-height=760',
       '--stay-awake',
       '--no-audio',
       '--print-fps',
@@ -291,6 +344,9 @@ describe('scrcpy 管理器', () => {
     expect(spawn.mock.calls[1][1]).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · Pixel 9 · 应用 B',
+      '--always-on-top',
+      '--window-width=342',
+      '--window-height=760',
       '--stay-awake',
       '--no-audio',
       '--print-fps',
