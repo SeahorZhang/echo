@@ -1,0 +1,87 @@
+<script setup>
+import { Icon } from '@iconify/vue';
+import { motion } from 'motion-v';
+import { useDevices } from '../stores/devices';
+
+defineProps({
+  device: {
+    type: Object,
+    required: true,
+  },
+});
+
+const { state, filteredApps, toggleApp } = useDevices();
+
+const isCasting = (device, app) => device.apps.some((item) => item.id === app.id);
+</script>
+
+<template>
+  <div class="rounded-2xl border border-line bg-surface p-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="text-base font-semibold tracking-tight">选择要投屏的 App</h2>
+        <p class="mt-0.5 text-[11px] text-muted">点击 App 开始或停止投屏，可同时投屏多个 App</p>
+      </div>
+
+      <div class="flex shrink-0 items-center gap-3">
+        <span class="text-[11px] text-muted">
+          已投屏 {{ device.apps.length }} 个 ·
+          {{
+            state.keyword.trim()
+              ? `找到 ${filteredApps.length} 个 App`
+              : `共 ${filteredApps.length} 个 App`
+          }}
+        </span>
+        <label class="relative">
+          <span class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted">
+            <Icon icon="lucide:search" class="h-3.5 w-3.5" />
+          </span>
+          <input
+            v-model="state.keyword"
+            type="search"
+            placeholder="搜索 App"
+            class="h-8 w-44 rounded-lg border border-line bg-surface pr-3 pl-8 text-xs transition outline-none placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
+          />
+        </label>
+      </div>
+    </div>
+
+    <div v-if="filteredApps.length" class="mt-3 grid grid-cols-3 gap-2.5 min-[900px]:grid-cols-6">
+      <motion.button
+        v-for="(app, index) in filteredApps"
+        :key="app.id"
+        type="button"
+        class="flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 transition"
+        :class="
+          isCasting(device, app)
+            ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
+            : 'border-line bg-surface hover:border-accent/40'
+        "
+        :initial="{ opacity: 0, scale: 0.9 }"
+        :animate="{ opacity: 1, scale: 1 }"
+        :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
+        @click="toggleApp(app)"
+      >
+        <span
+          class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
+          :class="app.tone"
+        >
+          {{ app.name.slice(0, 1) }}
+        </span>
+        <span
+          class="w-full truncate text-center text-xs font-medium"
+          :class="isCasting(device, app) ? 'text-accent' : ''"
+        >
+          {{ app.name }}
+        </span>
+      </motion.button>
+    </div>
+
+    <div
+      v-else
+      class="mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs text-muted"
+    >
+      没有找到与「{{ state.keyword.trim() }}」匹配的 App
+    </div>
+  </div>
+</template>

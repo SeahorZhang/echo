@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+import { contextBridge, ipcRenderer } from 'electron';
 
 // Expose a minimal, explicit API to the renderer process.
 // Do not expose raw ipcRenderer or Node.js APIs here.

@@ -2,6 +2,6 @@
   "singleQuote": true,
   "printWidth": 100,
   "plugins": ["prettier-plugin-tailwindcss"],
-  "tailwindStylesheet": "./src/renderer/app.css",
+  "tailwindStylesheet": "./src/renderer/src/assets/app.css",
   "tailwindFunctions": ["clsx", "cn"]
 }

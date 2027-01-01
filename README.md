@@ -4,39 +4,48 @@ Echo 是一款将手机 App 画面投屏到电脑的桌面软件，基于 Electr
 
 ## 项目简介
 
-Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上：手机端发起投屏后，电脑端以独立窗口显示画面，便于演示、办公、直播或在大屏上操作手机应用。
+Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上：在手机上打开任意 App 并发起投屏后，电脑端以独立卡片 / 窗口显示该 App 画面，便于演示、办公、直播或在大屏上操作手机应用。
 
 > 当前仓库处于初始化阶段，已完成桌面端工程骨架、构建打包、界面样式与图标配置；投屏核心功能尚未接入。
 
 ### 规划中的能力
 
 - 手机与电脑在同一局域网内自动发现并建立连接
-- 实时投屏画面显示，支持窗口缩放、全屏与置顶
-- 多设备连接与切换
+- 实时投屏 App 画面，支持窗口缩放、全屏与置顶
+- 在电脑端选择投屏手机，并在 App 列表中点选要投屏的 App；每台手机可同时投屏多个 App，每个 App 可单独断开
+- 最近投屏记录，一键重新投屏之前投过的 App
 - 画面截图与录制
 - 深色 / 浅色界面主题自适应
 
 ## 技术栈
 
-| 类别     | 选型                                               |
-| -------- | -------------------------------------------------- |
-| 桌面框架 | Electron 45                                        |
-| 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb） |
-| 自动更新 | electron-updater 6（GitHub Releases 发布源）       |
-| 样式方案 | Tailwind CSS v4（@tailwindcss/cli 编译）           |
-| 代码规范 | Prettier 3 + prettier-plugin-tailwindcss           |
-| 包管理   | pnpm                                               |
+| 类别     | 选型                                                 |
+| -------- | ---------------------------------------------------- |
+| 桌面框架 | Electron 45                                          |
+| 界面框架 | Vue 3（单文件组件）                                  |
+| 组件库   | reka-ui（Dialog / Select / Tooltip 无头组件）        |
+| 图标     | @iconify/vue（离线注册 @iconify-json/lucide 图标集） |
+| 动画     | motion-v（视图切换、弹窗、胶囊、轻提示动效）         |
+| 二维码   | uqr（扫码连接配对码）                                |
+| 构建工具 | electron-vite 6 + Vite 8                             |
+| 应用打包 | electron-builder 26（dmg / nsis / AppImage / deb）   |
+| 自动更新 | electron-updater 6（GitHub Releases 发布源）         |
+| 样式方案 | Tailwind CSS v4（@tailwindcss/vite 插件）            |
+| 代码规范 | Prettier 3 + prettier-plugin-tailwindcss             |
+| 包管理   | pnpm                                                 |
 
 ## 环境要求
 
-- Node.js 20 及以上（当前验证版本：v22）
+- Node.js 20.19 及以上或 22.12 及以上（当前验证版本：v22）
 - pnpm 9 及以上
 
 ## 快速开始
 
 ```bash
 pnpm install       # 安装依赖（postinstall 会执行 electron-builder install-app-deps）
-pnpm start         # 启动开发模式，直接运行 Electron
+pnpm dev           # 启动开发模式（Vite dev server + Electron，支持 HMR）
+pnpm build         # 构建主进程 / 预加载 / 渲染进程产物到 out/
+pnpm start         # 预览构建产物（electron-vite preview）
 ```
 
 ## 安装
@@ -75,14 +84,21 @@ echo/
 │   │   └── updater.js        # 自动更新：electron-updater 检查 / 下载 / 安装与状态推送
 │   ├── preload/
 │   │   └── index.js          # 预加载脚本：通过 contextBridge 暴露受控 API
-│   └── renderer/
-│       ├── index.html        # 渲染进程页面（含 CSP）
-│       ├── app.css           # Tailwind CSS 入口（@import "tailwindcss"）
-│       ├── styles.css        # 由 Tailwind CLI 生成的产物（勿手改）
-│       └── renderer.js
+│   └── renderer/             # 渲染进程（Vue 3）
+│       ├── index.html        # 页面入口（含 CSP）
+│       └── src/
+│           ├── main.js       # Vue 应用入口（离线注册 lucide 图标集）
+│           ├── App.vue       # 根组件：侧边栏 / 视图切换动画 / 弹窗与提示
+│           ├── assets/
+│           │   └── app.css   # Tailwind CSS 入口（@import "tailwindcss"）与自定义组件类
+│           ├── components/   # 侧边栏（投屏手机 Select、导航、更新卡片）、当前投屏条、App 列表（含搜索）、最近投屏、设置、添加设备 Dialog（含 uqr 二维码）、轻提示等组件
+│           ├── composables/  # useToast（轻提示）、useUpdater（自动更新状态）
+│           ├── stores/       # devices：选中手机 / 投屏中的 App / 最近投屏 / 已发现手机的响应式状态与操作
+│           └── data/         # 可投屏 App 目录与演示数据（接入真实投屏协议后替换）
 ├── build/
 │   ├── after-pack.mjs        # afterPack 钩子：未配置证书时为 macOS 产物补整包 ad-hoc 签名
 │   └── entitlements.mac.plist # hardened runtime 所需的 entitlements
+├── electron.vite.config.mjs  # electron-vite 配置（main / preload / renderer 三段构建）
 ├── electron-builder.yml      # 打包配置（macOS / Windows / Linux）
 ├── .prettierrc.json          # Prettier 配置（含 prettier-plugin-tailwindcss）
 ├── .prettierignore
@@ -92,29 +108,31 @@ echo/
 
 ## 样式与格式化
 
-- **Tailwind CSS v4**：在 `src/renderer/app.css` 中编写 `@import "tailwindcss"` 与自定义样式，通过 `@tailwindcss/cli` 编译为 `src/renderer/styles.css`。`pnpm start`、`pnpm dev` 及所有打包命令都会先自动执行 `css:build`。
-- **开发时监听**：`pnpm css:watch` 持续编译样式；另开终端执行 `pnpm dev` 即可。
+- **Tailwind CSS v4**：样式入口为 `src/renderer/src/assets/app.css`，由 `@tailwindcss/vite` 插件在构建时自动处理，无需单独的 CLI 编译步骤，也不再有生成的 `styles.css`。
+- **Vue 3**：渲染进程采用单文件组件，Vue 插件与 Tailwind 插件均在 `electron.vite.config.mjs` 的 `renderer.plugins` 中注册；`pnpm dev` 下支持组件热更新（HMR）。
 - **Prettier**：`pnpm format` 格式化全项目，`pnpm format:check` 仅校验。`prettier-plugin-tailwindcss` 会按 Tailwind 推荐的类名顺序自动排序，并读取 `tailwindStylesheet` 指向的入口以识别自定义工具类。
 - **深色模式**：Tailwind v4 默认使用 `prefers-color-scheme` 媒体查询，模板已使用 `dark:` 变体适配系统主题；如需手动切换，可在 `app.css` 中启用 `@custom-variant dark`。
 
-| 命令                | 说明                                    |
-| ------------------- | --------------------------------------- |
-| `pnpm css:build`    | 编译并压缩 Tailwind 样式到 `styles.css` |
-| `pnpm css:watch`    | 监听源文件变化并实时编译                |
-| `pnpm format`       | 使用 Prettier 格式化项目（含类名排序）  |
-| `pnpm format:check` | 检查格式是否符合规范                    |
+| 命令                | 说明                                       |
+| ------------------- | ------------------------------------------ |
+| `pnpm dev`          | 启动开发模式（HMR）                        |
+| `pnpm build`        | 构建 `out/` 下的主进程 / 预加载 / 渲染产物 |
+| `pnpm format`       | 使用 Prettier 格式化项目（含类名排序）     |
+| `pnpm format:check` | 检查格式是否符合规范                       |
 
 ## 打包
 
+> `pnpm pack` 是 pnpm 内置命令（打包 npm 包），执行本项目打包脚本请使用 `pnpm run pack`。
+
 | 命令              | 说明                                                                 |
 | ----------------- | -------------------------------------------------------------------- |
-| `pnpm pack`       | 仅生成未压缩的应用目录（`dist/mac-arm64/` 等），用于快速验证打包结果 |
+| `pnpm run pack`   | 仅生成未压缩的应用目录（`dist/mac-arm64/` 等），用于快速验证打包结果 |
 | `pnpm dist`       | 按当前操作系统生成安装包                                             |
 | `pnpm dist:mac`   | 生成 macOS 产物（dmg + zip）                                         |
 | `pnpm dist:win`   | 生成 Windows 产物（NSIS 安装包，建议在 Windows 上执行或使用 Wine）   |
 | `pnpm dist:linux` | 生成 Linux 产物（AppImage + deb）                                    |
 
-产物默认输出到 `dist/`。
+所有 `pack` / `dist` / `release` 脚本都会先自动执行 `pnpm build`；产物默认输出到 `dist/`，打包仅包含 `out/` 构建产物与 `package.json`。
 
 ## 安全默认项
 

@@ -1,0 +1,56 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+}
+
+:root {
+  --canvas: #f5f6f8;
+  --surface: #ffffff;
+  --line: #e3e6ec;
+  --muted: #6b7382;
+  --accent: #5b5bd6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0b0d12;
+    --surface: #0f1218;
+    --line: #1c2130;
+    --muted: #8a93a3;
+    --accent: #8b8bf0;
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+}
+
+@layer components {
+  .nav-item {
+    @apply flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-muted transition hover:bg-black/[0.04] hover:text-[#16181d] dark:hover:bg-white/[0.06] dark:hover:text-[#e8ecf3];
+  }
+  .nav-item.is-active {
+    @apply bg-accent/10 text-accent hover:bg-accent/10 hover:text-accent dark:hover:bg-accent/10;
+  }
+  .icon-btn {
+    @apply inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted transition hover:bg-black/[0.05] hover:text-[#16181d] disabled:pointer-events-none disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-[#e8ecf3];
+  }
+  .btn-primary {
+    @apply inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white shadow-sm transition hover:brightness-95 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-secondary {
+    @apply inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 text-xs font-medium transition hover:bg-black/[0.03] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06];
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium;
+  }
+}

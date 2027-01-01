@@ -1,0 +1,171 @@
+<script setup>
+import { Icon } from '@iconify/vue';
+import { motion } from 'motion-v';
+import {
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
+} from 'reka-ui';
+import { renderSVG } from 'uqr';
+import { nextTick, ref, watch } from 'vue';
+import { useDevices } from '../stores/devices';
+import { toast } from '../composables/useToast';
+
+const props = defineProps({
+  open: {
+    type: Boolean,
+    default: false,
+  },
+});
+
+const emit = defineEmits(['close']);
+
+const { state, connectDiscovered } = useDevices();
+
+const manualIp = ref('');
+const manualInput = ref(null);
+
+// 用 uqr 生成真实的配对二维码（透明底，颜色跟随文字色）
+const qrSvg = renderSVG('echo://connect?host=192.168.1.10&port=53621', { ecc: 'M' })
+  .replace('fill="white"', 'fill="none"')
+  .replace('fill="black"', 'fill="currentColor"');
+
+const isAdded = (item) => state.devices.some((device) => device.name === item.name);
+
+watch(
+  () => props.open,
+  async (open) => {
+    if (!open) {
+      return;
+    }
+    manualIp.value = '';
+    await nextTick();
+    manualInput.value?.focus();
+  },
+);
+
+function connect(item) {
+  emit('close');
+  connectDiscovered(item);
+}
+
+function submitManual() {
+  const ip = manualIp.value.trim();
+  if (!ip) {
+    toast('请输入手机 IP 地址');
+    manualInput.value?.focus();
+    return;
+  }
+  emit('close');
+  connectDiscovered({ name: `手机 ${ip}`, os: 'Android 14', connection: 'wifi' });
+}
+</script>
+
+<template>
+  <DialogRoot
+    :open="open"
+    @update:open="
+      (value) => {
+        if (!value) emit('close');
+      }
+    "
+  >
+    <DialogPortal>
+      <DialogOverlay as-child>
+        <motion.div
+          class="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm"
+          :initial="{ opacity: 0 }"
+          :animate="{ opacity: 1 }"
+          :transition="{ duration: 0.2 }"
+        />
+      </DialogOverlay>
+
+      <DialogContent
+        class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[540px] rounded-2xl border border-line bg-surface shadow-2xl outline-none"
+      >
+        <motion.div
+          class="rounded-2xl p-5"
+          :initial="{ opacity: 0, scale: 0.96, y: 12 }"
+          :animate="{ opacity: 1, scale: 1, y: 0 }"
+          :transition="{ type: 'spring', stiffness: 420, damping: 32 }"
+        >
+          <div class="flex items-start justify-between gap-4">
+            <div>
+              <DialogTitle class="text-base font-semibold tracking-tight">添加设备</DialogTitle>
+              <DialogDescription class="mt-0.5 text-xs text-muted">
+                连接手机后，在电脑上选择要投屏的 App
+              </DialogDescription>
+            </div>
+            <DialogClose as-child>
+              <button type="button" class="icon-btn" aria-label="关闭">
+                <Icon icon="lucide:x" class="h-4 w-4" />
+              </button>
+            </DialogClose>
+          </div>
+
+          <div
+            class="mt-4 flex items-center gap-4 rounded-xl border border-line bg-canvas/60 p-3.5"
+          >
+            <div
+              class="grid h-24 w-24 shrink-0 place-items-center rounded-xl bg-white p-1.5 text-[#16181d] [&>svg]:h-full [&>svg]:w-full"
+              v-html="qrSvg"
+            ></div>
+            <div class="min-w-0">
+              <p class="text-xs font-semibold">扫码连接，开始投屏</p>
+              <p class="mt-1 text-[11px] leading-relaxed text-muted">
+                在手机端打开想投屏的 App，点击「扫一扫」扫描左侧二维码，即可把 App
+                画面投屏到这台电脑。
+              </p>
+            </div>
+          </div>
+
+          <div class="mt-4">
+            <p class="text-[11px] font-medium tracking-wide text-muted">同一局域网发现的手机</p>
+            <ul class="mt-2 space-y-2">
+              <li
+                v-for="item in state.discovered"
+                :key="item.id"
+                class="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-2"
+              >
+                <div class="min-w-0">
+                  <p class="truncate text-xs font-medium">{{ item.name }}</p>
+                  <p class="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
+                    <Icon
+                      :icon="item.connection === 'usb' ? 'lucide:usb' : 'lucide:wifi'"
+                      class="h-3 w-3"
+                    />
+                    {{ item.os }} · {{ item.connection === 'usb' ? 'USB' : 'Wi-Fi' }}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="btn-secondary h-7 px-2.5 text-[11px]"
+                  :disabled="isAdded(item)"
+                  @click="connect(item)"
+                >
+                  {{ isAdded(item) ? '已投屏' : '投屏' }}
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div class="mt-4 flex gap-2">
+            <input
+              ref="manualInput"
+              v-model="manualIp"
+              type="text"
+              placeholder="手动输入手机 IP，如 192.168.1.23"
+              class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-xs transition outline-none placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
+              @keydown.enter="submitManual"
+            />
+            <button type="button" class="btn-secondary" @click="submitManual">连接投屏</button>
+          </div>
+        </motion.div>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>

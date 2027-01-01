@@ -1,5 +1,5 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
-const { autoUpdater } = require('electron-updater');
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { autoUpdater } from 'electron-updater';
 
 // 启动后延迟检查更新的时间，避免拖慢首屏显示
 const INITIAL_CHECK_DELAY_MS = 3 * 1000;
@@ -31,7 +31,7 @@ async function checkForUpdates() {
   return currentStatus;
 }
 
-function initAutoUpdater() {
+export function initAutoUpdater() {
   if (initialized) {
     return;
   }
@@ -95,7 +95,7 @@ function initAutoUpdater() {
   intervalTimer = setInterval(checkForUpdates, CHECK_INTERVAL_MS);
 }
 
-function disposeAutoUpdater() {
+export function disposeAutoUpdater() {
   if (initialTimer) {
     clearTimeout(initialTimer);
     initialTimer = null;
@@ -105,5 +105,3 @@ function disposeAutoUpdater() {
     intervalTimer = null;
   }
 }
-
-module.exports = { initAutoUpdater, disposeAutoUpdater };

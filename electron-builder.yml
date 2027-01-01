@@ -7,7 +7,8 @@ directories:
   output: dist
 
 files:
-  - src/**/*
+  # electron-vite 构建产物（main / preload / renderer）
+  - out/**/*
   - package.json
 
 asar: true

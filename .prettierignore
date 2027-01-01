@@ -1,7 +1,7 @@
 node_modules/
 dist/
+out/
 .workbuddy-ai/
-src/renderer/styles.css
 package-lock.json
 pnpm-lock.yaml
 pnpm-workspace.yaml

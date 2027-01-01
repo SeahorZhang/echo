@@ -2,7 +2,7 @@
   "name": "echo",
   "version": "0.1.3",
   "description": "Echo - 将手机 App 画面投屏到电脑的桌面软件",
-  "main": "src/main/index.js",
+  "main": "out/main/index.js",
   "author": {
     "name": "Seahor",
     "email": "im0k@outlook.com"
@@ -15,37 +15,44 @@
     "url": "https://github.com/SeahorZhang/echo.git"
   },
   "scripts": {
-    "prestart": "npm run css:build",
-    "start": "electron .",
-    "predev": "npm run css:build",
-    "dev": "electron .",
-    "css:build": "tailwindcss -i ./src/renderer/app.css -o ./src/renderer/styles.css --minify",
-    "css:watch": "tailwindcss -i ./src/renderer/app.css -o ./src/renderer/styles.css --watch",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "start": "electron-vite preview",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "prepack": "npm run css:build",
+    "prepack": "npm run build",
     "pack": "electron-builder --dir",
-    "predist": "npm run css:build",
+    "predist": "npm run build",
     "dist": "electron-builder",
-    "predist:mac": "npm run css:build",
+    "predist:mac": "npm run build",
     "dist:mac": "electron-builder --mac",
-    "predist:win": "npm run css:build",
+    "predist:win": "npm run build",
     "dist:win": "electron-builder --win",
-    "predist:linux": "npm run css:build",
+    "predist:linux": "npm run build",
     "dist:linux": "electron-builder --linux",
-    "prerelease": "npm run css:build",
+    "prerelease": "npm run build",
     "release": "electron-builder --publish always",
     "postinstall": "electron-builder install-app-deps"
   },
   "devDependencies": {
-    "@tailwindcss/cli": "^4.3.5",
+    "@iconify-json/lucide": "^1.2.171",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-vue": "^6.1.2",
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
     "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
-    "tailwindcss": "^4.3.5"
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.6"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "@iconify/vue": "^5.0.6",
+    "electron-updater": "^6.8.11",
+    "motion-v": "^2.15.0",
+    "reka-ui": "^2.13.2",
+    "uqr": "^0.1.3",
+    "vue": "^3.5.48"
   }
 }
