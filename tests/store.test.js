@@ -1,0 +1,460 @@
+import { flushPromises } from '@vue/test-utils';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toneForApp } from '../src/renderer/src/data/devices';
+
+function createFakeConnection(overrides = {}) {
+  const listeners = {};
+  const api = {
+    listDevices: vi.fn().mockResolvedValue([]),
+    getInfo: vi.fn().mockResolvedValue({
+      host: '192.168.1.10',
+      tcpPort: 53621,
+      phonePort: 53620,
+      udpPort: 53622,
+      webPort: 53623,
+      qrText: 'http://192.168.1.10:53623/',
+      webUrl: 'http://192.168.1.10:53623/',
+    }),
+    getIcons: vi.fn().mockResolvedValue({}),
+    onDevices: vi.fn((cb) => {
+      listeners.devices = cb;
+    }),
+    onIcons: vi.fn((cb) => {
+      listeners.icons = cb;
+    }),
+    onStatus: vi.fn((cb) => {
+      listeners.status = cb;
+    }),
+    onDiscovered: vi.fn((cb) => {
+      listeners.discovered = cb;
+    }),
+    onError: vi.fn((cb) => {
+      listeners.error = cb;
+    }),
+    cast: vi.fn().mockResolvedValue(undefined),
+    connect: vi.fn().mockResolvedValue(undefined),
+    disconnect: vi.fn(),
+    ...overrides,
+  };
+  return { api, listeners };
+}
+
+async function loadStore(fake) {
+  vi.resetModules();
+  window.echo = { connection: fake.api };
+  const store = await import('../src/renderer/src/stores/devices');
+  const { toasts } = (await import('../src/renderer/src/composables/useToast')).useToast();
+  await flushPromises();
+  return { ...store.useDevices(), toasts, api: fake.api, listeners: fake.listeners };
+}
+
+function makeDevice(id, overrides = {}) {
+  return {
+    id,
+    name: '手机 1',
+    os: 'Android 17',
+    platform: 'android',
+    connection: 'wifi',
+    via: 'app',
+    address: '192.168.1.20',
+    port: 53620,
+    status: 'connected',
+    apps: [
+      { id: 'com.a', name: '相机' },
+      { id: 'com.b', name: '设置', category: '系统' },
+    ],
+    casting: [],
+    battery: 80,
+    resolution: '1080 × 2400',
+    fps: 60,
+    latency: null,
+    connectedAt: 1,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  delete window.echo;
+  vi.useRealTimers();
+});
+
+describe('devices store 初始化与推送', () => {
+  it('加载已有设备、合并图标并默认选中第一台', async () => {
+    const fake = createFakeConnection({
+      listDevices: vi.fn().mockResolvedValue([makeDevice('d1')]),
+      getIcons: vi.fn().mockResolvedValue({ d1: { 'com.a': 'data:image/png;base64,AAA' } }),
+    });
+    const { state, selectedDevice, api } = await loadStore(fake);
+
+    expect(api.listDevices).toHaveBeenCalledTimes(1);
+    expect(api.getInfo).toHaveBeenCalledTimes(1);
+    expect(state.info.qrText).toBe('http://192.168.1.10:53623/');
+    expect(state.devices).toHaveLength(1);
+    expect(state.selectedId).toBe('d1');
+    expect(selectedDevice.value.name).toBe('手机 1');
+    expect(state.devices[0].apps[0]).toMatchObject({
+      id: 'com.a',
+      tone: toneForApp('com.a'),
+      icon: 'data:image/png;base64,AAA',
+    });
+    expect(state.devices[0].apps[1].icon).toBeNull();
+  });
+
+  it('图标通道与发现 / 错误通道更新对应状态', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, toasts } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1')]);
+    await flushPromises();
+    expect(state.devices[0].apps[0].icon).toBeNull();
+
+    listeners.icons({ deviceId: 'd1', icons: { 'com.a': 'data:image/png;base64,BBB' } });
+    expect(state.icons.d1['com.a']).toBe('data:image/png;base64,BBB');
+    expect(state.devices[0].apps[0].icon).toBe('data:image/png;base64,BBB');
+    expect(state.devices[0].apps[1].icon).toBeNull();
+
+    // 新推送的设备会自动带上已缓存的图标
+    listeners.devices([makeDevice('d1')]);
+    expect(state.devices[0].apps[0].icon).toBe('data:image/png;base64,BBB');
+
+    // 缺少 deviceId 的图标推送被忽略
+    listeners.icons({ icons: {} });
+    expect(state.icons.d1['com.a']).toBe('data:image/png;base64,BBB');
+
+    listeners.discovered([{ id: 'p1', name: '局域网手机', host: '192.168.1.30', port: 53620 }]);
+    expect(state.discovered).toHaveLength(1);
+
+    listeners.error('连接服务异常');
+    expect(toasts.map((item) => item.message)).toContain('连接服务异常');
+  });
+
+  it('状态增量通道只更新对应设备字段，不重建设备与 App 列表', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners } = await loadStore(fake);
+    listeners.devices([makeDevice('d1'), makeDevice('d2', { name: '手机 2' })]);
+    await flushPromises();
+    const deviceBefore = state.devices[0];
+    const appsBefore = state.devices[0].apps;
+
+    listeners.status({ deviceId: 'd1', patch: { battery: 55, latency: '8 ms' } });
+    expect(state.devices[0].battery).toBe(55);
+    expect(state.devices[0].latency).toBe('8 ms');
+    // 未在补丁中的字段保持原值
+    expect(state.devices[0].resolution).toBe('1080 × 2400');
+    // 设备对象与 App 数组保持同一引用，说明没有触发全量重建
+    expect(state.devices[0]).toBe(deviceBefore);
+    expect(state.devices[0].apps).toBe(appsBefore);
+    // 其它设备不受影响
+    expect(state.devices[1].battery).toBe(80);
+
+    // 未知设备与非法负载被忽略
+    listeners.status({ deviceId: 'missing', patch: { battery: 1 } });
+    listeners.status({ patch: { battery: 1 } });
+    listeners.status(null);
+    expect(state.devices[0].battery).toBe(55);
+  });
+});
+
+describe('devices store 连接与断开', () => {
+  it('新设备连接提示选择 App，断开时把投屏中的 App 写入最近投屏', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, toasts } = await loadStore(fake);
+
+    listeners.devices([
+      makeDevice('d1', {
+        casting: ['com.a'],
+        apps: [
+          { id: 'com.a', name: '相机' },
+          { id: 'com.b', name: '设置' },
+        ],
+      }),
+    ]);
+    expect(toasts.map((item) => item.message)).toContain('手机 1 已连接，请选择要投屏的 App');
+    expect(state.devices[0].casting).toEqual(['com.a']);
+
+    listeners.devices([]);
+    expect(state.devices).toEqual([]);
+    expect(state.selectedId).toBeNull();
+    expect(state.recent).toHaveLength(1);
+    expect(state.recent[0]).toMatchObject({
+      id: 'd1',
+      name: '手机 1',
+      os: 'Android 17',
+      connection: 'wifi',
+      via: 'app',
+      host: '192.168.1.20',
+      port: 53620,
+      time: '刚刚',
+      apps: [{ id: 'com.a', name: '相机' }],
+    });
+    expect(toasts.map((item) => item.message)).toContain('已断开 手机 1 的投屏');
+  });
+
+  it('最近投屏按设备 ID 去重：同名不同设备分别记录，同一设备再次断开合并 App', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1', { name: '同名手机', casting: ['com.a'] })]);
+    listeners.devices([]);
+    listeners.devices([
+      makeDevice('d2', {
+        name: '同名手机',
+        casting: ['com.b'],
+        apps: [{ id: 'com.b', name: '设置' }],
+      }),
+    ]);
+    listeners.devices([]);
+    expect(state.recent).toHaveLength(2);
+    expect(state.recent.map((item) => item.id)).toEqual(['d2', 'd1']);
+
+    // 同一设备再次断开：只保留一条，并合并之前记录过的 App
+    listeners.devices([makeDevice('d1', { name: '同名手机', casting: ['com.b'] })]);
+    listeners.devices([]);
+    expect(state.recent).toHaveLength(2);
+    expect(state.recent[0].id).toBe('d1');
+    expect(state.recent[0].apps.map((app) => app.id)).toEqual(['com.a', 'com.b']);
+  });
+
+  it('断开时没有正在投屏的 App 则不写最近投屏', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners } = await loadStore(fake);
+    listeners.devices([makeDevice('d1')]);
+    listeners.devices([]);
+    expect(state.recent).toEqual([]);
+  });
+
+  it('切换选中设备并清理不存在的选中项', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, selectDevice } = await loadStore(fake);
+    listeners.devices([makeDevice('d1'), makeDevice('d2', { name: '手机 2' })]);
+    expect(state.selectedId).toBe('d1');
+    selectDevice('d2');
+    expect(state.selectedId).toBe('d2');
+
+    listeners.devices([makeDevice('d1')]);
+    expect(state.selectedId).toBe('d1');
+  });
+});
+
+describe('devices store 最近投屏重连与自动恢复', () => {
+  it('app 设备：按记录的地址重连，连上后只恢复仍然存在的 App', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1', { casting: ['com.a', 'com.b'] })]);
+    listeners.devices([]);
+    expect(state.recent[0].apps.map((app) => app.id)).toEqual(['com.a', 'com.b']);
+
+    reconnect(state.recent[0]);
+    expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
+    expect(toasts.map((item) => item.message)).toContain('正在重新连接 手机 1…');
+
+    // 重连后手机上只剩 com.a 与 com.c，只恢复 com.a
+    listeners.devices([
+      makeDevice('d1', {
+        apps: [
+          { id: 'com.a', name: '相机' },
+          { id: 'com.c', name: '音乐' },
+        ],
+      }),
+    ]);
+    expect(api.cast).toHaveBeenCalledTimes(1);
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
+    expect(toasts.map((item) => item.message)).toContain('已重新连接 手机 1，恢复投屏 1 个 App');
+  });
+
+  it('设备重连后改名仍按设备 ID 匹配并自动恢复投屏', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
+
+    listeners.devices([makeDevice('d1', { name: '旧名字', casting: ['com.a'] })]);
+    listeners.devices([]);
+    reconnect(state.recent[0]);
+    expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
+
+    // 同一设备（相同 ID）在手机端改名后重新连入
+    listeners.devices([
+      makeDevice('d1', {
+        name: '新名字',
+        apps: [{ id: 'com.a', name: '相机' }],
+      }),
+    ]);
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
+    expect(toasts.map((item) => item.message)).toContain('已重新连接 新名字，恢复投屏 1 个 App');
+  });
+
+  it('网页连接页设备：不主动连接，提示重新扫码，扫码连上后自动恢复投屏', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
+
+    listeners.devices([
+      makeDevice('w1', { name: '浏览器手机', via: 'web', port: 0, casting: ['com.a'] }),
+    ]);
+    listeners.devices([]);
+    expect(state.recent[0].via).toBe('web');
+
+    reconnect(state.recent[0]);
+    expect(api.connect).not.toHaveBeenCalled();
+    expect(toasts.map((item) => item.message).some((text) => text.includes('重新扫描二维码'))).toBe(
+      true,
+    );
+
+    listeners.devices([
+      makeDevice('w1', {
+        name: '浏览器手机',
+        via: 'web',
+        port: 0,
+        apps: [{ id: 'com.a', name: '相机' }],
+      }),
+    ]);
+    expect(api.cast).toHaveBeenCalledWith('w1', 'com.a', true);
+    expect(toasts.map((item) => item.message)).toContain(
+      '已重新连接 浏览器手机，恢复投屏 1 个 App',
+    );
+  });
+
+  it('设备已在线时重连只提示并选中，不重复下发连接', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
+    listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
+    listeners.devices([]);
+    listeners.devices([makeDevice('d1')]);
+    api.connect.mockClear();
+
+    reconnect(state.recent[0]);
+    expect(api.connect).not.toHaveBeenCalled();
+    expect(state.selectedId).toBe('d1');
+    expect(toasts.map((item) => item.message)).toContain('手机 1 已在投屏列表中');
+  });
+
+  it('自动恢复时若之前投屏的 App 均已不存在，回退为普通连接提示', async () => {
+    const fake = createFakeConnection();
+    const { listeners, reconnect, api, toasts } = await loadStore(fake);
+    listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
+    listeners.devices([]);
+    reconnect({ ...fakeRecent(), apps: [{ id: 'com.a', name: '相机' }] });
+    listeners.devices([makeDevice('d1', { apps: [{ id: 'com.x', name: '其他' }] })]);
+    expect(api.cast).not.toHaveBeenCalled();
+    expect(toasts.map((item) => item.message)).toContain('手机 1 已连接，请选择要投屏的 App');
+  });
+
+  it('缺少地址的最近记录无法自动重连时给出提示', async () => {
+    const fake = createFakeConnection();
+    const { reconnect, api, toasts } = await loadStore(fake);
+    reconnect({ name: '旧手机', host: '', apps: [{ id: 'com.a', name: '相机' }] });
+    expect(api.connect).not.toHaveBeenCalled();
+    expect(toasts.map((item) => item.message).some((text) => text.includes('暂无法自动重连'))).toBe(
+      true,
+    );
+  });
+});
+
+function fakeRecent() {
+  return {
+    id: 'd1',
+    name: '手机 1',
+    os: 'Android 17',
+    connection: 'wifi',
+    via: 'app',
+    host: '192.168.1.20',
+    port: 53620,
+    time: '刚刚',
+    apps: [],
+  };
+}
+
+describe('devices store 投屏操作', () => {
+  it('toggleApp 校验设备与连接状态，并按当前状态取反下发指令', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, toggleApp, api, toasts } = await loadStore(fake);
+
+    toggleApp({ id: 'com.a' });
+    expect(toasts.map((item) => item.message)).toContain('请先连接一台手机');
+
+    listeners.devices([makeDevice('d1', { status: 'connecting' })]);
+    toggleApp({ id: 'com.a' });
+    expect(toasts.map((item) => item.message)).toContain('手机 1 正在连接，请稍候');
+    expect(api.cast).not.toHaveBeenCalled();
+
+    listeners.devices([makeDevice('d1', { casting: ['com.a'] })]);
+    toggleApp({ id: 'com.a' });
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', false);
+    toggleApp({ id: 'com.b' });
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.b', true);
+
+    api.cast.mockRejectedValueOnce(new Error('ipc failed'));
+    toggleApp({ id: 'com.b' });
+    await flushPromises();
+    expect(toasts.map((item) => item.message)).toContain('发送投屏指令失败');
+  });
+
+  it('runAction 在未投屏时提示，投屏中给出旋转 / 截图反馈', async () => {
+    const fake = createFakeConnection();
+    const { listeners, runAction, toasts } = await loadStore(fake);
+    listeners.devices([makeDevice('d1')]);
+    const device = { name: '手机 1', status: 'connected', casting: [] };
+    runAction(device, 'rotate');
+    expect(toasts.map((item) => item.message)).toContain('请先选择要投屏的 App');
+
+    runAction({ ...device, casting: ['com.a'] }, 'rotate');
+    expect(toasts.map((item) => item.message)).toContain('手机 1 的投屏画面已旋转 90°');
+    runAction({ ...device, casting: ['com.a'] }, 'shot');
+    expect(toasts.map((item) => item.message)).toContain('已截取 手机 1 的投屏画面');
+
+    runAction({ ...device, status: 'connecting' }, 'shot');
+    expect(toasts.map((item) => item.message)).toContain('手机 1 正在连接，请稍候');
+    runAction(null, 'shot');
+  });
+
+  it('connectManual / connectDiscovered / disconnect 调用主进程连接接口', async () => {
+    const fake = createFakeConnection();
+    const { connectManual, connectDiscovered, disconnect, api, toasts } = await loadStore(fake);
+
+    expect(connectManual('   ')).toBe(false);
+    expect(toasts.map((item) => item.message)).toContain('请输入手机 IP 地址');
+
+    expect(connectManual(' 192.168.1.30 ')).toBe(true);
+    expect(api.connect).toHaveBeenCalledWith('192.168.1.30');
+
+    connectDiscovered({ host: '192.168.1.40', port: 53620 });
+    expect(api.connect).toHaveBeenCalledWith('192.168.1.40', 53620);
+
+    api.connect.mockRejectedValueOnce(new Error('refused'));
+    connectDiscovered({ host: '192.168.1.41', port: 53620 });
+    await flushPromises();
+    expect(toasts.map((item) => item.message)).toContain('无法连接到 192.168.1.41');
+
+    disconnect({ id: 'd1' });
+    expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+});
+
+describe('devices store 搜索过滤', () => {
+  it('按名称、包名或分类过滤当前选中手机的 App，忽略大小写与首尾空白', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, filteredApps } = await loadStore(fake);
+    listeners.devices([
+      makeDevice('d1', {
+        apps: [
+          { id: 'com.example.camera', name: 'Camera', category: '摄影' },
+          { id: 'com.example.settings', name: '设置', category: '系统' },
+        ],
+      }),
+    ]);
+
+    expect(filteredApps.value).toHaveLength(2);
+    state.keyword = '  CAM ';
+    expect(filteredApps.value.map((app) => app.id)).toEqual(['com.example.camera']);
+    state.keyword = '系统';
+    expect(filteredApps.value.map((app) => app.id)).toEqual(['com.example.settings']);
+    // 按包名搜索（大小写不敏感，支持部分包名）
+    state.keyword = 'COM.EXAMPLE.SET';
+    expect(filteredApps.value.map((app) => app.id)).toEqual(['com.example.settings']);
+    state.keyword = 'example.camera';
+    expect(filteredApps.value.map((app) => app.id)).toEqual(['com.example.camera']);
+    state.keyword = 'com.example';
+    expect(filteredApps.value).toHaveLength(2);
+    state.keyword = '不存在';
+    expect(filteredApps.value).toEqual([]);
+  });
+});

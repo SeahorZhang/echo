@@ -37,6 +37,12 @@ contextBridge.exposeInMainWorld('echo', {
       ipcRenderer.on('connection:icons', listener);
       return () => ipcRenderer.removeListener('connection:icons', listener);
     },
+    // 设备状态增量更新（仅包含发生变化的 battery / resolution / fps / latency 字段）
+    onStatus: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('connection:status', listener);
+      return () => ipcRenderer.removeListener('connection:status', listener);
+    },
     onDiscovered: (callback) => {
       const listener = (_event, devices) => callback(devices);
       ipcRenderer.on('connection:discovered', listener);

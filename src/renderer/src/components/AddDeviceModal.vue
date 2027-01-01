@@ -176,7 +176,7 @@ function submitManual() {
               ref="manualInput"
               v-model="manualIp"
               type="text"
-              placeholder="手动输入手机 IP，如 192.168.1.23"
+              placeholder="手动输入手机 IP（Android 手机端 App 已打开）"
               class="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-xs transition outline-none placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
               @keydown.enter="submitManual"
             />

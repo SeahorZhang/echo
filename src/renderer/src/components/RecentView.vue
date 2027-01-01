@@ -20,7 +20,7 @@ const appNames = (item) =>
     <ul class="space-y-2.5">
       <li
         v-for="item in state.recent"
-        :key="item.name"
+        :key="item.id ?? item.name"
         class="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3"
       >
         <div class="flex min-w-0 items-center gap-3">

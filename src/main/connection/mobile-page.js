@@ -153,12 +153,12 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     <span id="statusChip" class="chip pending"><i class="dot"></i><span id="statusText">连接中…</span></span>
   </header>
 
-  <section class="card download-card">
+  <section class="card download-card" id="downloadCard">
     <div class="row-head">
       <h2>Android 手机：同步真实 App 列表</h2>
     </div>
     <p class="tip">当前网页只能显示示例 App（浏览器无法读取手机已安装应用）。安装 Echo 手机端 App 后，会自动读取你手机上的真实应用并同步到电脑，无需手动连接。</p>
-    <a class="btn" href="/app.apk" download="EchoPhone.apk">下载 Echo 手机端 App（Android）</a>
+    <a class="btn" id="downloadBtn" href="/app.apk" download="EchoPhone.apk">下载 Echo 手机端 App（Android）</a>
   </section>
 
   <section class="card">
@@ -261,6 +261,11 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
   }
 
   var detected = detectOs();
+  // 下载 Android App 卡片仅对 Android 设备显示（iOS / 桌面浏览器按 UA 隐藏）
+  var downloadCard = document.getElementById('downloadCard');
+  if (downloadCard && detected.platform !== 'android') {
+    downloadCard.style.display = 'none';
+  }
   var deviceId = readStore(STORAGE_ID) || randomId();
   writeStore(STORAGE_ID, deviceId);
   var defaultName =
@@ -561,6 +566,20 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
   renderApps();
   renderCasting();
   connect();
+
+  // 展示带版本号的安装包名（如 EchoPhone-0.3.0.apk）
+  fetch('/api/info')
+    .then(function (response) { return response.json(); })
+    .then(function (info) {
+      if (!info || !info.apkName) return;
+      var link = document.getElementById('downloadBtn');
+      if (!link) return;
+      link.setAttribute('download', info.apkName);
+      if (info.apkVersion) {
+        link.textContent = '下载 Echo 手机端 App（Android v' + info.apkVersion + '）';
+      }
+    })
+    .catch(function () {});
 })();
 </script>
 </body>

@@ -7,6 +7,8 @@ Echo 是一款将手机 App 画面投屏到电脑的桌面软件，基于 Electr
 Echo 的目标是让手机上的 App 画面实时、清晰地呈现在电脑上：在手机上打开任意 App 并发起投屏后，电脑端以独立卡片 / 窗口显示该 App 画面，便于演示、办公、直播或在大屏上操作手机应用。
 
 > 当前已完成桌面端界面、手机连接与投屏控制链路（局域网发现、握手、设备状态同步、投屏指令下发）；画面视频流传输尚未接入。
+>
+> 剩余待办与后续规划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ### 规划中的能力
 
@@ -100,8 +102,11 @@ echo/
 │           ├── composables/  # useToast（轻提示）、useUpdater（自动更新状态）
 │           ├── stores/       # devices：已连接 / 已发现手机 / 选中手机 / 投屏中的 App / 最近投屏的响应式状态与操作
 │           └── data/         # App 图标配色工具
+├── android/                  # Android 手机端 App（纯 Java，无 Gradle）、资源、清单与 build.sh
+├── tests/                    # Vitest 自动化测试（协议、连接服务、store、组件、版本与协议文档同步）
 ├── scripts/
-│   └── mock-phone.mjs        # 模拟手机端脚本：无真机联调连接、投屏指令与状态上报
+│   ├── mock-phone.mjs        # 模拟手机端脚本：无真机联调连接、投屏指令与状态上报
+│   └── version.mjs           # 版本号统一脚本：package.json / AndroidManifest.xml / tag 校验与更新
 ├── build/
 │   ├── after-pack.mjs        # afterPack 钩子：未配置证书时为 macOS 产物补整包 ad-hoc 签名
 │   └── entitlements.mac.plist # hardened runtime 所需的 entitlements
@@ -133,23 +138,28 @@ echo/
 3. 电脑端设备列表随即出现该手机，可直接点选 App 开始 / 停止投屏。
 4. 请保持页面在前台并让屏幕常亮；切到后台或锁屏后桌面端 30 秒会判定断线，回到页面后页面会自动重连。
 
-> 通过网页接入的设备在「最近投屏」中点击「重新投屏」不会由电脑主动回连，需要手机重新扫码打开连接页。
+> 通过网页接入的设备在「最近投屏」中点击「重新投屏」不会由电脑主动回连，需要手机重新扫码打开连接页；最近投屏与待恢复投屏按稳定设备 ID 匹配（网页端 ID 持久化在浏览器 localStorage），设备改名后仍能自动恢复之前的投屏 App。
+>
+> 页面顶部的「下载 Android App」卡片仅在 Android 设备上显示，iOS / 桌面浏览器按 UA 自动隐藏。
 
 ### 协议（手机端 App / 连接页共用）
 
 - **配对二维码**：内容为手机连接页地址 `http://<电脑局域网 IP>:53623/`，弹窗中由 `uqr` 实时生成。
-- **消息格式**：UTF-8 JSON。TCP 连接为换行分隔的 JSON 流（`protocol.js` 负责编解码与流式解析）；WebSocket 每条消息为一条 JSON。
+- **消息格式**：UTF-8 JSON。TCP 连接为换行分隔的 JSON 流（`protocol.js` 负责编解码与流式解析）；WebSocket 每条消息为一条 JSON。字段后带 `?` 表示可选，完整字段定义以 `src/main/connection/protocol.js` 顶部注释为准。
+- **同步约定**：新增或修改消息类型时，需同时更新 `protocol.js` 注释、本表、桌面端 `manager.js`、手机连接页 `mobile-page.js` 与 Android 端 `MainActivity.java`；`tests/protocol-docs.test.js` 会校验各处消息类型是否一致。
 
-| 消息                            | 方向      | 说明                                                                 |
-| ------------------------------- | --------- | -------------------------------------------------------------------- |
-| `hello`                         | 手机→电脑 | 握手：`device{id,name,os,platform,connection}`、`apps[]`、电量       |
-| `welcome`                       | 电脑→手机 | 握手应答：桌面端名称与版本                                           |
-| `ping` / `pong`                 | 双向      | 心跳；桌面端 30 秒无消息即判定断线                                   |
-| `status`                        | 手机→电脑 | 可选状态上报：电量、分辨率、帧率、延迟（未上报时界面显示「—」）      |
-| `device`                        | 手机→电脑 | 增量更新设备名称 / 系统（连接页修改名称时发送）                      |
-| `apps`                          | 手机→电脑 | 增量更新已安装 App 列表（连接页开关 App 时发送，电脑端同步裁剪列表） |
-| `cast-request`                  | 电脑→手机 | 投屏指令：`{appId, active}` 开始 / 停止投屏某 App                    |
-| `cast-started` / `cast-stopped` | 手机→电脑 | 手机端实际投屏状态回报                                               |
+| 消息                            | 方向      | 说明                                                                                                                                                          |
+| ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hello`                         | 手机→电脑 | 握手：`device{id,name,os,platform,connection}`、`apps[{id,name,icon?,category?}]`、`battery?`、`resolution?`、`fps?`；图标仅接受 `data:image/` 且不超过 256KB |
+| `welcome`                       | 电脑→手机 | 握手应答：`desktop{name,version}`，`apkVersion` 为桌面端携带的手机端 APK 版本（供 Android App 检查更新）                                                      |
+| `ping` / `pong`                 | 双向      | 心跳：`ping{t}` / `pong{t}` 原样带回时间戳；桌面端 30 秒无消息即判定断线                                                                                      |
+| `status`                        | 手机→电脑 | 可选状态上报：`battery?`、`resolution?`、`fps?`、`latency?`（未上报时界面显示「—」）；桌面端仅把变化字段增量推送给界面                                        |
+| `device`                        | 手机→电脑 | 增量更新设备信息：`device{name?,os?,connection?}`（连接页修改名称时发送）                                                                                     |
+| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表：`apps[{id,name,icon?,category?}]`（连接页开关 App 时发送，电脑端同步裁剪列表）                                                       |
+| `cast-request`                  | 电脑→手机 | 投屏指令：`{appId, active}` 开始 / 停止投屏某 App                                                                                                             |
+| `cast-started` / `cast-stopped` | 手机→电脑 | 手机端实际投屏状态回报：`{appId}`                                                                                                                             |
+| `echo-host`                     | 电脑→广播 | UDP 53622 局域网发现广播（每 3 秒）：`{name, host, port}`，`port` 为桌面端 TCP 端口                                                                           |
+| `echo-phone`                    | 手机→广播 | UDP 53622 局域网发现广播：`{id, name, os, port}`，`port` 为手机端监听端口                                                                                     |
 
 **无真机联调**：也可以运行模拟手机脚本走 TCP 链路，验证发现、握手、投屏与状态上报：
 
@@ -166,12 +176,32 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 - **Prettier**：`pnpm format` 格式化全项目，`pnpm format:check` 仅校验。`prettier-plugin-tailwindcss` 会按 Tailwind 推荐的类名顺序自动排序，并读取 `tailwindStylesheet` 指向的入口以识别自定义工具类。
 - **深色模式**：Tailwind v4 默认使用 `prefers-color-scheme` 媒体查询，模板已使用 `dark:` 变体适配系统主题；如需手动切换，可在 `app.css` 中启用 `@custom-variant dark`。
 
-| 命令                | 说明                                       |
-| ------------------- | ------------------------------------------ |
-| `pnpm dev`          | 启动开发模式（HMR）                        |
-| `pnpm build`        | 构建 `out/` 下的主进程 / 预加载 / 渲染产物 |
-| `pnpm format`       | 使用 Prettier 格式化项目（含类名排序）     |
-| `pnpm format:check` | 检查格式是否符合规范                       |
+| 命令                 | 说明                                       |
+| -------------------- | ------------------------------------------ |
+| `pnpm dev`           | 启动开发模式（HMR）                        |
+| `pnpm build`         | 构建 `out/` 下的主进程 / 预加载 / 渲染产物 |
+| `pnpm test`          | 运行 Vitest 自动化测试                     |
+| `pnpm test:watch`    | 监听模式运行测试                           |
+| `pnpm format`        | 使用 Prettier 格式化项目（含类名排序）     |
+| `pnpm format:check`  | 检查格式是否符合规范                       |
+| `pnpm version:check` | 校验桌面端 / Android / tag 版本号是否一致  |
+| `pnpm version:set`   | 同时设置桌面端与 Android 版本号            |
+| `pnpm version:bump`  | 递增版本号（`patch` / `minor` / `major`）  |
+
+## 自动化测试
+
+测试基于 Vitest + happy-dom + `@vue/test-utils`，配置见 `vitest.config.mjs`，用例位于 `tests/`：
+
+| 文件                    | 覆盖内容                                                                                                                                                                                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol.test.js`      | 协议编解码：多消息、分包 / 逐字节投喂（含中文多字节字符）、空行、非法 JSON 行容错                                                                                                                                                                                      |
+| `protocol-docs.test.js` | 协议文档同步：各端实现（`manager.js` / `mobile-page.js` / Android `MainActivity.java` / `mock-phone.mjs`）引用的消息类型与 `protocol.js` 注释、README 协议表完全一致                                                                                                   |
+| `manager.test.js`       | 连接服务集成：模拟 electron 并以随机端口启动真实服务，覆盖 TCP 入站握手与图标校验、`status` 增量补丁（无变化不推送）/`device`/`apps`/`ping` 增量消息、重复设备重连、投屏指令与回报、WebSocket 连接页、HTTP `/api/info` 与带版本号 `/app.apk`、UDP 发现、主动外连与断开 |
+| `store.test.js`         | `stores/devices.js`：设备同步与图标合并、状态增量更新（不重建 App 列表）、断开写入最近投屏（按设备 ID 去重）、重连与 `pendingCast` 按设备 ID 自动恢复（含改名后恢复）、投屏 / 名称与包名搜索 / 手动连接操作与提示                                                      |
+| `components.test.js`    | `CastStage` 顶行只展示实际连接方式与投屏胶囊图标回退；`AppPicker` 真实图标 / 首字母回退、点击投屏、按名称 / 包名搜索与空状态                                                                                                                                           |
+| `version.test.js`       | 版本号统一脚本：桌面端与 Android 版本一致、tag 校验通过 / 失败                                                                                                                                                                                                         |
+
+组件测试通过 `vitest.config.mjs` 的别名将 `@iconify/vue`、`motion-v` 替换为 `tests/stubs/` 下的轻量桩，不依赖网络与动画 API。运行 `pnpm test` 即可执行全部用例（约 1 秒）。
 
 ## 打包
 
@@ -205,18 +235,33 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 
 ### 发版流程
 
-已配置 GitHub Actions 工作流 `.github/workflows/release.yml`，打标签即可自动完成多平台构建与发布：
+已配置 GitHub Actions 工作流 `.github/workflows/release.yml`，打标签即可自动完成多平台构建与发布。桌面端 `package.json`、Android `AndroidManifest.xml` 与 git tag 共用同一版本号，由 `scripts/version.mjs` 统一维护：
 
-1. 修改 `package.json` 中的 `version`（需大于线上版本，如 `0.1.1`）并提交。
-2. 创建与版本号一致的标签并推送：
+1. 递增并同步版本号（同时更新 `package.json` 与 `AndroidManifest.xml` 的 `versionName`，Android `versionCode` 自动加 1）：
 
    ```bash
-   git tag v0.1.1
-   git push origin v0.1.1
+   pnpm version:bump patch   # 或 minor / major；也可 pnpm version:set 0.2.0 指定版本
    ```
 
-3. Actions 自动在 macOS / Windows / Linux 三个平台依次执行：安装依赖 → 构建安装包 → 生成 `latest*.yml` → 创建正式 Release 并上传产物。令牌使用 Actions 内置的 `secrets.GITHUB_TOKEN`，无需手动配置 `GH_TOKEN`。
-4. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新。
+2. 重新构建 Android 安装包（`android/EchoPhone-<version>.apk`）并一起提交：
+
+   ```bash
+   ./android/build.sh
+   git add -A && git commit -m "chore(release): 版本号升至 0.2.0"
+   ```
+
+3. 创建与版本号一致的标签并推送：
+
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+4. Actions 依次执行以下 job，令牌使用内置的 `secrets.GITHUB_TOKEN`，无需手动配置 `GH_TOKEN`：
+   - `android`：校验 `tag` 与版本一致 → 安装 JDK 17 与 Android SDK 34 → 从 Secrets 解码 release keystore → 以 `ECHO_APK_REQUIRE_RELEASE=1` 运行 `android/build.sh` 构建 release 签名 APK，并上传 `android-apk` 构建产物；
+   - `release`（macOS / Windows / Linux 串行）：校验版本 → 安装依赖 → 用 `android` job 产出的 release 签名 APK 替换仓库中的调试签名包（随 `extraResources` 打入安装包）→ 构建安装包 → 生成 `latest*.yml` → 创建正式 Release 并上传桌面端产物；
+   - `upload-apk`：全部桌面端平台发布完成后，将 `EchoPhone-<version>.apk` 上传为 Release 资产（`gh release upload`）。
+5. 已安装旧版本的用户下次启动或手动点击「检查更新」即可收到更新；Android 手机端连接后若发现电脑端携带更新版本的 APK，会在状态卡片提示「发现新版本…点击下载更新」。
 
 也可在 GitHub 仓库的 Actions 页面手动触发 `Release` 工作流（`workflow_dispatch`）。如需在本地发版，仍可设置 `GH_TOKEN` 后执行 `pnpm release`（等价于 `electron-builder --publish always`）。
 
@@ -229,7 +274,7 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 ## 常见配置说明
 
 - **应用标识**：`electron-builder.yml` 中的 `appId`（当前为 `com.echo.desktop`），正式发布前请改为自有域名反写
-- **版本号**：修改 `package.json` 的 `version`，安装包文件名会自动引用
+- **版本号**：使用 `pnpm version:bump` / `pnpm version:set` 统一修改桌面端 `package.json` 与 Android `AndroidManifest.xml`，并同步重建 APK、打 `v<version>` 标签；安装包与 APK 文件名会自动引用该版本号
 - **代码签名**：macOS 公证与 Windows 签名需额外配置证书环境变量（如 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID` 等）；未配置时 macOS 产物默认做 ad-hoc 签名兜底（见 `build/after-pack.mjs`），签名完整但首次运行仍需 `xattr -cr`，适合本地调试与内部分发
 - **自动更新**：已接入 electron-updater，详见上文「自动更新」章节
 
@@ -237,11 +282,11 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 
 手机浏览器连接页只能显示示例 App（浏览器无法读取已安装应用）。安装 `android/` 目录下的 Echo 手机端 App 后，会通过 `PackageManager` 读取真实已安装应用并同步到电脑：
 
-1. 手机打开连接页 `http://<电脑局域网IP>:53623/`，点击「下载 Echo 手机端 App（Android）」，下载并安装 `EchoPhone.apk`（需允许浏览器安装未知来源应用）。
-2. 打开「Echo 手机端」，App 会监听 UDP `53622` 的 `echo-host` 广播自动发现电脑并连接 `53621`，发送 `hello`（设备信息 + 真实应用列表 + 每个应用的图标）；也可在页面手动输入电脑 IP 连接。
+1. 手机打开连接页 `http://<电脑局域网IP>:53623/`，点击「下载 Echo 手机端 App（Android）」，下载并安装带版本号的安装包（如 `EchoPhone-0.2.0.apk`，需允许浏览器安装未知来源应用）。
+2. 打开「Echo 手机端」，标题下方显示当前 App 版本号（`vX.Y.Z`）；App 会监听 UDP `53622` 的 `echo-host` 广播自动发现电脑并连接 `53621`，同时监听 TCP `53620` 供电脑主动连入（弹窗手动输入 IP、最近投屏「重新投屏」并自动恢复之前的投屏 App）；连接后发送 `hello`（设备信息 + 真实应用列表 + 每个应用的图标）。
 3. 电脑端「添加手机」弹窗与 App 列表随即显示该手机的真实应用与图标（包名作为 App id，图标为 72×72 PNG data URL，经 `connection:icons` 独立通道推送，不随心跳重复传输）；在电脑端点选 App 时手机会显示「电脑正在投屏」，并回报 `cast-started` / `cast-stopped`。
 4. 请关闭之前的网页连接页，避免同一台手机同时出现网页与原生 App 两条连接。
-5. 升级 App：重新打开连接页下载安装新版 `EchoPhone.apk` 覆盖安装即可（同一签名，保留数据）。
+5. 升级 App：连接电脑后点击 App 右上角的「升级」按钮，会向电脑端 `/api/info` 查询最新 `apkVersion`——有新版本时直接打开浏览器下载 `http://<电脑IP>:53623/app.apk`（带版本号文件名，覆盖安装即可，同一签名保留数据），已是最新则提示当前版本；未连接电脑时会提示先连接。另外连接后电脑端 `welcome` 消息携带 `apkVersion`，若比手机当前版本新，状态卡片也会显示「发现新版本 vX.Y.Z（当前 vA.B.C），点击下载更新」；也可以重新打开连接页手动下载。
 
 构建 APK（无需 Gradle，仅用 Android SDK 命令行工具）：
 
@@ -249,4 +294,35 @@ node scripts/mock-phone.mjs --name "模拟手机 Pro"
 ./android/build.sh   # 需要 Android SDK platforms;android-34 与 build-tools;34.0.0
 ```
 
-产物输出到 `android/EchoPhone.apk`，桌面端构建时通过 `?asset` 打包，并由连接服务 `/app.apk` 提供下载。
+产物输出到 `android/EchoPhone-<version>.apk`（版本号取自 `AndroidManifest.xml` 的 `versionName`，每次构建自动清理旧版本），桌面端打包时通过 `extraResources` 携带，并由连接服务 `/app.apk` 以带版本号的文件名提供下载。
+
+#### APK 签名与密钥管理
+
+默认情况下 `android/build.sh` 使用本地调试签名（`android/echo-debug.keystore`，已忽略不入库），仅用于本地测试与内部分发。**正式发布必须使用 release keystore**，否则无法覆盖升级且应用商店 / 系统会视为不同签名：
+
+```bash
+# 1. 生成 release keystore（只做一次，务必妥善备份；丢失后无法对已安装用户覆盖升级）
+keytool -genkeypair -keystore echo-release.keystore -alias echo \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Echo, O=Echo, C=CN"
+
+# 2. 用环境变量提供签名信息（密码不要写进仓库或命令行历史）
+export ECHO_APK_KEYSTORE=/path/to/echo-release.keystore
+export ECHO_APK_KEYSTORE_PASSWORD='<keystore 密码>'
+export ECHO_APK_KEY_ALIAS=echo            # 默认 echo
+export ECHO_APK_KEY_PASSWORD='<key 密码>' # 默认与 keystore 密码相同（PKCS12 格式两者必须一致）
+./android/build.sh
+```
+
+- 构建日志会输出 `release 签名` 与证书主体（`Signer #1 certificate DN`），可据此确认签名身份。
+- 发布流水线可设置 `ECHO_APK_REQUIRE_RELEASE=1`：缺少 release keystore 或密码时构建直接失败，避免误发调试签名包。
+- 密钥管理：`*.keystore` / `*.jks` / `keystore.properties` 已在 `.gitignore` 中忽略，切勿提交到仓库；keystore 与密码务必离线备份（丢失后无法对已安装用户覆盖升级）。
+- 发布工作流 `.github/workflows/release.yml` 的 `android` job 从仓库 Secrets 读取以下配置，解码到 Runner 临时目录后通过环境变量传给 `android/build.sh`：
+
+| Secret                       | 必填 | 说明                                                                                                                  |
+| ---------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------- |
+| `ECHO_APK_KEYSTORE_BASE64`   | 是   | release keystore 文件的 Base64（macOS：`base64 -i echo-release.keystore`；Linux：`base64 -w0 echo-release.keystore`） |
+| `ECHO_APK_KEYSTORE_PASSWORD` | 是   | keystore 密码                                                                                                         |
+| `ECHO_APK_KEY_ALIAS`         | 否   | key 别名，默认 `echo`                                                                                                 |
+| `ECHO_APK_KEY_PASSWORD`      | 否   | key 密码，默认与 keystore 密码相同（PKCS12 格式两者必须一致）                                                         |
+
+CI 构建出的 release 签名 APK 一方面作为 `android-apk` artifact 传给三个桌面端平台替换仓库内的调试签名包，另一方面在所有平台发布完成后由 `upload-apk` job 上传到 GitHub Release。未配置上述 Secrets 时发布流程会直接失败并给出缺失项提示。

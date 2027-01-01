@@ -3,12 +3,14 @@ package com.echo.phone;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -38,12 +40,16 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -62,7 +68,9 @@ import java.util.Set;
 public class MainActivity extends Activity {
 
     private static final int DESKTOP_TCP_PORT = 53621;
+    private static final int PHONE_LISTEN_PORT = 53620;
     private static final int DISCOVERY_UDP_PORT = 53622;
+    private static final int DESKTOP_WEB_PORT = 53623;
     private static final int ACCENT = 0xFF5B5BD6;
     private static final int TEXT = 0xFF16181D;
     private static final int MUTED = 0xFF6B7382;
@@ -77,11 +85,14 @@ public class MainActivity extends Activity {
     private String deviceName;
     private String deviceOs;
     private String resolution;
+    // 当前安装的 App 版本号（取自 AndroidManifest versionName），用于界面展示与检查更新
+    private String appVersion = "";
 
     private volatile boolean running = true;
     private volatile List<AppEntry> installedApps = new ArrayList<AppEntry>();
     private volatile Socket socketRef;
     private volatile DatagramSocket udpRef;
+    private volatile ServerSocket phoneServerRef;
     private volatile BufferedWriter writer;
     private volatile String connectedHost;
     private volatile int connectedPort;
@@ -92,9 +103,12 @@ public class MainActivity extends Activity {
     private TextView statusText;
     private TextView detailText;
     private TextView castingText;
+    private TextView updateText;
     private TextView appsTitle;
     private EditText ipInput;
     private AppAdapter adapter;
+    // 有新版本时可点击的 APK 下载地址
+    private volatile String updateUrl = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -109,11 +123,21 @@ public class MainActivity extends Activity {
         deviceName = TextUtils.isEmpty(Build.MODEL) ? "Android 手机" : Build.MODEL.replace('_', ' ');
         deviceOs = "Android " + Build.VERSION.RELEASE;
 
+        try {
+            PackageInfo packageInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            appVersion = TextUtils.isEmpty(packageInfo.versionName) ? "" : packageInfo.versionName;
+        } catch (Exception e) {
+            appVersion = "";
+        }
+
         DisplayMetrics metrics = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
         resolution = metrics.widthPixels + " × " + metrics.heightPixels;
 
         setContentView(buildContentView());
+
+        // 监听 53620：电脑端可通过「局域网发现 / 手动输入 IP / 最近投屏重新投屏」主动连入
+        startPhoneServer();
 
         new Thread(new Runnable() {
             @Override
@@ -183,12 +207,37 @@ public class MainActivity extends Activity {
         appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         appName.getPaint().setFakeBoldText(true);
         TextView appSub = new TextView(this);
-        appSub.setText("将手机上的 App 列表同步到电脑");
+        appSub.setText(TextUtils.isEmpty(appVersion)
+                ? "将手机上的 App 列表同步到电脑"
+                : "v" + appVersion + " · 将手机上的 App 列表同步到电脑");
         appSub.setTextColor(MUTED);
         appSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         titles.addView(appName);
         titles.addView(appSub);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 升级按钮：向电脑端查询最新 APK 版本，有新版本时直接打开下载
+        Button upgradeButton = new Button(this);
+        upgradeButton.setText("升级");
+        upgradeButton.setTextColor(Color.WHITE);
+        upgradeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        upgradeButton.setAllCaps(false);
+        upgradeButton.setBackground(rounded(ACCENT, 10, 0));
+        upgradeButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        upgradeButton.setMinWidth(0);
+        upgradeButton.setMinimumWidth(0);
+        upgradeButton.setMinHeight(0);
+        upgradeButton.setMinimumHeight(0);
+        upgradeButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkForUpgrade();
+            }
+        });
+        LinearLayout.LayoutParams upgradeParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        upgradeParams.leftMargin = dp(8);
+        header.addView(upgradeButton, upgradeParams);
         root.addView(header);
 
         // 状态卡片
@@ -220,6 +269,24 @@ public class MainActivity extends Activity {
         castingText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         castingText.setPadding(0, dp(8), 0, 0);
         statusCard.addView(castingText);
+
+        // 新版本提示：电脑端携带的 APK 版本比当前安装的新时显示，点击下载
+        updateText = new TextView(this);
+        updateText.setTextColor(ACCENT);
+        updateText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        updateText.getPaint().setFakeBoldText(true);
+        updateText.setPadding(0, dp(8), 0, 0);
+        updateText.setVisibility(View.GONE);
+        updateText.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String url = updateUrl;
+                if (!TextUtils.isEmpty(url)) {
+                    openDownload(url);
+                }
+            }
+        });
+        statusCard.addView(updateText);
         root.addView(statusCard, cardParams);
 
         // 手动连接
@@ -459,6 +526,50 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** 监听 53620：接受电脑端主动连入（手动 IP / 重新投屏），复用同一套协议处理 */
+    private void startPhoneServer() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ServerSocket server = new ServerSocket();
+                    server.setReuseAddress(true);
+                    server.bind(new InetSocketAddress(PHONE_LISTEN_PORT));
+                    phoneServerRef = server;
+                    while (running) {
+                        final Socket socket = server.accept();
+                        socket.setTcpNoDelay(true);
+                        final String remote = socket.getInetAddress() == null
+                                ? ""
+                                : socket.getInetAddress().getHostAddress();
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                synchronized (MainActivity.this) {
+                                    // 电脑主动连入时替换旧会话，保证手动连接 / 重新投屏始终生效
+                                    closeSocket();
+                                    socketRef = socket;
+                                    connectedHost = remote;
+                                    connectedPort = PHONE_LISTEN_PORT;
+                                    try {
+                                        writer = new BufferedWriter(new OutputStreamWriter(
+                                                socket.getOutputStream(), StandardCharsets.UTF_8));
+                                    } catch (Exception e) {
+                                        closeSocket();
+                                        return;
+                                    }
+                                }
+                                runSession(socket);
+                            }
+                        }).start();
+                    }
+                } catch (Exception e) {
+                    // 端口不可用时仅保留主动连接模式
+                }
+            }
+        }).start();
+    }
+
     private void connectTo(final String host, final int port, final boolean auto) {
         synchronized (this) {
             Socket current = socketRef;
@@ -487,43 +598,58 @@ public class MainActivity extends Activity {
                         connectedPort = port;
                         writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
                     }
-                    postStatus("已连接，正在握手…");
-                    sendHello();
-                    startHeartbeat(socket);
-
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-                    String line;
-                    while (running && (line = reader.readLine()) != null) {
-                        line = line.trim();
-                        if (line.isEmpty()) {
-                            continue;
-                        }
-                        try {
-                            handleMessage(new JSONObject(line));
-                        } catch (Exception ignored) {
-                            // 忽略无法解析的消息
-                        }
-                    }
                 } catch (Exception e) {
                     // 连接失败或断开，继续等待局域网发现
-                } finally {
-                    synchronized (MainActivity.this) {
-                        if (socketRef == socket) {
-                            closeSocket();
-                            casting.clear();
-                            mainHandler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    adapter.refreshCasting();
-                                    renderCasting();
-                                }
-                            });
-                            postStatus("未连接，正在搜索电脑…");
-                        }
+                    try {
+                        socket.close();
+                    } catch (Exception ignored) {
                     }
+                    postStatus("未连接，正在搜索电脑…");
+                    return;
                 }
+                runSession(socket);
             }
         }).start();
+    }
+
+    /** 会话主循环：握手、心跳、读取消息；连接断开时清理状态（主动 / 被动连接共用） */
+    private void runSession(final Socket socket) {
+        try {
+            postStatus("已连接，正在握手…");
+            sendHello();
+            startHeartbeat(socket);
+
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            String line;
+            while (running && (line = reader.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                try {
+                    handleMessage(new JSONObject(line));
+                } catch (Exception ignored) {
+                    // 忽略无法解析的消息
+                }
+            }
+        } catch (Exception e) {
+            // 连接失败或断开
+        } finally {
+            synchronized (MainActivity.this) {
+                if (socketRef == socket) {
+                    closeSocket();
+                    casting.clear();
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            adapter.refreshCasting();
+                            renderCasting();
+                        }
+                    });
+                    postStatus("未连接，正在搜索电脑…");
+                }
+            }
+        }
     }
 
     private void closeSocket() {
@@ -651,6 +777,7 @@ public class MainActivity extends Activity {
                 desktopName = "Echo";
             }
             postStatus("已连接 " + desktopName);
+            checkUpdate(message.optString("apkVersion", ""));
         } else if ("cast-request".equals(type)) {
             final String appId = message.optString("appId");
             final boolean active = message.optBoolean("active");
@@ -698,21 +825,171 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int readBattery() {
+    /** 比较版本号（x.y.z）：a > b 返回正数，相等返回 0，a < b 返回负数 */
+    static int compareVersion(String a, String b) {
+        String[] left = (a == null ? "" : a).split("\\.");
+        String[] right = (b == null ? "" : b).split("\\.");
+        int length = Math.max(left.length, right.length);
+        for (int i = 0; i < length; i += 1) {
+            int x = parseVersionPart(i < left.length ? left[i] : "0");
+            int y = parseVersionPart(i < right.length ? right[i] : "0");
+            if (x != y) {
+                return x > y ? 1 : -1;
+            }
+        }
+        return 0;
+    }
+
+    private static int parseVersionPart(String part) {
         try {
-            Intent intent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            if (intent == null) {
-                return 0;
-            }
-            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-            int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-            if (level < 0 || scale <= 0) {
-                return 0;
-            }
-            return Math.round(level * 100f / scale);
+            return Integer.parseInt(part.trim());
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    /** 电脑端携带的 APK 版本更新时，在状态卡片提示并支持点击下载 */
+    private void checkUpdate(final String remoteVersion) {
+        if (TextUtils.isEmpty(remoteVersion)
+                || TextUtils.isEmpty(appVersion)
+                || compareVersion(remoteVersion, appVersion) <= 0) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    updateUrl = "";
+                    updateText.setVisibility(View.GONE);
+                }
+            });
+            return;
+        }
+        final String host = connectedHost;
+        if (TextUtils.isEmpty(host)) {
+            return;
+        }
+        final String url = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                updateUrl = url;
+                updateText.setText("发现新版本 v" + remoteVersion + "（当前 v" + appVersion + "），点击下载更新");
+                updateText.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    /** 手动检查升级：向电脑端 /api/info 查询最新 APK 版本，有新版本则打开下载 */
+    private void checkForUpgrade() {
+        final String host = connectedHost;
+        if (TextUtils.isEmpty(host)) {
+            Toast.makeText(this, "请先连接电脑后再升级", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection connection = null;
+                try {
+                    URL url = new URL("http://" + host + ":" + DESKTOP_WEB_PORT + "/api/info");
+                    connection = (HttpURLConnection) url.openConnection();
+                    connection.setConnectTimeout(3000);
+                    connection.setReadTimeout(3000);
+                    connection.setRequestMethod("GET");
+                    int code = connection.getResponseCode();
+                    if (code != 200) {
+                        throw new IOException("HTTP " + code);
+                    }
+                    BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
+                    StringBuilder body = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        body.append(line);
+                    }
+                    reader.close();
+                    JSONObject info = new JSONObject(body.toString());
+                    final String remoteVersion = info.optString("apkVersion", "");
+                    if (TextUtils.isEmpty(remoteVersion)
+                            || TextUtils.isEmpty(appVersion)
+                            || compareVersion(remoteVersion, appVersion) <= 0) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this,
+                                        "当前已是最新版本 v" + appVersion, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        return;
+                    }
+                    final String downloadUrl = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateUrl = downloadUrl;
+                            updateText.setText("发现新版本 v" + remoteVersion
+                                    + "（当前 v" + appVersion + "），点击下载更新");
+                            updateText.setVisibility(View.VISIBLE);
+                            Toast.makeText(MainActivity.this,
+                                    "发现新版本 v" + remoteVersion + "，开始下载安装包", Toast.LENGTH_LONG).show();
+                            openDownload(downloadUrl);
+                        }
+                    });
+                } catch (Exception e) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    "检查更新失败，请确认电脑端已启动并保持连接", Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } finally {
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
+                }
+            }
+        }).start();
+    }
+
+    /** 用系统浏览器打开 APK 下载地址（桌面端 /app.apk 以带版本号文件名下载） */
+    private void openDownload(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开下载链接：" + url, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private int readBattery() {
+        int level = 0;
+        try {
+            Intent intent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (intent != null) {
+                int rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (rawLevel >= 0 && scale > 0) {
+                    level = Math.round(rawLevel * 100f / scale);
+                }
+            }
+        } catch (Exception ignored) {
+            // 继续走 BatteryManager 兜底
+        }
+        if (level > 0) {
+            return level;
+        }
+        // 部分设备 sticky BATTERY_CHANGED 广播不可用或返回 0，改用 BatteryManager 电量属性兜底
+        try {
+            BatteryManager manager = (BatteryManager) getSystemService(BATTERY_SERVICE);
+            if (manager != null) {
+                int capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                if (capacity > 0 && capacity <= 100) {
+                    return capacity;
+                }
+            }
+        } catch (Exception ignored) {
+            // 兜底同样失败时返回已读取到的值（0）
+        }
+        return level;
     }
 
     // ---------------------------------------------------------------- 状态展示
@@ -760,6 +1037,12 @@ public class MainActivity extends Activity {
         if (udpRef != null) {
             try {
                 udpRef.close();
+            } catch (Exception ignored) {
+            }
+        }
+        if (phoneServerRef != null) {
+            try {
+                phoneServerRef.close();
             } catch (Exception ignored) {
             }
         }

@@ -8,7 +8,9 @@ release/
 .env.*
 .workbuddy-ai/
 
-# Android 构建产物与本地调试签名
+# Android 构建产物与本地签名（调试 / 正式 keystore 与密码配置一律不入库）
 android/build/
-android/echo-debug.keystore
+android/*.keystore
+android/*.jks
+android/keystore.properties
 android/*.idsig

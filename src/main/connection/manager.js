@@ -2,9 +2,9 @@ import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import path from 'node:path';
 import { BrowserWindow, app, ipcMain } from 'electron';
 import { WebSocketServer } from 'ws';
-import phoneApkPath from '../../../android/EchoPhone.apk?asset';
 import { MOBILE_PAGE_HTML } from './mobile-page';
 import { createMessageParser, encodeMessage } from './protocol';
 import { PHONE_PORT, TCP_PORT, UDP_PORT, WEB_PORT, getLocalIp } from './utils';
@@ -32,6 +32,8 @@ const state = {
   // deviceId -> Map<appId, iconDataUrl>（应用图标单独缓存与推送，避免随状态心跳重复传输）
   icons: new Map(),
   info: null,
+  // 实际监听端口（默认取 utils.js 常量，测试时可通过 startConnection 参数覆盖）
+  ports: null,
 };
 
 function notify(channel, payload) {
@@ -151,7 +153,8 @@ function handleDeviceMessage(session, message) {
         // 通过手机连接页（浏览器 WebSocket）接入的设备标记为 web，重连时需重新扫码
         via: session.direction === 'web' ? 'web' : 'app',
         address: session.address,
-        port: session.port,
+        // 手机主动连入时，手机端监听固定端口 53620，便于最近投屏 / 手动 IP 再次主动连入
+        port: session.direction === 'inbound' ? (state.ports?.phone ?? PHONE_PORT) : session.port,
         status: 'connected',
         // 设备列表不携带图标（图标走 connection:icons 单独通道），避免心跳推送重复传输大字段
         apps: apps.map(({ icon: _icon, ...rest }) => rest),
@@ -168,6 +171,8 @@ function handleDeviceMessage(session, message) {
       sendToSession(session, {
         type: 'welcome',
         desktop: { name: 'Echo', version: app.getVersion() },
+        // 当前桌面端携带的手机端 APK 版本，Android App 据此提示更新
+        apkVersion: resolvePhoneApk()?.version ?? '',
       });
       pushDevices();
       break;
@@ -178,11 +183,29 @@ function handleDeviceMessage(session, message) {
       if (!device) {
         break;
       }
-      if (Number.isFinite(message.battery)) device.battery = message.battery;
-      if (message.resolution) device.resolution = message.resolution;
-      if (Number.isFinite(message.fps)) device.fps = message.fps;
-      if (message.latency != null) device.latency = String(message.latency);
-      pushDevices();
+      // 只收集发生变化的字段，避免每 5 秒心跳都重建设备对象并全量下发 141 个 App
+      const patch = {};
+      if (Number.isFinite(message.battery) && message.battery !== device.battery) {
+        patch.battery = message.battery;
+      }
+      if (message.resolution && message.resolution !== device.resolution) {
+        patch.resolution = message.resolution;
+      }
+      if (Number.isFinite(message.fps) && message.fps !== device.fps) {
+        patch.fps = message.fps;
+      }
+      if (message.latency != null) {
+        const latency = String(message.latency);
+        if (latency !== device.latency) {
+          patch.latency = latency;
+        }
+      }
+      if (!Object.keys(patch).length) {
+        break;
+      }
+      Object.assign(device, patch);
+      // 状态变化走轻量增量通道，渲染层只更新对应字段，不重建设备与 App 列表
+      notify('connection:status', { deviceId: device.id, patch });
       break;
     }
 
@@ -323,6 +346,31 @@ function setupWebSocket(ws, request) {
   });
 }
 
+/** 查找带版本号的手机端 APK（打包后位于 resources/android，开发时位于项目 android/ 目录） */
+function resolvePhoneApk() {
+  const dirs = [];
+  if (process.resourcesPath) {
+    dirs.push(path.join(process.resourcesPath, 'android'));
+  }
+  dirs.push(path.join(app.getAppPath(), 'android'));
+  for (const dir of dirs) {
+    try {
+      const files = fs
+        .readdirSync(dir)
+        .filter((file) => /^EchoPhone-.*\.apk$/.test(file))
+        .sort();
+      if (files.length) {
+        const file = files[files.length - 1];
+        const match = /^EchoPhone-(.+)\.apk$/.exec(file);
+        return { path: path.join(dir, file), name: file, version: match?.[1] ?? '' };
+      }
+    } catch {
+      // 目录不存在时继续尝试下一个位置
+    }
+  }
+  return null;
+}
+
 /** 托管手机连接页（GET /）与基础信息接口（GET /api/info） */
 function handleHttpRequest(req, res) {
   const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
@@ -335,6 +383,7 @@ function handleHttpRequest(req, res) {
     return;
   }
   if (pathname === '/api/info') {
+    const apk = resolvePhoneApk();
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -344,21 +393,29 @@ function handleHttpRequest(req, res) {
         name: 'Echo',
         version: app.getVersion(),
         host: state.info?.host ?? '',
+        apkName: apk?.name ?? null,
+        apkVersion: apk?.version ?? '',
       }),
     );
     return;
   }
   // Android 手机端 APK：手机连接页提供下载，安装后可同步真实已安装应用
   if (pathname === '/app.apk') {
+    const apk = resolvePhoneApk();
+    if (!apk) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('APK Not Found');
+      return;
+    }
     try {
-      const apk = fs.readFileSync(phoneApkPath);
+      const content = fs.readFileSync(apk.path);
       res.writeHead(200, {
         'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Length': apk.length,
-        'Content-Disposition': 'attachment; filename="EchoPhone.apk"',
+        'Content-Length': content.length,
+        'Content-Disposition': `attachment; filename="${apk.name}"`,
         'Cache-Control': 'no-store',
       });
-      res.end(apk);
+      res.end(content);
     } catch {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('APK Not Found');
@@ -370,7 +427,7 @@ function handleHttpRequest(req, res) {
 }
 
 /** 手动输入 IP 主动连接手机（手机端需在 PHONE_PORT 监听） */
-function connectToPhone(ip, port = PHONE_PORT) {
+function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
   const host = String(ip ?? '').trim();
   if (!host || state.pendingSocketsHas(host)) {
     return;
@@ -396,8 +453,8 @@ state.pendingSocketsHas = (host) =>
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
-    qrText: `http://${state.info.host}:${WEB_PORT}/`,
-    webUrl: `http://${state.info.host}:${WEB_PORT}/`,
+    qrText: `http://${state.info.host}:${state.info.webPort}/`,
+    webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));
   ipcMain.handle('devices:list', () => listDevices());
   ipcMain.handle('connection:get-icons', () => getIconsMap());
@@ -419,17 +476,24 @@ function registerIpc() {
   });
 }
 
-export function startConnection() {
+export function startConnection(options = {}) {
   if (state.started) {
     return;
   }
   state.started = true;
+  const ports = {
+    tcp: options.tcpPort ?? TCP_PORT,
+    phone: options.phonePort ?? PHONE_PORT,
+    udp: options.udpPort ?? UDP_PORT,
+    web: options.webPort ?? WEB_PORT,
+  };
+  state.ports = ports;
   state.info = {
-    host: getLocalIp(),
-    tcpPort: TCP_PORT,
-    phonePort: PHONE_PORT,
-    udpPort: UDP_PORT,
-    webPort: WEB_PORT,
+    host: options.host ?? getLocalIp(),
+    tcpPort: ports.tcp,
+    phonePort: ports.phone,
+    udpPort: ports.udp,
+    webPort: ports.web,
   };
 
   registerIpc();
@@ -439,7 +503,7 @@ export function startConnection() {
   state.tcpServer.on('error', (err) => {
     notify('connection:error', `投屏服务启动失败：${err.message}`);
   });
-  state.tcpServer.listen(TCP_PORT, '0.0.0.0');
+  state.tcpServer.listen(ports.tcp, '0.0.0.0');
 
   // HTTP + WebSocket：托管手机连接页（手机扫码后用浏览器打开，无需安装 App）
   state.wss = new WebSocketServer({ noServer: true });
@@ -455,7 +519,7 @@ export function startConnection() {
     }
     state.wss.handleUpgrade(req, socket, head, (ws) => setupWebSocket(ws, req));
   });
-  state.httpServer.listen(WEB_PORT, '0.0.0.0');
+  state.httpServer.listen(ports.web, '0.0.0.0');
 
   // UDP 广播：周期性告知局域网内手机本机可被连接，并接收手机端的发现广播
   state.udpSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
@@ -468,13 +532,13 @@ export function startConnection() {
       if (message?.type !== 'echo-phone') {
         return;
       }
-      const key = `${rinfo.address}:${message.port ?? PHONE_PORT}`;
+      const key = `${rinfo.address}:${message.port ?? ports.phone}`;
       state.discovered.set(key, {
         id: message.id ?? key,
         name: message.name ?? '未命名手机',
         os: message.os ?? '',
         host: rinfo.address,
-        port: message.port ?? PHONE_PORT,
+        port: message.port ?? ports.phone,
         lastSeen: Date.now(),
       });
       pushDiscovered();
@@ -482,7 +546,7 @@ export function startConnection() {
       // 忽略非法广播
     }
   });
-  state.udpSocket.bind(UDP_PORT, () => {
+  state.udpSocket.bind(ports.udp, () => {
     state.udpSocket.setBroadcast(true);
   });
 
@@ -502,9 +566,9 @@ export function startConnection() {
       type: 'echo-host',
       name: 'Echo',
       host: state.info.host,
-      port: TCP_PORT,
+      port: ports.tcp,
     });
-    state.udpSocket.send(payload, UDP_PORT, '255.255.255.255', () => {});
+    state.udpSocket.send(payload, ports.udp, '255.255.255.255', () => {});
   }, DISCOVERY_INTERVAL_MS);
 
   // 心跳超时清理：长时间无消息的连接视为已断开

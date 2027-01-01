@@ -39,7 +39,7 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
           <input
             v-model="state.keyword"
             type="search"
-            placeholder="搜索 App"
+            placeholder="搜索 App 名称或包名"
             class="h-8 w-44 rounded-lg border border-line bg-surface pr-3 pl-8 text-xs transition outline-none placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
           />
         </label>

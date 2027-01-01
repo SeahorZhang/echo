@@ -20,6 +20,11 @@ const state = reactive({
   info: null,
 });
 
+// 待恢复的投屏记录：设备 ID -> 之前投屏的 App id 列表（重新投屏时写入，设备重连后自动下发）
+// 使用稳定设备 ID（Android 为 android-<ANDROID_ID>，网页连接页为 localStorage 持久化的 web-<uuid>），
+// 设备改名后仍能匹配并恢复投屏
+const pendingCast = new Map();
+
 /** 应用主进程推送的设备列表，并处理增删的 UI 反馈 */
 function syncDevices(next) {
   const nextIds = new Set(next.map((device) => device.id));
@@ -37,11 +42,25 @@ function syncDevices(next) {
     toast(`已断开 ${old.name} 的投屏`);
   }
 
-  // 新增的设备：提示连接成功
+  // 新增的设备：提示连接成功；若来自「最近投屏 → 重新投屏」，自动恢复之前的投屏 App
   for (const device of next) {
-    if (!knownIds.has(device.id)) {
-      toast(`${device.name} 已连接，请选择要投屏的 App`);
+    if (knownIds.has(device.id)) {
+      continue;
     }
+    const pending = pendingCast.get(device.id);
+    if (pending?.length) {
+      pendingCast.delete(device.id);
+      const available = new Set((device.apps ?? []).map((app) => app.id));
+      const restorable = pending.filter((appId) => available.has(appId));
+      if (restorable.length) {
+        for (const appId of restorable) {
+          connection?.cast(device.id, appId, true);
+        }
+        toast(`已重新连接 ${device.name}，恢复投屏 ${restorable.length} 个 App`);
+        continue;
+      }
+    }
+    toast(`${device.name} 已连接，请选择要投屏的 App`);
   }
 
   state.devices = next.map((device) => ({
@@ -90,6 +109,23 @@ if (connection) {
       device.apps = device.apps.map((app) => ({ ...app, icon: icons[app.id] ?? null }));
     }
   });
+  // 状态增量更新：只改对应设备的少量字段，不重建设备与 App 列表
+  connection.onStatus?.((payload) => {
+    const deviceId = payload?.deviceId;
+    const patch = payload?.patch;
+    if (!deviceId || !patch) {
+      return;
+    }
+    const device = state.devices.find((item) => item.id === deviceId);
+    if (!device) {
+      return;
+    }
+    for (const key of ['battery', 'resolution', 'fps', 'latency']) {
+      if (key in patch) {
+        device[key] = patch[key];
+      }
+    }
+  });
   connection.onDiscovered((devices) => {
     state.discovered = devices ?? [];
   });
@@ -111,6 +147,9 @@ const filteredApps = computed(() => {
   return apps.filter(
     (app) =>
       app.name.toLowerCase().includes(keyword) ||
+      String(app.id ?? '')
+        .toLowerCase()
+        .includes(keyword) ||
       (app.category ?? '').toLowerCase().includes(keyword),
   );
 });
@@ -119,12 +158,12 @@ function selectDevice(id) {
   state.selectedId = id;
 }
 
-// 记录一次投屏到「最近投屏」（同一台手机只保留最近一条，合并 App 去重）
+// 记录一次投屏到「最近投屏」（同一台设备只保留最近一条，按设备 ID 匹配，合并 App 去重）
 function recordRecent(device, apps) {
   if (!apps.length) {
     return;
   }
-  const recentIndex = state.recent.findIndex((item) => item.name === device.name);
+  const recentIndex = state.recent.findIndex((item) => item.id === device.id);
   const merged = recentIndex >= 0 ? state.recent[recentIndex].apps.map((app) => ({ ...app })) : [];
   for (const app of apps) {
     if (!merged.some((item) => item.id === app.id)) {
@@ -135,6 +174,7 @@ function recordRecent(device, apps) {
     state.recent.splice(recentIndex, 1);
   }
   state.recent.unshift({
+    id: device.id,
     name: device.name,
     os: device.os,
     connection: device.connection,
@@ -205,25 +245,35 @@ function disconnect(device) {
   connection?.disconnect(device.id);
 }
 
-// 最近投屏的重连：已连接则直接选中，否则按记录的地址重新连接
+// 最近投屏的重连：已连接则直接选中，否则按记录的地址重新连接；连接成功后按设备 ID 恢复之前的投屏 App
 function reconnect(item) {
-  const existing = state.devices.find((device) => device.name === item.name);
+  const existing = item.id
+    ? state.devices.find((device) => device.id === item.id)
+    : state.devices.find((device) => device.name === item.name);
   if (existing) {
     state.selectedId = existing.id;
     toast(`${item.name} 已在投屏列表中`);
     return;
   }
+  const appIds = (item.apps ?? []).map((app) => app.id);
   // 通过手机连接页（浏览器）接入的设备无法由电脑主动连入，需手机重新扫码
   if (item.via === 'web') {
-    toast(`请用 ${item.name} 重新扫描二维码打开连接页`);
+    if (item.id && appIds.length) {
+      pendingCast.set(item.id, appIds);
+    }
+    toast(`请用 ${item.name} 重新扫描二维码打开连接页，连接后将自动恢复投屏`);
     return;
   }
   if (!connection || !item.host) {
     toast(`暂无法自动重连 ${item.name}，请重新扫码或手动输入 IP`);
     return;
   }
+  if (item.id && appIds.length) {
+    pendingCast.set(item.id, appIds);
+  }
+  const port = item.port || 53620;
   toast(`正在重新连接 ${item.name}…`);
-  connection.connect(item.host, item.port).catch(() => toast(`无法连接到 ${item.host}`));
+  connection.connect(item.host, port).catch(() => toast(`无法连接到 ${item.host}`));
 }
 
 export function useDevices() {
