@@ -47,8 +47,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build styles
+        run: pnpm css:build
+
       - name: Build & publish
-        run: pnpm run release -- --${{ matrix.platform }}
+        run: pnpm exec electron-builder --publish always --${{ matrix.platform }}
         env:
           # Actions 内置令牌，无需手动配置；需要仓库 Settings → Actions → General 中 Workflow permissions 允许读写
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
