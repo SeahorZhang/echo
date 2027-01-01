@@ -30,13 +30,16 @@ describe('项目图标统一', () => {
     expect(source).not.toContain('lucide:monitor-smartphone');
   });
 
-  it('开发版使用带 DEV 标记的蓝色图标，与正式版图标区分且不进入打包图标', () => {
+  it('开发版沿用正式版配色并叠加黄色斜向 DEV 角标，与正式版图标区分且不进入打包图标', () => {
     const prodSvg = read('src/assets/img/icon.svg');
     const devSvg = read('src/assets/img/icon-dev.svg');
     expect(devSvg).toContain('DEV');
     expect(devSvg).not.toBe(prodSvg);
     expect(prodSvg).toContain('#111111');
-    expect(devSvg).toContain('#1D4ED8');
+    expect(devSvg).toContain('#111111');
+    expect(devSvg).toContain('#FFFFFF');
+    expect(devSvg).toContain('#F7C843');
+    expect(devSvg).not.toContain('#1D4ED8');
 
     const prodPng = fs.readFileSync(path.join(root, 'src/assets/img/icon.png'));
     const devPng = fs.readFileSync(path.join(root, 'src/assets/img/icon-dev.png'));

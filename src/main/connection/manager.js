@@ -303,9 +303,29 @@ function rememberProfile(device) {
     platform: device.platform ?? 'android',
     address: device.address ?? '',
     apps: (device.apps ?? []).map((app) => ({ ...app })),
+    battery: Number.isFinite(device.battery) ? device.battery : null,
+    resolution: device.resolution ?? null,
+    latency: device.latency ?? null,
     updatedAt: Date.now(),
   });
   saveProfiles();
+}
+
+/** 仅更新内存中的设备档案指标（电量 / 分辨率 / 延迟），按需落盘 */
+function updateProfileMetrics(device, persist = false) {
+  if (!device?.id) {
+    return;
+  }
+  const profile = state.profiles.get(device.id);
+  if (!profile) {
+    return;
+  }
+  profile.battery = Number.isFinite(device.battery) ? device.battery : null;
+  profile.resolution = device.resolution ?? null;
+  profile.latency = device.latency ?? null;
+  if (persist) {
+    saveProfiles();
+  }
 }
 
 /**
@@ -433,10 +453,19 @@ function findProfileForAdb(item, usedIds, activeAddresses = new Set()) {
  */
 export function syncAdbDevices(adbDevices) {
   state.adbList = Array.isArray(adbDevices)
-    ? adbDevices.map((item) => ({
-        serial: String(item?.serial ?? ''),
-        model: String(item?.model ?? ''),
-      }))
+    ? adbDevices.map((item) => {
+        const next = {
+          serial: String(item?.serial ?? ''),
+          model: String(item?.model ?? ''),
+        };
+        if (Number.isFinite(item?.battery)) {
+          next.battery = item.battery;
+        }
+        if (typeof item?.resolution === 'string' && item.resolution) {
+          next.resolution = item.resolution;
+        }
+        return next;
+      })
     : [];
 
   const activeSessions = [...state.sessions.values()].filter((session) => session.device);
@@ -521,12 +550,29 @@ export function syncAdbDevices(adbDevices) {
       if (isManuallyDisconnected(existing.id)) {
         continue;
       }
-      nextAdb.set(existing.id, {
+      const nextDevice = {
         ...existing,
         address: host || existing.address,
         adbSerial: item.serial,
-      });
+      };
+      const patch = {};
+      if (Number.isFinite(item.battery) && item.battery !== existing.battery) {
+        nextDevice.battery = item.battery;
+        patch.battery = item.battery;
+      }
+      if (
+        typeof item.resolution === 'string' &&
+        item.resolution &&
+        item.resolution !== existing.resolution
+      ) {
+        nextDevice.resolution = item.resolution;
+        patch.resolution = item.resolution;
+      }
+      nextAdb.set(existing.id, nextDevice);
       usedIds.add(existing.id);
+      if (Object.keys(patch).length) {
+        notify('connection:status', { deviceId: existing.id, patch });
+      }
       continue;
     }
     const profile = findProfileForAdb(item, usedIds, activeAddresses);
@@ -546,10 +592,15 @@ export function syncAdbDevices(adbDevices) {
       status: 'connected',
       apps: (profile.apps ?? []).map((app) => ({ ...app })),
       casting: previous?.casting ? [...previous.casting] : [],
-      battery: null,
-      resolution: null,
+      battery: Number.isFinite(item.battery)
+        ? item.battery
+        : Number.isFinite(profile.battery)
+          ? profile.battery
+          : null,
+      resolution:
+        (typeof item.resolution === 'string' && item.resolution) || profile.resolution || null,
       fps: null,
-      latency: null,
+      latency: previous?.latency ?? profile.latency ?? null,
       connectedAt: previous?.connectedAt ?? Date.now(),
       adbSerial: item.serial,
     });
@@ -979,8 +1030,12 @@ function acceptHello(session, message, id) {
     // 设备列表不携带图标（图标走 connection:icons 单独通道），避免心跳推送重复传输大字段
     apps: apps.map(({ icon: _icon, ...rest }) => rest),
     casting: inheritedCasting,
-    battery: Number.isFinite(message.battery) ? message.battery : null,
-    resolution: message.resolution ?? null,
+    battery: Number.isFinite(message.battery)
+      ? message.battery
+      : Number.isFinite(adbPrevious?.battery)
+        ? adbPrevious.battery
+        : null,
+    resolution: message.resolution ?? adbPrevious?.resolution ?? null,
     // fps 由桌面端从实际运行的 scrcpy 编码日志解析，latency 由桌面端 TLS 链路实测 ping/pong 得到
     fps: null,
     latency: null,
@@ -1056,6 +1111,7 @@ function handleDeviceMessage(session, message) {
         break;
       }
       Object.assign(device, patch);
+      updateProfileMetrics(device, true);
       // 状态变化走轻量增量通道，渲染层只更新对应字段，不重建设备与 App 列表
       notify('connection:status', { deviceId: device.id, patch });
       break;
@@ -1148,6 +1204,7 @@ function handleDeviceMessage(session, message) {
       const latency = `${Math.round(rtt)} ms`;
       if (device.latency !== latency) {
         device.latency = latency;
+        updateProfileMetrics(device);
         notify('connection:status', { deviceId: device.id, patch: { latency } });
       }
       break;

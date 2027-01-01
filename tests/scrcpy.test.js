@@ -10,6 +10,7 @@ import {
   createScrcpyManager,
   matchAdbSerial,
   parseAdbDevices,
+  parseAdbMetrics,
   parseAdbVersion,
   parseFpsFromLine,
   parseMdnsServiceForHost,
@@ -100,6 +101,16 @@ describe('scrcpy 参数与 adb 解析', () => {
       { serial: '192.168.1.20:5555', model: 'Pixel_9' },
       { serial: 'emulator-5554', model: 'sdk_gphone64_arm64' },
     ]);
+  });
+
+  it('解析 adb 电量与分辨率信息（优先 Override size）', () => {
+    expect(
+      parseAdbMetrics('Current Battery Service state:\n  level: 73\nPhysical size: 1080x2400\n'),
+    ).toEqual({ battery: 73, resolution: '1080 × 2400' });
+    expect(
+      parseAdbMetrics('  level: 120\nOverride size: 720x1600\nPhysical size: 1080x2400\n'),
+    ).toEqual({ battery: 100, resolution: '720 × 1600' });
+    expect(parseAdbMetrics('')).toEqual({ battery: null, resolution: null });
   });
 
   it('按 IP:port、机型名与单设备依次匹配 adb 序列号', () => {
@@ -336,6 +347,70 @@ describe('scrcpy 管理器', () => {
     const empty = emptyManager.start(DEVICE, 'com.a', '应用 A');
     expect(empty.ok).toBe(false);
     expect(empty.error).toContain('未检测到已连接的 adb 设备');
+  });
+
+  it('ADB 保活轮询刷新设备电量与分辨率，变化时才推送', () => {
+    let battery = 80;
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return {
+          status: 0,
+          stdout:
+            'List of devices attached\n192.168.1.20:5555\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === '-s' && args[1] === '192.168.1.20:5555') {
+        return {
+          status: 0,
+          stdout: `level: ${battery}\nPhysical size: 1080x2400\n`,
+          stderr: '',
+        };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected args' };
+    });
+    const onChange = vi.fn();
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange,
+    });
+    manager.refresh();
+    expect(manager.getStatus().adbDevices).toEqual([
+      {
+        serial: '192.168.1.20:5555',
+        model: 'Pixel_9',
+        battery: 80,
+        resolution: '1080 × 2400',
+      },
+    ]);
+    onChange.mockClear();
+
+    manager.refreshAdbDevices();
+    expect(onChange).not.toHaveBeenCalled();
+
+    battery = 72;
+    manager.refreshAdbDevices();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(manager.getStatus().adbDevices[0]).toMatchObject({
+      battery: 72,
+      resolution: '1080 × 2400',
+    });
+
+    // 分辨率只在首次连接时查询一次，后续轮询仅获取电量
+    const shellCommands = spawnSync.mock.calls
+      .filter((call) => call[1][0] === '-s')
+      .map((call) => call[1][3]);
+    expect(shellCommands.filter((cmd) => cmd.includes('wm size'))).toHaveLength(1);
+    expect(shellCommands.filter((cmd) => cmd === 'dumpsys battery')).toHaveLength(2);
   });
 
   it('ADB 无线调试配对 / 连接 / 断开并刷新 adb 设备列表', () => {

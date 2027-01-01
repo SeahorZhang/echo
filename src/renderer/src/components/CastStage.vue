@@ -81,7 +81,6 @@ const castingApps = computed(() =>
           <Icon icon="lucide:battery-medium" class="h-3 w-3" />
           {{ orDash(device.battery != null ? `${device.battery}%` : null) }}
         </span>
-        <span title="延迟">{{ orDash(device.latency) }}</span>
         <span title="分辨率">{{ orDash(device.resolution) }}</span>
       </div>
 

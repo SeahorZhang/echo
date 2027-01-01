@@ -25,6 +25,7 @@ app.setName('Echo');
 
 let mainWindow = null;
 let aboutWindow = null;
+let adbPollTimer = null;
 
 // 上一次推送给连接服务的各设备真实编码帧率（用于停止投屏后清空）
 const lastScrcpyFps = new Map();
@@ -367,6 +368,15 @@ app.whenReady().then(() => {
   startConnection();
   // 连接服务加载完设备档案后再刷新 adb 设备，便于立即恢复 ADB 混合在线设备
   scrcpy.refresh();
+  // 定期刷新 adb 设备与电量 / 分辨率，ADB 保活期间持续展示设备信息
+  adbPollTimer = setInterval(() => {
+    try {
+      scrcpy.refreshAdbDevices();
+    } catch {
+      // 轮询失败不影响后续重试
+    }
+  }, 10000);
+  adbPollTimer.unref?.();
 
   // macOS: re-create a window when the dock icon is clicked and no windows are open.
   app.on('activate', () => {
@@ -377,6 +387,10 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  if (adbPollTimer) {
+    clearInterval(adbPollTimer);
+    adbPollTimer = null;
+  }
   disposeAutoUpdater();
   setCastChangeHandler(null);
   setAdbDisconnectHandler(null);

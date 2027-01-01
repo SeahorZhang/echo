@@ -31,6 +31,24 @@ export function parseFpsFromLine(line) {
   return match ? Number(match[1]) : null;
 }
 
+/** 解析 `adb shell dumpsys battery; wm size` 输出中的电量与分辨率 */
+export function parseAdbMetrics(output) {
+  const text = String(output ?? '');
+  const batteryMatch = /level:\s*(\d{1,3})/i.exec(text);
+  let battery = null;
+  if (batteryMatch) {
+    const value = Number(batteryMatch[1]);
+    if (Number.isFinite(value)) {
+      battery = Math.min(100, Math.max(0, value));
+    }
+  }
+  const sizeMatch =
+    /Override size:\s*(\d+)\s*x\s*(\d+)/i.exec(text) ||
+    /Physical size:\s*(\d+)\s*x\s*(\d+)/i.exec(text);
+  const resolution = sizeMatch ? `${sizeMatch[1]} × ${sizeMatch[2]}` : null;
+  return { battery, resolution };
+}
+
 /** 解析 `adb devices -l` 输出，仅保留状态为 device 的设备 */
 export function parseAdbDevices(output) {
   const devices = [];
@@ -236,6 +254,44 @@ export function createScrcpyManager({
     return { path: '', dir: '' };
   }
 
+  /** 通过 adb 查询电量；首次连接时顺带查询一次分辨率，之后仅刷新电量 */
+  function queryAdbMetrics(adbPath, serial, includeResolution) {
+    const command = includeResolution ? 'dumpsys battery; wm size' : 'dumpsys battery';
+    const result = run(adbPath, ['-s', serial, 'shell', command], 2500);
+    if (!result.ok) {
+      return {};
+    }
+    const parsed = parseAdbMetrics(result.stdout);
+    const metrics = {};
+    if (Number.isFinite(parsed.battery)) {
+      metrics.battery = parsed.battery;
+    }
+    if (includeResolution && parsed.resolution) {
+      metrics.resolution = parsed.resolution;
+    }
+    return metrics;
+  }
+
+  function withAdbMetrics(adbPath, devices, previous = []) {
+    const previousBySerial = new Map(previous.map((item) => [item.serial, item]));
+    return devices.map((item) => {
+      const prev = previousBySerial.get(item.serial);
+      // 已有分辨率时不再重复获取；首次连接（或尚无分辨率）才查询一次
+      const includeResolution = !prev?.resolution;
+      const metrics = queryAdbMetrics(adbPath, item.serial, includeResolution);
+      const merged = { ...item };
+      const battery = Number.isFinite(metrics.battery) ? metrics.battery : prev?.battery;
+      const resolution = metrics.resolution || prev?.resolution;
+      if (Number.isFinite(battery)) {
+        merged.battery = battery;
+      }
+      if (resolution) {
+        merged.resolution = resolution;
+      }
+      return merged;
+    });
+  }
+
   /** 重新探测项目内置的 scrcpy / adb、版本与当前 adb 设备列表 */
   function refresh() {
     const scrcpyBin = resolveBinary('ECHO_SCRCPY_PATH', 'scrcpy');
@@ -279,7 +335,7 @@ export function createScrcpyManager({
     if (scrcpyPath && adbPath && !error) {
       const result = run(adbPath, ['devices', '-l']);
       if (result.ok) {
-        state.adbDevices = parseAdbDevices(result.stdout);
+        state.adbDevices = withAdbMetrics(adbPath, parseAdbDevices(result.stdout));
       } else {
         error = `adb devices 执行失败：${result.stderr.trim() || '未知错误'}`;
       }
@@ -288,6 +344,24 @@ export function createScrcpyManager({
     state.available = Boolean(scrcpyPath && adbPath && !error);
     state.error = error;
     emit();
+    return snapshot();
+  }
+
+  /** 轮询刷新 adb 设备列表与电量 / 分辨率，用于 ADB 保活期间持续更新信息 */
+  function refreshAdbDevices() {
+    const adbPath = state.adbPath;
+    if (!adbPath) {
+      return snapshot();
+    }
+    const result = run(adbPath, ['devices', '-l'], 3000);
+    if (!result.ok) {
+      return snapshot();
+    }
+    const next = withAdbMetrics(adbPath, parseAdbDevices(result.stdout), state.adbDevices);
+    if (JSON.stringify(next) !== JSON.stringify(state.adbDevices)) {
+      state.adbDevices = next;
+      emit();
+    }
     return snapshot();
   }
 
@@ -639,7 +713,11 @@ export function createScrcpyManager({
     // 避免再次 adb connect 产生重复 transport
     const listed = run(adbPath, ['devices', '-l'], 3000);
     if (listed.ok) {
-      const current = parseAdbDevices(listed.stdout);
+      const current = withAdbMetrics(
+        adbPath,
+        parseAdbDevices(listed.stdout),
+        state.adbDevices,
+      );
       const changed = JSON.stringify(current) !== JSON.stringify(state.adbDevices);
       state.adbDevices = current;
       const matchedNow = matchAdbSerial(device, state.adbDevices);
@@ -699,6 +777,7 @@ export function createScrcpyManager({
 
   return {
     refresh,
+    refreshAdbDevices,
     getStatus,
     start,
     stop,

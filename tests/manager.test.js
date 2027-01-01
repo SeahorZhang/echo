@@ -894,8 +894,29 @@ describe('无线调试（ADB）混合连接', () => {
         adbSerial: '127.0.0.1:5555',
       });
       expect(device.apps.map((app) => app.id)).toEqual(['com.a']);
+      expect(device.battery).toBe(88);
+      expect(device.resolution).toBe('1080 × 2400');
       expect(invoke('connection:get-icons')['adb-1']).toEqual({
         'com.a': 'data:image/png;base64,AAAA',
+      });
+
+      // ADB 定时查询到新电量 / 分辨率时，增量同步到设备列表
+      syncAdbDevices([
+        {
+          serial: '127.0.0.1:5555',
+          model: 'Pixel_9',
+          battery: 61,
+          resolution: '720 × 1600',
+        },
+      ]);
+      const metricsPatch = await waitFor(() => {
+        const payload = lastPush('connection:status');
+        return payload?.deviceId === 'adb-1' && payload.patch?.battery === 61 ? payload : null;
+      });
+      expect(metricsPatch.patch).toEqual({ battery: 61, resolution: '720 × 1600' });
+      expect(invoke('devices:list').find((item) => item.id === 'adb-1')).toMatchObject({
+        battery: 61,
+        resolution: '720 × 1600',
       });
 
       // 无 Echo 会话时仍可操作投屏（由 scrcpy 虚拟屏幕窗口呈现）
@@ -1011,7 +1032,12 @@ describe('无线调试（ADB）混合连接', () => {
       // 随后 adb 连接上同一台手机：按设备档案恢复设备与应用列表
       syncAdbDevices([{ serial: '127.0.0.1:5557', model: 'Pixel_9' }]);
       const restored = invoke('devices:list').find((item) => item.id === 'adb-3');
-      expect(restored).toMatchObject({ via: 'adb', status: 'connected' });
+      expect(restored).toMatchObject({
+        via: 'adb',
+        status: 'connected',
+        battery: 88,
+        resolution: '1080 × 2400',
+      });
       expect(restored.apps.map((app) => app.id)).toEqual(['com.a']);
       expect(invoke('connection:get-icons')['adb-3']).toEqual({
         'com.a': 'data:image/png;base64,AAAA',

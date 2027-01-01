@@ -80,7 +80,8 @@ describe('CastStage 顶行信息', () => {
     expect(text).not.toContain('已连接');
     expect(text).not.toContain('旋转画面');
     expect(text).not.toContain('截取画面');
-    expect(text).toContain('12 ms');
+    expect(text).not.toContain('12 ms');
+    expect(text).not.toContain('延迟');
     expect(text).not.toContain('帧率');
     expect(text).not.toContain('60 fps');
     expect(text).toContain('Wi-Fi 连接');

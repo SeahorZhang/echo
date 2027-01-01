@@ -102,6 +102,9 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).not.toContain('status.put("latency"');
     expect(java).toContain('"ping".equals(type)');
     expect(java).toContain('pong.put("t"');
+    // 手机端不再展示延迟
+    expect(java).not.toContain('latencyMs');
+    expect(java).not.toContain('延迟');
   });
 
   it('Android 开发版与正式版使用不同 applicationId / Provider authority / 名称与图标，可同时安装', () => {

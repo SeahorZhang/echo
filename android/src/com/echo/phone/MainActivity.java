@@ -93,7 +93,7 @@ import javax.net.ssl.X509TrustManager;
  *  - 通过 UDP 53622 监听电脑端广播的 echo-host 自动发现电脑并连接；首次连接由电脑端确认配对
  *  - 连接电脑端 TCP 53621，发送 hello（设备信息 + 真实已安装应用列表）
  *  - 响应电脑端的 cast-request 并回报 cast-started / cast-stopped
- *  - 周期发送 ping 与 status（电量 / 分辨率，并响应电脑端 ping 用于实测延迟）
+ *  - 周期发送 ping 与 status（电量 / 分辨率，并响应电脑端 ping）
  */
 public class MainActivity extends Activity {
 
@@ -106,6 +106,12 @@ public class MainActivity extends Activity {
     private static final int MUTED = 0xFF6B7382;
     private static final int CANVAS = 0xFFF5F6F8;
     private static final int LINE = 0xFFE3E6EC;
+    private static final int SOFT_ACCENT = 0xFFF0F1FF;
+    private static final int SOFT_WARN = 0xFFFEF6E7;
+    private static final int WARN_TEXT = 0xFFB45309;
+    private static final int DOT_CONNECTED = 0xFF22C55E;
+    private static final int DOT_ATTENTION = 0xFFF59E0B;
+    private static final int DOT_IDLE = 0xFF94A3B8;
     private static final String PREFS_NAME = "echo_pairing";
     private static final String PREF_TOKEN = "session_token";
     private static final String TLS_STORE_PASSWORD = "echo-tls";
@@ -141,7 +147,6 @@ public class MainActivity extends Activity {
     private volatile int connectedPort;
     private volatile long lastConnectAttempt;
     private volatile String desktopName = "";
-    private volatile int latencyMs = -1;
     private volatile SSLContext sslContext;
     private volatile WifiManager.MulticastLock multicastLock;
     // 最近一次连接目标与重连退避状态
@@ -156,6 +161,7 @@ public class MainActivity extends Activity {
     private Button retryButton;
 
     private TextView statusText;
+    private View statusDot;
     private TextView detailText;
     private TextView castingText;
     private TextView updateText;
@@ -468,30 +474,29 @@ public class MainActivity extends Activity {
         boolean landscape =
                 getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
 
-        // 标题
+        // 顶部标题栏：品牌信息 + 低干扰的检查更新入口
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        // 标题 Logo 使用项目图标（由 src/assets/img/icon.svg 渲染的 mipmap/ic_launcher）
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.mipmap.ic_launcher);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        header.addView(logo, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        header.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setPadding(dp(10), 0, 0, 0);
+        titles.setPadding(dp(12), 0, 0, 0);
         TextView appName = new TextView(this);
         appName.setText(getString(R.string.app_name));
         appName.setTextColor(TEXT);
-        appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         appName.setSingleLine(true);
         appName.getPaint().setFakeBoldText(true);
         TextView appSub = new TextView(this);
         appSub.setText(TextUtils.isEmpty(appVersion)
-                ? "将手机上的 App 列表同步到电脑"
-                : "v" + appVersion + " · 将手机上的 App 列表同步到电脑");
+                ? "同步手机 App 到电脑"
+                : "v" + appVersion + " · 同步手机 App 到电脑");
         appSub.setTextColor(MUTED);
         appSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         appSub.setSingleLine(true);
@@ -500,18 +505,19 @@ public class MainActivity extends Activity {
         titles.addView(appSub);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 升级按钮：向电脑端查询最新 APK 版本，有新版本时在 App 内下载并拉起系统安装
+        // 检查更新：描边文字按钮，视觉上保持克制
         Button upgradeButton = new Button(this);
-        upgradeButton.setText("升级");
-        upgradeButton.setTextColor(Color.WHITE);
-        upgradeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        upgradeButton.setText("检查更新");
+        upgradeButton.setTextColor(MUTED);
+        upgradeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         upgradeButton.setAllCaps(false);
-        upgradeButton.setBackground(rounded(ACCENT, 10, 0));
-        upgradeButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        upgradeButton.setBackground(rounded(Color.WHITE, 10, LINE));
+        upgradeButton.setPadding(dp(10), dp(5), dp(10), dp(5));
         upgradeButton.setMinWidth(0);
         upgradeButton.setMinimumWidth(0);
         upgradeButton.setMinHeight(0);
         upgradeButton.setMinimumHeight(0);
+        upgradeButton.setElevation(0);
         upgradeButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -520,45 +526,63 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams upgradeParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        upgradeParams.leftMargin = dp(8);
+        upgradeParams.leftMargin = dp(10);
         header.addView(upgradeButton, upgradeParams);
 
-        // 状态卡片
+        // 连接状态卡片
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
-        statusCard.setBackground(rounded(Color.WHITE, 14, LINE));
-        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        statusCard.setBackground(rounded(Color.WHITE, 18, LINE));
+        statusCard.setPadding(dp(16), dp(15), dp(16), dp(15));
+        statusCard.setElevation(dp(1));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(14);
+        cardParams.topMargin = dp(16);
 
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusDot = new View(this);
+        statusRow.addView(statusDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
         statusText = new TextView(this);
         statusText.setText(statusValue);
         statusText.setTextColor(TEXT);
-        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         statusText.getPaint().setFakeBoldText(true);
-        statusCard.addView(statusText);
+        LinearLayout.LayoutParams statusTextParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        statusTextParams.leftMargin = dp(8);
+        statusRow.addView(statusText, statusTextParams);
+        statusCard.addView(statusRow);
 
         detailText = new TextView(this);
         detailText.setText(deviceName + " · " + deviceOs);
         detailText.setTextColor(MUTED);
         detailText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        detailText.setPadding(0, dp(4), 0, 0);
+        detailText.setPadding(dp(16), dp(5), 0, 0);
         statusCard.addView(detailText);
 
+        // 投屏状态：柔和强调色块
+        LinearLayout castingBox = new LinearLayout(this);
+        castingBox.setOrientation(LinearLayout.VERTICAL);
+        castingBox.setBackground(rounded(SOFT_ACCENT, 12, 0));
+        castingBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams castingBoxParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        castingBoxParams.topMargin = dp(12);
         castingText = new TextView(this);
         castingText.setText("电脑端还没有选择要投屏的 App");
-        castingText.setTextColor(ACCENT);
+        castingText.setTextColor(MUTED);
         castingText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        castingText.setPadding(0, dp(8), 0, 0);
-        statusCard.addView(castingText);
+        castingBox.addView(castingText);
+        statusCard.addView(castingBox, castingBoxParams);
 
-        // 新版本提示：电脑端携带的 APK 版本比当前安装的新时显示，点击后在 App 内下载更新
+        // 新版本提示：仅在发现新版本或更新过程中出现，使用柔和的提示条
         updateText = new TextView(this);
-        updateText.setTextColor(ACCENT);
+        updateText.setTextColor(WARN_TEXT);
         updateText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        updateText.getPaint().setFakeBoldText(true);
-        updateText.setPadding(0, dp(8), 0, 0);
+        updateText.setBackground(rounded(SOFT_WARN, 10, 0));
+        updateText.setPadding(dp(10), dp(8), dp(10), dp(8));
         updateText.setVisibility(View.GONE);
         updateText.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -569,24 +593,23 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        statusCard.addView(updateText);
-
-        // 重新连接：首次配对或断线后重试（手机与电脑会自动发现，无需手动填写地址）
-        LinearLayout actionRow = new LinearLayout(this);
-        actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams updateParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = dp(10);
+        updateParams.topMargin = dp(8);
+        statusCard.addView(updateText, updateParams);
 
+        // 重新连接：断开 / 等待确认时显示，作为状态卡片内的次要操作
         retryButton = new Button(this);
         retryButton.setText("重新连接");
-        retryButton.setTextColor(TEXT);
-        retryButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        retryButton.setTextColor(ACCENT);
+        retryButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         retryButton.setAllCaps(false);
-        retryButton.setBackground(rounded(Color.WHITE, 10, LINE));
-        retryButton.setPadding(dp(10), dp(8), dp(10), dp(8));
+        retryButton.getPaint().setFakeBoldText(true);
+        retryButton.setBackground(rounded(SOFT_ACCENT, 12, 0));
+        retryButton.setPadding(dp(12), dp(10), dp(12), dp(10));
         retryButton.setMinHeight(0);
         retryButton.setMinimumHeight(0);
+        retryButton.setElevation(0);
         retryButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -602,36 +625,42 @@ public class MainActivity extends Activity {
                 connectTo(host, lastPort, false);
             }
         });
-        actionRow.addView(retryButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        retryParams.topMargin = dp(12);
+        statusCard.addView(retryButton, retryParams);
         updateRetryButton();
 
-        // App 列表标题
+        // 应用列表标题
         appsTitle = new TextView(this);
         appsTitle.setText("手机上的 App（加载中…）");
         appsTitle.setTextColor(MUTED);
-        appsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        appsTitle.setPadding(dp(2), dp(14), 0, dp(6));
+        appsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        appsTitle.getPaint().setFakeBoldText(true);
+        appsTitle.setPadding(dp(4), dp(18), 0, dp(8));
 
-        // App 列表
+        // 应用列表
         ListView listView = new ListView(this);
         listView.setDivider(null);
         listView.setDividerHeight(dp(8));
         listView.setClipToPadding(false);
+        listView.setPadding(0, 0, 0, dp(4));
+        listView.setVerticalScrollBarEnabled(false);
+        listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         adapter = new AppAdapter();
         listView.setAdapter(adapter);
 
         if (landscape) {
-            // 横屏：左右两栏，左侧为状态与连接操作，右侧为应用列表，避免纵向空间不足
+            // 横屏：左侧连接状态，右侧应用列表
             root.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout left = new LinearLayout(this);
             left.setOrientation(LinearLayout.VERTICAL);
+            left.setPadding(0, 0, dp(8), 0);
             left.addView(header);
             left.addView(statusCard, cardParams);
-            left.addView(actionRow, rowParams);
             LinearLayout right = new LinearLayout(this);
             right.setOrientation(LinearLayout.VERTICAL);
-            right.setPadding(dp(14), 0, 0, 0);
+            right.setPadding(dp(8), 0, 0, 0);
             right.addView(appsTitle);
             right.addView(listView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -641,12 +670,12 @@ public class MainActivity extends Activity {
             root.setOrientation(LinearLayout.VERTICAL);
             root.addView(header);
             root.addView(statusCard, cardParams);
-            root.addView(actionRow, rowParams);
             root.addView(appsTitle);
             root.addView(listView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         }
 
+        updateStatusDot();
         applyWindowInsets(root);
         rootView = root;
         return root;
@@ -894,8 +923,8 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(MainActivity.this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(rounded(Color.WHITE, 12, LINE));
-            row.setPadding(dp(12), dp(9), dp(12), dp(9));
+            row.setBackground(rounded(Color.WHITE, 14, LINE));
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
 
             ImageView icon = new ImageView(MainActivity.this);
             if (entry.drawable == null) {
@@ -908,31 +937,37 @@ public class MainActivity extends Activity {
             if (entry.drawable != null) {
                 icon.setImageDrawable(entry.drawable);
             }
-            row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            row.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
             LinearLayout texts = new LinearLayout(MainActivity.this);
             texts.setOrientation(LinearLayout.VERTICAL);
-            texts.setPadding(dp(10), 0, 0, 0);
+            texts.setPadding(dp(12), 0, dp(6), 0);
             TextView label = new TextView(MainActivity.this);
             label.setText(entry.label);
             label.setTextColor(TEXT);
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            label.getPaint().setFakeBoldText(true);
             label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
             TextView pkg = new TextView(MainActivity.this);
             pkg.setText(entry.pkg);
             pkg.setTextColor(MUTED);
             pkg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
             pkg.setSingleLine(true);
+            pkg.setEllipsize(TextUtils.TruncateAt.END);
+            pkg.setPadding(0, dp(2), 0, 0);
             texts.addView(label);
             texts.addView(pkg);
             row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             if (casting.contains(entry.pkg)) {
                 TextView badge = new TextView(MainActivity.this);
-                badge.setText("电脑正在投屏");
+                badge.setText("投屏中");
                 badge.setTextColor(ACCENT);
-                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
                 badge.getPaint().setFakeBoldText(true);
+                badge.setBackground(rounded(SOFT_ACCENT, 8, 0));
+                badge.setPadding(dp(8), dp(4), dp(8), dp(4));
                 row.addView(badge);
             }
             return row;
@@ -1656,24 +1691,13 @@ public class MainActivity extends Activity {
                 }, 250);
             }
         } else if ("ping".equals(type)) {
-            // 电脑端主动测量端到端延迟：原样带回时间戳
+            // 电脑端 ping 探测：原样带回时间戳
             try {
                 JSONObject pong = new JSONObject();
                 pong.put("type", "pong");
                 pong.put("t", message.optLong("t", 0));
                 send(pong);
             } catch (Exception ignored) {
-            }
-        } else if ("pong".equals(type)) {
-            long t = message.optLong("t", 0);
-            if (t > 0) {
-                latencyMs = (int) Math.max(0, System.currentTimeMillis() - t);
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        renderDetail();
-                    }
-                });
             }
         }
     }
@@ -1722,7 +1746,7 @@ public class MainActivity extends Activity {
             return;
         }
         final String url = "http://" + host + ":" + DESKTOP_WEB_PORT + "/app.apk";
-        final String text = "发现新版本 v" + remoteVersion + "（当前 v" + appVersion + "），点击更新";
+        final String text = "发现新版本 v" + remoteVersion + " · 点击更新";
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -1785,8 +1809,7 @@ public class MainActivity extends Activity {
                         public void run() {
                             updateUrl = downloadUrl;
                             updateVersion = remoteVersion;
-                            updateMessage = "发现新版本 v" + remoteVersion
-                                    + "（当前 v" + appVersion + "），点击更新";
+                            updateMessage = "发现新版本 v" + remoteVersion + " · 点击更新";
                             updateText.setText(updateMessage);
                             updateText.setVisibility(View.VISIBLE);
                             startUpdate(downloadUrl, remoteVersion);
@@ -2024,8 +2047,23 @@ public class MainActivity extends Activity {
                 if (retryButton != null) {
                     retryButton.setVisibility(show ? View.VISIBLE : View.GONE);
                 }
+                updateStatusDot();
             }
         });
+    }
+
+    /** 状态圆点：已连接为绿色，需要用户处理为琥珀色，搜索 / 等待中为灰色 */
+    private void updateStatusDot() {
+        if (statusDot == null) {
+            return;
+        }
+        int color = DOT_IDLE;
+        if (connected) {
+            color = DOT_CONNECTED;
+        } else if (pairRejected || desktopDisconnected) {
+            color = DOT_ATTENTION;
+        }
+        statusDot.setBackground(rounded(color, 4, 0));
     }
 
     private void postStatus(final String text) {
@@ -2036,6 +2074,7 @@ public class MainActivity extends Activity {
                 if (statusText != null) {
                     statusText.setText(text);
                 }
+                updateStatusDot();
                 renderDetail();
             }
         });
@@ -2045,8 +2084,7 @@ public class MainActivity extends Activity {
         if (detailText == null) {
             return;
         }
-        String suffix = latencyMs >= 0 ? " · 延迟 " + latencyMs + " ms" : "";
-        detailText.setText(deviceName + " · " + deviceOs + suffix);
+        detailText.setText(deviceName + " · " + deviceOs);
     }
 
     private void renderCasting() {
@@ -2057,6 +2095,7 @@ public class MainActivity extends Activity {
             }
         }
         if (names.isEmpty()) {
+            castingText.setTextColor(MUTED);
             castingText.setText("电脑端还没有选择要投屏的 App");
             return;
         }
@@ -2067,6 +2106,7 @@ public class MainActivity extends Activity {
             }
             builder.append(names.get(i));
         }
+        castingText.setTextColor(ACCENT);
         castingText.setText(builder.toString());
     }
 
