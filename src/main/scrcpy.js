@@ -194,7 +194,7 @@ export const TABLET_DPI = 160;
  * 计算投屏窗口内容区尺寸：
  *  - 优先使用调用方指定的窗口尺寸（如记忆的用户尺寸 / 大屏自适应结果）
  *  - 平板模式（按 App 投屏）使用 16:10 横屏比例，普通整机镜像使用手机分辨率比例
- *  - 传入屏幕工作区时按大屏自适应（占可用高度约 86%，上限 1100px）
+ *  - 传入屏幕工作区时按大屏自适应（占可用高度约 65%，上限 720px）
  *  - 否则使用默认尺寸（兼容旧调用与测试）
  */
 export function getScrcpyWindowSize(device, workArea, { tablet = false } = {}) {
@@ -225,7 +225,7 @@ export function getScrcpyWindowSize(device, workArea, { tablet = false } = {}) {
     workArea.width > 0 &&
     workArea.height > 0
   ) {
-    const maxHeight = Math.min(1100, Math.max(420, Math.round(workArea.height * 0.86)));
+    const maxHeight = Math.min(720, Math.max(420, Math.round(workArea.height * 0.65)));
     const maxWidth = Math.max(240, Math.round(workArea.width * 0.9));
     let height = maxHeight;
     let width = Math.round(height * ratio);
