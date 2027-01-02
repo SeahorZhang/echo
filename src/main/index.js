@@ -89,7 +89,7 @@ const CAST_SPLASH_SETTLE_MS = 80;
 const CAST_SPLASH_MAX_VISIBLE_MS = 1100;
 
 // 投屏窗口记忆与偏好（记录用户调整后的窗口位置 / 大小；置顶开关对新打开的投屏窗口生效）
-const CAST_MEMORY_FILE = 'cast-window-memory-v4.json';
+const CAST_MEMORY_FILE = 'cast-window-memory-v5.json';
 const CAST_PREFS_FILE = 'cast-prefs.json';
 let castWindowMemory = null;
 let castPrefs = { alwaysOnTop: false };
