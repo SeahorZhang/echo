@@ -943,7 +943,7 @@ function registerScrcpyIpc() {
     }
     const result = scrcpy.pairWireless(target, code);
     if (result?.ok && result.connected) {
-      triggerPhoneUpdate(target, result.address, { autoLaunch: true });
+      triggerPhoneUpdate(target, result.address, { autoLaunch: true, installMissing: true });
     }
     return result;
   });

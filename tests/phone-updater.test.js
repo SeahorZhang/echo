@@ -220,4 +220,71 @@ describe('phone-updater', () => {
     expect(installApk).not.toHaveBeenCalled();
     expect(log.warn).toHaveBeenCalled();
   });
+
+  it('档案记住的开发版包名在手机上已卸载且本地没有开发版 APK 时，自动安装可用的正式版', async () => {
+    const prodApk = { ...APK, path: '/tmp/EchoPhone-0.2.9.apk', flavor: 'prod' };
+    const getApkInfo = vi.fn((packageName) =>
+      packageName === 'com.echo.phone.dev' ? null : prodApk,
+    );
+    const getInstalledAppInfo = vi.fn().mockResolvedValue({ version: '', updatedAt: null });
+    const installApk = vi.fn().mockResolvedValue({ ok: true });
+    const updater = createPhoneUpdater({
+      getApkInfo,
+      getInstalledAppInfo,
+      installApk,
+    });
+
+    const result = await updater.update(
+      device({ via: 'adb', packageName: 'com.echo.phone.dev' }),
+      'serial-1',
+      { installMissing: true },
+    );
+    expect(result).toMatchObject({ action: 'installed', packageName: 'com.echo.phone' });
+    expect(getInstalledAppInfo).toHaveBeenCalledWith('serial-1', 'com.echo.phone.dev');
+    expect(installApk).toHaveBeenCalledWith('serial-1', prodApk.path, 'com.echo.phone');
+  });
+
+  it('本地没有档案包名对应的 APK 但该包仍安装在手机上时，不误装另一变体', async () => {
+    const prodApk = { ...APK, path: '/tmp/EchoPhone-0.2.9.apk', flavor: 'prod' };
+    const getApkInfo = vi.fn((packageName) =>
+      packageName === 'com.echo.phone.dev' ? null : prodApk,
+    );
+    const getInstalledAppInfo = vi
+      .fn()
+      .mockResolvedValue({ version: '0.2.8', updatedAt: APK.mtimeMs - 1000 });
+    const installApk = vi.fn();
+    const log = { warn: vi.fn() };
+    const updater = createPhoneUpdater({
+      getApkInfo,
+      getInstalledAppInfo,
+      installApk,
+      log,
+    });
+
+    const result = await updater.update(
+      device({ via: 'adb', packageName: 'com.echo.phone.dev' }),
+      'serial-1',
+      { installMissing: true },
+    );
+    expect(result.action).toBe('skipped');
+    expect(installApk).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalled();
+  });
+
+  it('本地没有任何可用 APK 时跳过安装', async () => {
+    const getApkInfo = vi.fn(() => null);
+    const getInstalledAppInfo = vi.fn();
+    const installApk = vi.fn();
+    const updater = createPhoneUpdater({ getApkInfo, getInstalledAppInfo, installApk });
+
+    const result = await updater.update(
+      device({ packageName: 'com.echo.phone' }),
+      'serial-1',
+      { installMissing: true },
+    );
+    expect(result.action).toBe('skipped');
+    expect(getApkInfo).toHaveBeenCalledWith('com.echo.phone');
+    expect(getApkInfo).toHaveBeenLastCalledWith();
+    expect(installApk).not.toHaveBeenCalled();
+  });
 });

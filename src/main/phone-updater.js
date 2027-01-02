@@ -52,14 +52,36 @@ export function createPhoneUpdater({
     // 自动通过 ADB 连上手机时（手机端 App 可能已卸载），允许直接安装缺失的手机端 App
     const installMissing = options?.installMissing === true;
     const connectedPackage = normalizePhonePackage(device?.packageName);
-    const apk = getApkInfo(connectedPackage || undefined);
+    let apk = getApkInfo(connectedPackage || undefined);
+    let packageName = connectedPackage || phonePackageForApk(apk);
+    if ((!apk?.path || !apk.version) && connectedPackage && installMissing) {
+      // 手机档案里记住的是另一变体（例如之前装过开发版），而当前桌面端没有对应 APK：
+      // 先确认该变体是否真的已不在手机上；已卸载时改装桌面端自带的可用 APK
+      let stillInstalled = true;
+      try {
+        const info = await getInstalledAppInfo(serial, connectedPackage);
+        stillInstalled = Boolean(info?.version);
+      } catch {
+        // 查询失败时保守跳过，避免把另一变体与仍安装的旧变体并存
+        stillInstalled = true;
+      }
+      if (!stillInstalled) {
+        const fallback = getApkInfo();
+        if (fallback?.path && fallback.version) {
+          apk = fallback;
+          packageName = phonePackageForApk(fallback);
+        }
+      }
+    }
     if (!apk?.path || !apk.version) {
       if (connectedPackage) {
-        log.warn?.(`[echo] 未找到与手机端 ${{ connectedPackage }} 匹配的 APK，跳过更新`);
+        log.warn?.(`[echo] 未找到与手机端 ${connectedPackage} 匹配的 APK，跳过更新`);
       }
       return { action: 'skipped' };
     }
-    const packageName = connectedPackage || phonePackageForApk(apk);
+    if (!packageName) {
+      packageName = phonePackageForApk(apk);
+    }
     const key = `${device.id}|${packageName}|${apk.version}|${Math.round(apk.mtimeMs ?? 0)}|${apk.size ?? 0}`;
     const record = checks.get(key);
     const timestamp = now();
