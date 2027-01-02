@@ -6,6 +6,7 @@ import AppSidebar from './components/AppSidebar.vue';
 import CastView from './components/CastView.vue';
 import RecentView from './components/RecentView.vue';
 import SettingsView from './components/SettingsView.vue';
+import StorageView from './components/StorageView.vue';
 import AddDeviceModal from './components/AddDeviceModal.vue';
 import PairRequestModal from './components/PairRequestModal.vue';
 import WirelessDebuggingGuide from './components/WirelessDebuggingGuide.vue';
@@ -62,6 +63,7 @@ onUnmounted(() => {
               :transition="{ duration: 0.18, ease: 'easeOut' }"
             >
               <CastView v-if="view === 'devices'" @add="modalOpen = true" />
+              <StorageView v-else-if="view === 'storage'" />
               <RecentView v-else-if="view === 'recent'" @open-devices="view = 'devices'" />
               <SettingsView v-else :app-version="appVersion" />
             </motion.div>

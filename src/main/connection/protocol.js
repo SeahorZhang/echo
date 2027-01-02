@@ -57,6 +57,27 @@
  *   电脑 → 手机  { type: 'cast-request', appId, active }   active 为 true 开始 / false 停止
  *   手机 → 电脑  { type: 'cast-started', appId } / { type: 'cast-stopped', appId }
  *
+ * 存储管理（同一 TLS 会话，请求 / 响应通过 requestId 关联；分块 base64 流式传输大文件）：
+ *   电脑 → 手机  { type: 'storage-list', requestId, path }
+ *                 - path 为空表示手机内部存储根目录；响应 data = { path, root, parent, entries, usage }
+ *                 - entries: [{ name, path, isDir, size, modified, readable }]，usage: { totalBytes, freeBytes }
+ *   电脑 → 手机  { type: 'storage-mkdir', requestId, path, name }       在 path 下新建文件夹
+ *   电脑 → 手机  { type: 'storage-rename', requestId, path, newName }   同目录内重命名
+ *   电脑 → 手机  { type: 'storage-delete', requestId, paths }           删除文件 / 递归删除目录（不允许根目录）
+ *   电脑 → 手机  { type: 'storage-open-permission', requestId }         打开手机端存储权限授权页
+ *   电脑 → 手机  { type: 'storage-upload-start', requestId, transferId, dir, name, size, overwrite? }
+ *   电脑 → 手机  { type: 'storage-upload-chunk', requestId, transferId, offset, data }  data 为 base64 分块
+ *   电脑 → 手机  { type: 'storage-upload-finish', requestId, transferId }
+ *   电脑 → 手机  { type: 'storage-upload-cancel', requestId, transferId }
+ *   电脑 → 手机  { type: 'storage-download-start', requestId, transferId, path }
+ *   电脑 → 手机  { type: 'storage-download-chunk', requestId, transferId, offset, length }
+ *                 - 响应 data = { offset, data(base64), eof }
+ *   电脑 → 手机  { type: 'storage-download-end', requestId, transferId }      结束并释放下载文件流
+ *   电脑 → 手机  { type: 'storage-transfer-cancel', requestId, transferId }   取消下载并释放文件流
+ *   手机 → 电脑  { type: 'storage-response', requestId, ok, data?, code?, error? }
+ *                 - code: permission_required / access_denied / not_found / already_exists /
+ *                   invalid_name / io_error 等；桌面端据此展示权限引导或错误提示
+ *
  * 局域网发现（UDP 53622 广播，非 TCP 会话）：
  *   电脑 → 广播  { type: 'echo-host', name, host, port }     每 3 秒广播一次；port 为桌面端 TCP 端口
  *   手机 → 广播  { type: 'echo-phone', id, name, os, port }  Android / mock-phone 发送

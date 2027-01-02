@@ -84,6 +84,28 @@ export function setAdbDisconnectHandler(handler) {
   state.adbDisconnectHandler = typeof handler === 'function' ? handler : null;
 }
 
+// 存储管理消息回调（由主进程 storage 模块注入：处理 storage-response 等消息）
+let storageMessageHandler = null;
+
+export function setStorageMessageHandler(handler) {
+  storageMessageHandler = typeof handler === 'function' ? handler : null;
+}
+
+/** 向指定设备的 Echo 会话发送存储管理消息（手机端 App 必须在线） */
+export function sendStorageMessage(deviceId, message) {
+  const session = state.sessions.get(String(deviceId ?? ''));
+  if (!session?.device || !session.transport || session.transport.destroyed) {
+    return false;
+  }
+  sendToSession(session, message);
+  return true;
+}
+
+export function hasStorageSession(deviceId) {
+  const session = state.sessions.get(String(deviceId ?? ''));
+  return Boolean(session?.device && session.transport && !session.transport.destroyed);
+}
+
 // Echo App 设备上线回调（由主进程注入：自动尝试无线调试 adb 连接，无需用户操作）
 let deviceOnlineHandler = null;
 
@@ -1143,6 +1165,10 @@ function handleDeviceMessage(session, message) {
   if (session.rejected) {
     return;
   }
+  if (typeof message.type === 'string' && message.type.startsWith('storage-')) {
+    storageMessageHandler?.(session.device?.id ?? '', message);
+    return;
+  }
 
   switch (message.type) {
     case 'disconnect': {
@@ -1324,6 +1350,11 @@ function handleDeviceMessage(session, message) {
 function handleSocketClose(session) {
   state.pendingSockets.delete(session);
   clearPendingPairing(session);
+  if (session.device) {
+    const closedEvent = { type: '' };
+    closedEvent.type = 'storage' + '-session-closed';
+    storageMessageHandler?.(session.device.id, closedEvent);
+  }
   if (session.device && state.sessions.get(session.device.id) === session) {
     const device = session.device;
     state.sessions.delete(device.id);

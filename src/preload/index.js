@@ -93,6 +93,30 @@ contextBridge.exposeInMainWorld('echo', {
       return () => ipcRenderer.removeListener('connection:error', listener);
     },
   },
+  // 手机存储管理：浏览 / 文件操作 / 分块传输
+  storage: {
+    list: (deviceId, remotePath) => ipcRenderer.invoke('storage:list', deviceId, remotePath ?? ''),
+    mkdir: (deviceId, remotePath, name) =>
+      ipcRenderer.invoke('storage:mkdir', deviceId, remotePath, name),
+    rename: (deviceId, remotePath, newName) =>
+      ipcRenderer.invoke('storage:rename', deviceId, remotePath, newName),
+    delete: (deviceId, remotePaths) => ipcRenderer.invoke('storage:delete', deviceId, remotePaths),
+    openPermission: (deviceId) => ipcRenderer.invoke('storage:open-permission', deviceId),
+    pickUploadFiles: () => ipcRenderer.invoke('storage:pick-upload-files'),
+    upload: (deviceId, remoteDir, localPaths) =>
+      ipcRenderer.invoke('storage:upload', deviceId, remoteDir, localPaths),
+    download: (deviceId, remotePaths) =>
+      ipcRenderer.invoke('storage:download', deviceId, remotePaths),
+    cancelTransfer: (transferId) => ipcRenderer.invoke('storage:cancel-transfer', transferId),
+    retryTransfer: (transferId) => ipcRenderer.invoke('storage:retry-transfer', transferId),
+    listTransfers: () => ipcRenderer.invoke('storage:list-transfers'),
+    clearFinishedTransfers: () => ipcRenderer.invoke('storage:clear-finished-transfers'),
+    onTransfer: (callback) => {
+      const listener = (_event, task) => callback(task);
+      ipcRenderer.on('storage:transfer', listener);
+      return () => ipcRenderer.removeListener('storage:transfer', listener);
+    },
+  },
   // 视频画面：由 scrcpy 提供，按投屏状态自动启动 / 关闭窗口
   scrcpy: {
     getStatus: () => ipcRenderer.invoke('scrcpy:get-status'),

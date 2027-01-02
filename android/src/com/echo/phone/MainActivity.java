@@ -21,8 +21,10 @@ import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StatFs;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -119,10 +121,15 @@ public class MainActivity extends Activity {
     private static final String TLS_STORE_PASSWORD = "echo-tls";
     private static final int ICON_BATCH_COUNT = 20;
     private static final int ICON_BATCH_BYTES = 200 * 1024;
+    private static final int STORAGE_CHUNK_SIZE = 256 * 1024;
+    private static final int STORAGE_MKDIR_REQUEST = 4201;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object sendLock = new Object();
+    private final Object storageLock = new Object();
     private final Set<String> casting = Collections.synchronizedSet(new HashSet<String>());
+    private final Map<String, UploadTask> uploadTasks = new HashMap<String, UploadTask>();
+    private final Map<String, DownloadTask> downloadTasks = new HashMap<String, DownloadTask>();
 
     private String deviceId;
     private String deviceName;
@@ -750,6 +757,31 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- 已安装应用
+
+    static class UploadTask {
+        File tempFile;
+        File targetFile;
+        FileOutputStream stream;
+        long size;
+        long written;
+        boolean overwrite;
+    }
+
+    static class DownloadTask {
+        File file;
+        FileInputStream stream;
+        long size;
+        long offset;
+    }
+
+    static class StorageError extends Exception {
+        final String code;
+
+        StorageError(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
 
     static class AppEntry {
         String label;
@@ -1381,6 +1413,7 @@ public class MainActivity extends Activity {
     private void closeSocket() {
         connected = false;
         updateRetryButton();
+        closeStorageTransfers();
         synchronized (sendLock) {
             if (writer != null) {
                 try {
@@ -1548,8 +1581,651 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void handleStorageMessage(JSONObject message) {
+        String requestId = message.optString("requestId", "");
+        String type = message.optString("type", "");
+        try {
+            if ("storage-list".equals(type)) {
+                handleStorageList(requestId, message);
+            } else if ("storage-mkdir".equals(type)) {
+                handleStorageMkdir(requestId, message);
+            } else if ("storage-rename".equals(type)) {
+                handleStorageRename(requestId, message);
+            } else if ("storage-delete".equals(type)) {
+                handleStorageDelete(requestId, message);
+            } else if ("storage-open-permission".equals(type)) {
+                handleStorageOpenPermission(requestId);
+            } else if ("storage-upload-start".equals(type)) {
+                handleStorageUploadStart(requestId, message);
+            } else if ("storage-upload-chunk".equals(type)) {
+                handleStorageUploadChunk(requestId, message);
+            } else if ("storage-upload-finish".equals(type)) {
+                handleStorageUploadFinish(requestId, message);
+            } else if ("storage-upload-cancel".equals(type)) {
+                cancelUploadTask(requestId, message.optString("transferId", ""));
+            } else if ("storage-download-start".equals(type)) {
+                handleStorageDownloadStart(requestId, message);
+            } else if ("storage-download-chunk".equals(type)) {
+                handleStorageDownloadChunk(requestId, message);
+            } else if ("storage-download-end".equals(type)) {
+                closeDownloadTask(requestId, message.optString("transferId", ""));
+            } else if ("storage-transfer-cancel".equals(type)) {
+                cancelDownloadTask(requestId, message.optString("transferId", ""));
+            } else {
+                sendStorageError(requestId, "not_supported", "不支持的操作");
+            }
+        } catch (StorageError error) {
+            sendStorageError(requestId, error.code, error.getMessage());
+        } catch (Exception error) {
+            sendStorageError(requestId, "io_error", "手机端读写失败");
+        }
+    }
+
+    private void sendStorageOk(String requestId, JSONObject data) {
+        try {
+            JSONObject reply = new JSONObject();
+            reply.put("type", "storage-response");
+            reply.put("requestId", requestId);
+            reply.put("ok", true);
+            if (data != null) {
+                reply.put("data", data);
+            }
+            send(reply);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void sendStorageError(String requestId, String code, String message) {
+        try {
+            JSONObject reply = new JSONObject();
+            reply.put("type", "storage-response");
+            reply.put("requestId", requestId);
+            reply.put("ok", false);
+            reply.put("code", code);
+            reply.put("error", message == null || message.isEmpty() ? "操作失败" : message);
+            send(reply);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean hasLegacyStoragePermission() {
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasStoragePermission() {
+        // targetSdk 29 及以下继续走传统存储权限；Android 11+ 仅当 targetSdk >= 30 时才需要「所有文件访问权限」
+        if (getApplicationInfo().targetSdkVersion >= 30) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return Environment.isExternalStorageManager();
+            }
+            return hasLegacyStoragePermission();
+        }
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            return true;
+        }
+        return hasLegacyStoragePermission();
+    }
+
+    private void requireStoragePermission() throws StorageError {
+        if (!hasStoragePermission()) {
+            throw new StorageError("permission_required", "需要开启手机「所有文件访问权限」");
+        }
+    }
+
+    private File storageRoot() throws IOException {
+        return Environment.getExternalStorageDirectory().getCanonicalFile();
+    }
+
+    private File resolveStoragePath(String rawPath) throws StorageError {
+        try {
+            File root = storageRoot();
+            if (rawPath == null || rawPath.trim().isEmpty()) {
+                return root;
+            }
+            File file = new File(rawPath).getCanonicalFile();
+            String rootPath = root.getAbsolutePath();
+            String filePath = file.getAbsolutePath();
+            if (!filePath.equals(rootPath) && !filePath.startsWith(rootPath + File.separator)) {
+                throw new StorageError("access_denied", "不能访问内部存储以外的路径");
+            }
+            return file;
+        } catch (IOException error) {
+            throw new StorageError("io_error", "无法解析路径");
+        }
+    }
+
+    private void validateStorageName(String name) throws StorageError {
+        if (TextUtils.isEmpty(name)
+                || ".".equals(name)
+                || "..".equals(name)
+                || name.contains("/")
+                || name.contains("\\")
+                || name.indexOf('\0') >= 0
+                || name.length() > 255) {
+            throw new StorageError("invalid_name", "名称无效，不能包含 / 或使用 . / ..");
+        }
+    }
+
+    private void handleStorageList(String requestId, JSONObject message) throws Exception {
+        requireStoragePermission();
+        File root = storageRoot();
+        File dir = resolveStoragePath(message.optString("path", ""));
+        if (!dir.exists()) {
+            throw new StorageError("not_found", "目录不存在");
+        }
+        if (!dir.isDirectory()) {
+            throw new StorageError("invalid_name", "目标不是文件夹");
+        }
+        File[] children = dir.listFiles();
+        if (children == null) {
+            throw new StorageError("access_denied", "无法读取该目录");
+        }
+        List<File> sorted = new ArrayList<File>(Arrays.asList(children));
+        Collections.sort(sorted, new Comparator<File>() {
+            @Override
+            public int compare(File left, File right) {
+                boolean leftDir = left.isDirectory();
+                boolean rightDir = right.isDirectory();
+                if (leftDir != rightDir) {
+                    return leftDir ? -1 : 1;
+                }
+                return left.getName().compareToIgnoreCase(right.getName());
+            }
+        });
+        JSONArray entries = new JSONArray();
+        for (File child : sorted) {
+            if (child.getName().startsWith(".echo-upload-") && child.getName().endsWith(".part")) {
+                continue;
+            }
+            JSONObject item = new JSONObject();
+            item.put("name", child.getName());
+            item.put("path", child.getAbsolutePath());
+            item.put("isDir", child.isDirectory());
+            item.put("size", child.isDirectory() ? 0 : Math.max(0L, child.length()));
+            item.put("modified", child.lastModified());
+            item.put("readable", child.canRead());
+            entries.put(item);
+        }
+        JSONObject data = new JSONObject();
+        data.put("path", dir.getAbsolutePath());
+        data.put("root", root.getAbsolutePath());
+        File parentFile = dir.getParentFile();
+        if (parentFile != null && !dir.getAbsolutePath().equals(root.getAbsolutePath())) {
+            File canonicalParent = parentFile.getCanonicalFile();
+            String parentPath = canonicalParent.getAbsolutePath();
+            if (parentPath.equals(root.getAbsolutePath())
+                    || parentPath.startsWith(root.getAbsolutePath() + File.separator)) {
+                data.put("parent", parentPath);
+            } else {
+                data.put("parent", JSONObject.NULL);
+            }
+        } else {
+            data.put("parent", JSONObject.NULL);
+        }
+        data.put("entries", entries);
+        StatFs stat = new StatFs(root.getAbsolutePath());
+        JSONObject usage = new JSONObject();
+        usage.put("totalBytes", stat.getTotalBytes());
+        usage.put("freeBytes", stat.getAvailableBytes());
+        data.put("usage", usage);
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageMkdir(String requestId, JSONObject message) throws Exception {
+        requireStoragePermission();
+        File dir = resolveStoragePath(message.optString("path", ""));
+        if (!dir.exists() || !dir.isDirectory()) {
+            throw new StorageError("not_found", "父目录不存在");
+        }
+        if (!dir.canWrite()) {
+            throw new StorageError("access_denied", "不能在该目录创建文件夹");
+        }
+        String name = message.optString("name", "");
+        validateStorageName(name);
+        File target = new File(dir, name);
+        File canonical = target.getCanonicalFile();
+        resolveStoragePath(canonical.getAbsolutePath());
+        if (target.exists()) {
+            throw new StorageError("already_exists", "同名文件或文件夹已存在");
+        }
+        if (!target.mkdir()) {
+            throw new StorageError("io_error", "创建文件夹失败");
+        }
+        JSONObject data = new JSONObject();
+        data.put("path", target.getAbsolutePath());
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageRename(String requestId, JSONObject message) throws Exception {
+        requireStoragePermission();
+        File root = storageRoot();
+        File source = resolveStoragePath(message.optString("path", ""));
+        if (!source.exists()) {
+            throw new StorageError("not_found", "文件或文件夹不存在");
+        }
+        if (source.getAbsolutePath().equals(root.getAbsolutePath())) {
+            throw new StorageError("access_denied", "不能重命名内部存储根目录");
+        }
+        String newName = message.optString("newName", "");
+        validateStorageName(newName);
+        File target = new File(source.getParentFile(), newName);
+        resolveStoragePath(target.getCanonicalFile().getAbsolutePath());
+        if (target.exists() && !target.getAbsolutePath().equals(source.getAbsolutePath())) {
+            throw new StorageError("already_exists", "同名文件或文件夹已存在");
+        }
+        if (!source.renameTo(target)) {
+            throw new StorageError("io_error", "重命名失败");
+        }
+        JSONObject data = new JSONObject();
+        data.put("path", target.getAbsolutePath());
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageDelete(String requestId, JSONObject message) throws Exception {
+        requireStoragePermission();
+        File root = storageRoot();
+        JSONArray paths = message.optJSONArray("paths");
+        if (paths == null || paths.length() == 0) {
+            throw new StorageError("invalid_name", "缺少要删除的路径");
+        }
+        for (int i = 0; i < paths.length(); i += 1) {
+            String rawPath = paths.optString(i, "");
+            if (rawPath.trim().isEmpty()) {
+                continue;
+            }
+            File target = resolveStoragePath(rawPath);
+            if (target.getAbsolutePath().equals(root.getAbsolutePath())) {
+                throw new StorageError("access_denied", "不能删除内部存储根目录");
+            }
+            if (!target.exists()) {
+                throw new StorageError("not_found", "文件或文件夹不存在");
+            }
+            if (!deleteRecursively(target)) {
+                throw new StorageError("io_error", "删除失败");
+            }
+        }
+        sendStorageOk(requestId, new JSONObject());
+    }
+
+    private boolean deleteRecursively(File file) {
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    if (!deleteRecursively(child)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return file.delete();
+    }
+
+    private void handleStorageOpenPermission(final String requestId) throws Exception {
+        JSONObject data = new JSONObject();
+        if (hasStoragePermission()) {
+            data.put("granted", true);
+            data.put("opened", false);
+            sendStorageOk(requestId, data);
+            return;
+        }
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (Build.VERSION.SDK_INT >= 30 && getApplicationInfo().targetSdkVersion >= 30) {
+                    try {
+                        Intent intent = new Intent(
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Exception error) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                } else {
+                    requestPermissions(new String[] {
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    }, STORAGE_MKDIR_REQUEST);
+                }
+            }
+        });
+        data.put("granted", false);
+        data.put("opened", true);
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageUploadStart(String requestId, JSONObject message) throws Exception {
+        requireStoragePermission();
+        String transferId = message.optString("transferId", "");
+        if (TextUtils.isEmpty(transferId)) {
+            throw new StorageError("invalid_name", "缺少传输标识");
+        }
+        String name = message.optString("name", "");
+        validateStorageName(name);
+        long size = message.optLong("size", -1);
+        if (size < 0) {
+            throw new StorageError("invalid_name", "文件大小无效");
+        }
+        boolean overwrite = message.optBoolean("overwrite", false);
+        File dir = resolveStoragePath(message.optString("dir", ""));
+        if (!dir.exists() || !dir.isDirectory()) {
+            throw new StorageError("not_found", "目标目录不存在");
+        }
+        if (!dir.canWrite()) {
+            throw new StorageError("access_denied", "目标目录不可写");
+        }
+        File target = resolveStoragePath(new File(dir, name).getCanonicalFile().getAbsolutePath());
+        if (target.exists()) {
+            if (!overwrite || target.isDirectory()) {
+                throw new StorageError("already_exists", "同名文件或文件夹已存在");
+            }
+        }
+        UploadTask task = new UploadTask();
+        task.targetFile = target;
+        task.size = size;
+        task.written = 0;
+        task.overwrite = overwrite;
+        String safeId = transferId.replaceAll("[^A-Za-z0-9._-]", "_");
+        task.tempFile = new File(dir, ".echo-upload-" + safeId + ".part");
+        synchronized (storageLock) {
+            UploadTask existing = uploadTasks.remove(transferId);
+            if (existing != null) {
+                closeUploadTask(existing, true);
+            }
+            try {
+                task.stream = new FileOutputStream(task.tempFile, false);
+            } catch (IOException error) {
+                throw new StorageError("io_error", "无法创建临时文件");
+            }
+            uploadTasks.put(transferId, task);
+        }
+        JSONObject data = new JSONObject();
+        data.put("transferId", transferId);
+        data.put("offset", 0);
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageUploadChunk(String requestId, JSONObject message) throws Exception {
+        String transferId = message.optString("transferId", "");
+        String encoded = message.optString("data", "");
+        byte[] chunk;
+        try {
+            chunk = Base64.decode(encoded, Base64.DEFAULT);
+        } catch (IllegalArgumentException error) {
+            throw new StorageError("io_error", "数据块无效");
+        }
+        UploadTask task;
+        synchronized (storageLock) {
+            task = uploadTasks.get(transferId);
+        }
+        if (task == null) {
+            throw new StorageError("not_found", "上传任务不存在");
+        }
+        long offset = message.optLong("offset", task.written);
+        if (offset != task.written) {
+            throw new StorageError("io_error", "上传分块顺序错误");
+        }
+        if (task.written + chunk.length > task.size) {
+            cleanupUploadTask(transferId);
+            throw new StorageError("io_error", "上传数据超过文件大小");
+        }
+        try {
+            task.stream.write(chunk);
+            task.written += chunk.length;
+        } catch (IOException error) {
+            cleanupUploadTask(transferId);
+            throw new StorageError("io_error", "写入手机文件失败");
+        }
+        JSONObject data = new JSONObject();
+        data.put("offset", task.written);
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageUploadFinish(String requestId, JSONObject message) throws Exception {
+        String transferId = message.optString("transferId", "");
+        UploadTask task;
+        synchronized (storageLock) {
+            task = uploadTasks.remove(transferId);
+        }
+        if (task == null) {
+            throw new StorageError("not_found", "上传任务不存在");
+        }
+        try {
+            task.stream.close();
+        } catch (IOException ignored) {
+        }
+        if (task.written != task.size) {
+            if (task.tempFile != null) {
+                task.tempFile.delete();
+            }
+            throw new StorageError("io_error", "上传未完成");
+        }
+        if (task.targetFile.exists() && !task.targetFile.delete()) {
+            task.tempFile.delete();
+            throw new StorageError("io_error", "无法覆盖目标文件");
+        }
+        if (!task.tempFile.renameTo(task.targetFile)) {
+            if (!copyFile(task.tempFile, task.targetFile)) {
+                task.tempFile.delete();
+                throw new StorageError("io_error", "保存上传文件失败");
+            }
+            task.tempFile.delete();
+        }
+        JSONObject data = new JSONObject();
+        data.put("path", task.targetFile.getAbsolutePath());
+        data.put("size", task.written);
+        sendStorageOk(requestId, data);
+    }
+
+    private void cancelUploadTask(String requestId, String transferId) {
+        cleanupUploadTask(transferId);
+        sendStorageOk(requestId, new JSONObject());
+    }
+
+    private void cleanupUploadTask(String transferId) {
+        UploadTask task;
+        synchronized (storageLock) {
+            task = uploadTasks.remove(transferId);
+        }
+        if (task != null) {
+            closeUploadTask(task, true);
+        }
+    }
+
+    private void closeUploadTask(UploadTask task, boolean deleteTemp) {
+        if (task.stream != null) {
+            try {
+                task.stream.close();
+            } catch (IOException ignored) {
+            }
+            task.stream = null;
+        }
+        if (deleteTemp && task.tempFile != null) {
+            task.tempFile.delete();
+        }
+    }
+
+    private boolean copyFile(File source, File target) {
+        FileInputStream input = null;
+        FileOutputStream output = null;
+        try {
+            input = new FileInputStream(source);
+            output = new FileOutputStream(target);
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                output.write(buffer, 0, read);
+            }
+            output.flush();
+            return true;
+        } catch (IOException error) {
+            return false;
+        } finally {
+            try {
+                if (input != null) {
+                    input.close();
+                }
+            } catch (IOException ignored) {
+            }
+            try {
+                if (output != null) {
+                    output.close();
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private void handleStorageDownloadStart(String requestId, JSONObject message) throws Exception {
+        requireStoragePermission();
+        String transferId = message.optString("transferId", "");
+        if (TextUtils.isEmpty(transferId)) {
+            throw new StorageError("invalid_name", "缺少传输标识");
+        }
+        File file = resolveStoragePath(message.optString("path", ""));
+        if (!file.exists()) {
+            throw new StorageError("not_found", "文件不存在");
+        }
+        if (!file.isFile()) {
+            throw new StorageError("not_found", "只能下载文件");
+        }
+        if (!file.canRead()) {
+            throw new StorageError("access_denied", "文件不可读");
+        }
+        DownloadTask task = new DownloadTask();
+        task.file = file;
+        task.size = file.length();
+        task.offset = 0;
+        synchronized (storageLock) {
+            DownloadTask existing = downloadTasks.remove(transferId);
+            if (existing != null) {
+                closeDownloadTask(existing);
+            }
+            try {
+                task.stream = new FileInputStream(file);
+            } catch (IOException error) {
+                throw new StorageError("io_error", "无法读取文件");
+            }
+            downloadTasks.put(transferId, task);
+        }
+        JSONObject data = new JSONObject();
+        data.put("name", file.getName());
+        data.put("size", task.size);
+        data.put("path", file.getAbsolutePath());
+        sendStorageOk(requestId, data);
+    }
+
+    private void handleStorageDownloadChunk(String requestId, JSONObject message) throws Exception {
+        String transferId = message.optString("transferId", "");
+        DownloadTask task;
+        synchronized (storageLock) {
+            task = downloadTasks.get(transferId);
+        }
+        if (task == null) {
+            throw new StorageError("not_found", "下载任务不存在");
+        }
+        long offset = message.optLong("offset", -1);
+        if (offset != task.offset) {
+            throw new StorageError("io_error", "下载分块偏移不一致");
+        }
+        int length = (int) message.optLong("length", STORAGE_CHUNK_SIZE);
+        if (length <= 0) {
+            length = STORAGE_CHUNK_SIZE;
+        }
+        length = Math.min(length, STORAGE_CHUNK_SIZE);
+        JSONObject data = new JSONObject();
+        if (task.offset >= task.size) {
+            data.put("offset", task.offset);
+            data.put("data", "");
+            data.put("eof", true);
+            sendStorageOk(requestId, data);
+            return;
+        }
+        int toRead = (int) Math.min((long) length, task.size - task.offset);
+        byte[] buffer = new byte[toRead];
+        int read = 0;
+        try {
+            while (read < toRead) {
+                int count = task.stream.read(buffer, read, toRead - read);
+                if (count < 0) {
+                    break;
+                }
+                read += count;
+            }
+        } catch (IOException error) {
+            cleanupDownloadTask(transferId);
+            throw new StorageError("io_error", "读取手机文件失败");
+        }
+        if (read <= 0) {
+            data.put("offset", task.offset);
+            data.put("data", "");
+            data.put("eof", true);
+            sendStorageOk(requestId, data);
+            return;
+        }
+        byte[] actual = read == buffer.length ? buffer : Arrays.copyOf(buffer, read);
+        task.offset += read;
+        data.put("offset", task.offset);
+        data.put("data", Base64.encodeToString(actual, Base64.NO_WRAP));
+        data.put("eof", task.offset >= task.size);
+        sendStorageOk(requestId, data);
+    }
+
+    private void closeDownloadTask(String requestId, String transferId) {
+        cleanupDownloadTask(transferId);
+        sendStorageOk(requestId, new JSONObject());
+    }
+
+    private void cancelDownloadTask(String requestId, String transferId) {
+        cleanupDownloadTask(transferId);
+        sendStorageOk(requestId, new JSONObject());
+    }
+
+    private void cleanupDownloadTask(String transferId) {
+        DownloadTask task;
+        synchronized (storageLock) {
+            task = downloadTasks.remove(transferId);
+        }
+        if (task != null) {
+            closeDownloadTask(task);
+        }
+    }
+
+    private void closeDownloadTask(DownloadTask task) {
+        if (task.stream != null) {
+            try {
+                task.stream.close();
+            } catch (IOException ignored) {
+            }
+            task.stream = null;
+        }
+    }
+
+    private void closeStorageTransfers() {
+        synchronized (storageLock) {
+            for (UploadTask task : uploadTasks.values()) {
+                closeUploadTask(task, true);
+            }
+            uploadTasks.clear();
+            for (DownloadTask task : downloadTasks.values()) {
+                closeDownloadTask(task);
+            }
+            downloadTasks.clear();
+        }
+    }
+
     private void handleMessage(JSONObject message) throws Exception {
         String type = message.optString("type");
+        if (type != null && type.startsWith("storage" + "-")) {
+            handleStorageMessage(message);
+            return;
+        }
         if ("welcome".equals(type)) {
             JSONObject desktop = message.optJSONObject("desktop");
             if (desktop != null) {

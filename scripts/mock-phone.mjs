@@ -117,6 +117,204 @@ const helloPayload = () => ({
   charging: false,
 });
 
+// 模拟手机内部存储（仅用于联调存储管理，不访问真实文件系统）
+const MOCK_ROOT = '/storage/emulated/0';
+const mockFiles = new Map();
+function mockDir(path) {
+  mockFiles.set(path, { isDir: true, size: 0, modified: Date.now() });
+}
+function mockFile(path, content) {
+  const data = Buffer.from(content);
+  mockFiles.set(path, { isDir: false, size: data.length, modified: Date.now(), data });
+}
+mockDir(MOCK_ROOT);
+mockDir(`${MOCK_ROOT}/DCIM`);
+mockDir(`${MOCK_ROOT}/DCIM/Camera`);
+mockDir(`${MOCK_ROOT}/Download`);
+mockDir(`${MOCK_ROOT}/Documents`);
+mockFile(`${MOCK_ROOT}/Download/欢迎使用 Echo.txt`, 'Echo 模拟手机存储\n');
+mockFile(`${MOCK_ROOT}/DCIM/Camera/demo.jpg`, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+const mockUploads = new Map();
+const mockDownloads = new Map();
+
+const sendStorageResponse = (socket, requestId, ok, extra = {}) => {
+  send(socket, { type: 'storage-response', requestId, ok, ...extra });
+};
+
+const handleMockStorage = (socket, message) => {
+  const requestId = message.requestId ?? '';
+  const ok = (data = {}) => sendStorageResponse(socket, requestId, true, { data });
+  const fail = (code, error) => sendStorageResponse(socket, requestId, false, { code, error });
+  const joinPath = (dir, name) => `${String(dir).replace(/\/+$/, '')}/${name}`;
+  const validName = (name) =>
+    typeof name === 'string' &&
+    name &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    name.length <= 255;
+  const insideRoot = (target) => target === MOCK_ROOT || String(target).startsWith(`${MOCK_ROOT}/`);
+  switch (message.type) {
+    case 'storage-list': {
+      const dir = message.path ? String(message.path) : MOCK_ROOT;
+      const entry = mockFiles.get(dir);
+      if (!entry || !entry.isDir) {
+        fail('not_found', '目录不存在');
+        return;
+      }
+      const prefix = dir === MOCK_ROOT ? `${MOCK_ROOT}/` : `${dir}/`;
+      const entries = [];
+      for (const [path, info] of mockFiles) {
+        if (!path.startsWith(prefix)) continue;
+        const rest = path.slice(prefix.length);
+        if (!rest || rest.includes('/')) continue;
+        entries.push({
+          name: rest,
+          path,
+          isDir: info.isDir,
+          size: info.isDir ? 0 : info.size,
+          modified: info.modified,
+          readable: true,
+        });
+      }
+      entries.sort((a, b) =>
+        a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1,
+      );
+      let parent = null;
+      if (dir !== MOCK_ROOT) {
+        const index = dir.lastIndexOf('/');
+        if (index > 0) parent = dir.slice(0, index);
+      }
+      ok({
+        path: dir,
+        root: MOCK_ROOT,
+        parent,
+        entries,
+        usage: { totalBytes: 256 * 1024 * 1024 * 1024, freeBytes: 173 * 1024 * 1024 * 1024 },
+      });
+      return;
+    }
+    case 'storage-mkdir': {
+      const dir = String(message.path || MOCK_ROOT);
+      const name = message.name;
+      if (!mockFiles.get(dir)?.isDir) return fail('not_found', '父目录不存在');
+      if (!validName(name)) return fail('invalid_name', '名称无效');
+      const target = joinPath(dir, name);
+      if (mockFiles.has(target)) return fail('already_exists', '同名文件或文件夹已存在');
+      mockDir(target);
+      return ok({ path: target });
+    }
+    case 'storage-rename': {
+      const source = String(message.path || '');
+      const newName = message.newName;
+      if (!mockFiles.has(source)) return fail('not_found', '文件或文件夹不存在');
+      if (!validName(newName)) return fail('invalid_name', '名称无效');
+      const index = source.lastIndexOf('/');
+      const target = `${source.slice(0, index)}/${newName}`;
+      if (target !== source && mockFiles.has(target))
+        return fail('already_exists', '同名文件或文件夹已存在');
+      const moved = new Map();
+      for (const [path, info] of mockFiles) {
+        if (path === source || path.startsWith(`${source}/`)) {
+          moved.set(target + path.slice(source.length), info);
+        }
+      }
+      for (const path of [...mockFiles.keys()]) {
+        if (path === source || path.startsWith(`${source}/`)) mockFiles.delete(path);
+      }
+      for (const [path, info] of moved) mockFiles.set(path, info);
+      return ok({ path: target });
+    }
+    case 'storage-delete': {
+      const paths = Array.isArray(message.paths) ? message.paths : [];
+      if (!paths.length) return fail('invalid_name', '缺少要删除的路径');
+      for (const raw of paths) {
+        const target = String(raw || '');
+        if (!target || target === MOCK_ROOT) return fail('access_denied', '不能删除内部存储根目录');
+        if (!mockFiles.has(target)) return fail('not_found', '文件或文件夹不存在');
+        for (const path of [...mockFiles.keys()]) {
+          if (path === target || path.startsWith(`${target}/`)) mockFiles.delete(path);
+        }
+      }
+      return ok({});
+    }
+    case 'storage-open-permission':
+      return ok({ opened: false, granted: true });
+    case 'storage-upload-start': {
+      const dir = String(message.dir || '');
+      const name = message.name;
+      if (!mockFiles.get(dir)?.isDir) return fail('not_found', '目标目录不存在');
+      if (!validName(name)) return fail('invalid_name', '名称无效');
+      const target = joinPath(dir, name);
+      if (mockFiles.has(target) && (!message.overwrite || mockFiles.get(target).isDir)) {
+        return fail('already_exists', '同名文件或文件夹已存在');
+      }
+      mockUploads.set(message.transferId, {
+        dir,
+        name,
+        size: Number(message.size) || 0,
+        written: 0,
+        chunks: [],
+      });
+      return ok({ transferId: message.transferId, offset: 0 });
+    }
+    case 'storage-upload-chunk': {
+      const task = mockUploads.get(message.transferId);
+      if (!task) return fail('not_found', '上传任务不存在');
+      if (message.offset !== task.written) return fail('io_error', '上传分块顺序错误');
+      const chunk = Buffer.from(String(message.data || ''), 'base64');
+      if (task.written + chunk.length > task.size) return fail('io_error', '上传数据超过文件大小');
+      task.chunks.push(chunk);
+      task.written += chunk.length;
+      return ok({ offset: task.written });
+    }
+    case 'storage-upload-finish': {
+      const task = mockUploads.get(message.transferId);
+      if (!task) return fail('not_found', '上传任务不存在');
+      mockUploads.delete(message.transferId);
+      if (task.written !== task.size) return fail('io_error', '上传未完成');
+      const target = joinPath(task.dir, task.name);
+      mockFile(target, Buffer.concat(task.chunks));
+      return ok({ path: target, size: task.size });
+    }
+    case 'storage-upload-cancel':
+      mockUploads.delete(message.transferId);
+      return ok({});
+    case 'storage-download-start': {
+      const target = String(message.path || '');
+      const info = mockFiles.get(target);
+      if (!info) return fail('not_found', '文件不存在');
+      if (info.isDir) return fail('not_found', '只能下载文件');
+      mockDownloads.set(message.transferId, {
+        name: target.split('/').pop(),
+        data: info.data,
+        offset: 0,
+      });
+      return ok({ name: target.split('/').pop(), size: info.size, path: target });
+    }
+    case 'storage-download-chunk': {
+      const task = mockDownloads.get(message.transferId);
+      if (!task) return fail('not_found', '下载任务不存在');
+      if (message.offset !== task.offset) return fail('io_error', '下载分块偏移不一致');
+      const length = Math.max(1, Math.min(Number(message.length) || 256 * 1024, 256 * 1024));
+      const chunk = task.data.subarray(task.offset, task.offset + length);
+      task.offset += chunk.length;
+      return ok({
+        offset: task.offset,
+        data: chunk.toString('base64'),
+        eof: task.offset >= task.data.length,
+      });
+    }
+    case 'storage-download-end':
+    case 'storage-transfer-cancel':
+      mockDownloads.delete(message.transferId);
+      return ok({});
+    default:
+      return fail('not_supported', '不支持的操作');
+  }
+};
+
 // 所有活跃会话：状态与心跳发往全部连接（无论连接方向）
 const sessions = new Set();
 // 电脑端主动断开后暂停自动重连，直到电脑端重新连入
@@ -171,6 +369,21 @@ const attachSession = (socket, label) => {
         break;
       case 'pong':
         log(`[${label}] 收到 pong，往返约 ${Date.now() - Number(message.t ?? Date.now())} ms`);
+        break;
+      case 'storage-list':
+      case 'storage-mkdir':
+      case 'storage-rename':
+      case 'storage-delete':
+      case 'storage-open-permission':
+      case 'storage-upload-start':
+      case 'storage-upload-chunk':
+      case 'storage-upload-finish':
+      case 'storage-upload-cancel':
+      case 'storage-download-start':
+      case 'storage-download-chunk':
+      case 'storage-download-end':
+      case 'storage-transfer-cancel':
+        handleMockStorage(socket, message);
         break;
       default:
         break;

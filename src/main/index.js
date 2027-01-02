@@ -37,6 +37,7 @@ import {
   sanitizeShortcutName,
 } from './desktop-shortcut';
 import { createPhoneUpdater } from './phone-updater';
+import { registerStorageIpc } from './storage';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
 // 应用图标：开发模式下 Electron 默认显示自身图标，需显式设置 Dock / 窗口图标；
@@ -1339,6 +1340,7 @@ if (!gotSingleInstanceLock) {
     createWindow();
     initAutoUpdater();
     registerScrcpyIpc();
+    registerStorageIpc();
     ipcMain.handle('desktop:send-app', async (event, payload) => {
       const meta = normalizeShortcutMeta({
         deviceId: payload?.deviceId,

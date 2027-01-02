@@ -28,6 +28,7 @@ export const motion = {
 
 export const AnimatePresence = defineComponent({
   name: 'AnimatePresenceStub',
+  props: ['onExitComplete'],
   setup(_props, { slots }) {
     return () => slots.default?.();
   },

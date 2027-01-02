@@ -18,7 +18,7 @@ import AppTooltip from './AppTooltip.vue';
 import UpdateCard from './UpdateCard.vue';
 import { useDevices } from '../stores/devices';
 
-defineProps({
+const props = defineProps({
   view: {
     type: String,
     required: true,
@@ -34,13 +34,16 @@ const selectedName = computed(() => selectedDevice.value?.name ?? '');
 
 const navItems = [
   { id: 'devices', label: '投屏', icon: 'cast' },
+  { id: 'storage', label: '存储', icon: 'folder-open' },
   { id: 'recent', label: '最近投屏', icon: 'history' },
   { id: 'settings', label: '设置', icon: 'settings' },
 ];
 
 function pickDevice(id) {
   selectDevice(id);
-  emit('update:view', 'devices');
+  if (props.view !== 'storage') {
+    emit('update:view', 'devices');
+  }
 }
 
 const statusLabel = (device) => {
