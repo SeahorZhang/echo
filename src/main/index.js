@@ -676,12 +676,12 @@ const autoAdbOnlineDevices = new Set();
 // 需要继续重试更新的设备（投屏中延后、安装失败待冷却后重试）
 const phoneUpdatePending = new Set();
 
-function triggerPhoneUpdate(device, serial) {
+function triggerPhoneUpdate(device, serial, options = {}) {
   if (!phoneUpdater || !device?.id || !serial) {
     return;
   }
   phoneUpdater
-    .update(device, serial)
+    .update(device, serial, options)
     .then((result) => {
       if (['deferred', 'failed', 'cooldown'].includes(result?.action)) {
         phoneUpdatePending.add(device.id);
@@ -692,6 +692,16 @@ function triggerPhoneUpdate(device, serial) {
     .catch(() => {
       phoneUpdatePending.add(device.id);
     });
+}
+
+// 自动通过 ADB 连上手机（例如手机端 App 被卸载但无线调试仍在）：检测并补装当前桌面端配套的手机 App
+function triggerAdbOnlyPhoneUpdates() {
+  for (const device of listDevices()) {
+    if (device?.via !== 'adb' || device.status !== 'connected' || !device.adbSerial) {
+      continue;
+    }
+    triggerPhoneUpdate(device, device.adbSerial, { installMissing: true });
+  }
 }
 
 function syncClosedScrcpySessions(state) {
@@ -808,6 +818,11 @@ function broadcastScrcpyState(state) {
     syncAdbDevices(state.adbDevices);
   } catch {
     // 同步失败不影响 scrcpy 状态推送
+  }
+  try {
+    triggerAdbOnlyPhoneUpdates();
+  } catch {
+    // ADB 设备补装手机端 App 失败不影响 scrcpy 状态推送
   }
   try {
     syncScrcpyFps(state);
@@ -1417,9 +1432,18 @@ if (!gotSingleInstanceLock) {
     }
     // 定期刷新 adb 设备与电量 / 分辨率，ADB 保活期间持续展示设备信息
     adbPollTimer = setInterval(() => {
-      scrcpy.refreshAdbDevices().catch(() => {
-        // 轮询失败不影响后续重试
-      });
+      scrcpy
+        .refreshAdbDevices()
+        .catch(() => {
+          // 轮询失败不影响后续重试
+        })
+        .finally(() => {
+          try {
+            triggerAdbOnlyPhoneUpdates();
+          } catch {
+            // ADB 设备补装手机端 App 失败不影响后续轮询
+          }
+        });
     }, 10000);
     adbPollTimer.unref?.();
 

@@ -28,9 +28,9 @@ describe('phone-updater', () => {
     expect(evaluatePhoneUpdate({ version: '0.2.8', updatedAt: 9e15 }, APK)).toBe('install');
     expect(evaluatePhoneUpdate({ version: '0.2.9', updatedAt: 9e15 }, APK)).toBe('updated');
     // 版本号相同，但本地 APK 在安装之后重新构建：仍需覆盖安装
-    expect(
-      evaluatePhoneUpdate({ version: '0.2.9', updatedAt: APK.mtimeMs - 60000 }, APK),
-    ).toBe('install');
+    expect(evaluatePhoneUpdate({ version: '0.2.9', updatedAt: APK.mtimeMs - 60000 }, APK)).toBe(
+      'install',
+    );
     expect(evaluatePhoneUpdate({ version: '0.2.9', updatedAt: null }, APK)).toBe('install');
   });
 
@@ -131,6 +131,29 @@ describe('phone-updater', () => {
     current += 30000;
     expect((await updater.update(device(), 'serial-1')).action).toBe('installed');
     expect(installApk).toHaveBeenCalledTimes(2);
+  });
+
+  it('ADB 自动连接设备缺失手机端 App 时自动安装', async () => {
+    const getInstalledAppInfo = vi.fn().mockResolvedValue({ version: '', updatedAt: null });
+    const installApk = vi.fn().mockResolvedValue({ ok: true });
+    const updater = createPhoneUpdater({
+      getApkInfo: () => APK,
+      getInstalledAppInfo,
+      installApk,
+    });
+
+    const result = await updater.update(device({ via: 'adb' }), 'serial-1', {
+      installMissing: true,
+    });
+    expect(result.action).toBe('installed');
+    expect(installApk).toHaveBeenCalledWith('serial-1', APK.path, 'com.echo.phone.dev');
+
+    // 同一设备已安装成功后不会重复安装
+    const again = await updater.update(device({ via: 'adb' }), 'serial-1', {
+      installMissing: true,
+    });
+    expect(again.action).toBe('updated');
+    expect(installApk).toHaveBeenCalledTimes(1);
   });
 
   it('手机未安装对应包或查询失败时暂不安装，并进入冷却', async () => {

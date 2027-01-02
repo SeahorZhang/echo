@@ -40,10 +40,12 @@ export function createPhoneUpdater({
 } = {}) {
   const checks = new Map();
 
-  async function update(device, serial) {
+  async function update(device, serial, options = {}) {
     if (!device?.id || !serial) {
       return { action: 'skipped' };
     }
+    // 自动通过 ADB 连上手机时（手机端 App 可能已卸载），允许直接安装缺失的手机端 App
+    const installMissing = options?.installMissing === true;
     const apk = getApkInfo();
     if (!apk?.path || !apk.version) {
       return { action: 'skipped' };
@@ -78,7 +80,7 @@ export function createPhoneUpdater({
       // 查询失败按未安装处理，稍后再试
     }
     const decision = evaluatePhoneUpdate(installed, apk);
-    if (decision === 'missing') {
+    if (decision === 'missing' && !installMissing) {
       checks.set(key, { state: 'missing', at: now() });
       return { action: 'missing' };
     }
