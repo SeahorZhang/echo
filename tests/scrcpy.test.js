@@ -223,6 +223,7 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
       '--print-fps',
       '--new-display=1280x800/160',
       '--flex-display',
+      '--render-fit=stretched',
       '--start-app=+com.demo.douyin',
     ]);
     // 未指定 App（整机镜像）时不创建虚拟屏幕
@@ -259,6 +260,7 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     );
     expect(retinaArgs).toContain('--new-display=2656x1660/320');
     expect(retinaArgs).toContain('--flex-display');
+    expect(retinaArgs).toContain('--render-fit=stretched');
     expect(retinaArgs.some((item) => item.startsWith('--window-width='))).toBe(false);
     expect(retinaArgs.some((item) => item.startsWith('--window-height='))).toBe(false);
     // 大屏自适应：按屏幕工作区高度计算，宽度保持手机比例并与记忆窗口尺寸兼容
@@ -404,6 +406,7 @@ describe('scrcpy 管理器', () => {
       '--print-fps',
       '--new-display=1280x800/160',
       '--flex-display',
+      '--render-fit=stretched',
       '--start-app=+com.a',
     ]);
     expect(spawn.mock.calls[1][1]).toEqual([
@@ -416,6 +419,7 @@ describe('scrcpy 管理器', () => {
       '--print-fps',
       '--new-display=1280x800/160',
       '--flex-display',
+      '--render-fit=stretched',
       '--start-app=+com.b',
     ]);
     expect(manager.getStatus().sessions['d1::com.a']).toMatchObject({

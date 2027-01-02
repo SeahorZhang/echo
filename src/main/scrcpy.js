@@ -304,6 +304,9 @@ export function buildScrcpyArgs(device, serial, appId, appName, options = {}) {
     args.push(
       `--new-display=${displayWidth}x${displayHeight}/${dpi}`,
       '--flex-display',
+      // flex-display 默认按原始像素不缩放渲染，调整窗口尺寸时旧画面会露出黑底；
+      // 改为拉伸铺满窗口，配合服务端快速 resize 显示尺寸，缩放过程与 AndroMeld 一样没有黑边覆盖过渡。
+      '--render-fit=stretched',
       `--start-app=+${appId}`,
     );
   }
