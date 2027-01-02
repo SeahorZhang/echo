@@ -606,12 +606,17 @@ async function sendAppToDesktop(app) {
       appIcon: targetApp?.icon ?? null,
     });
     if (result?.ok === false) {
-      toast(result.error || '发送到桌面失败');
+      if (result.canceled) {
+        return;
+      }
+      toast(result.error || '保存快捷方式失败');
       return;
     }
-    toast(`已将「${targetApp?.name ?? appName}」发送到桌面`);
+    const name = targetApp?.name ?? appName ?? appId;
+    const folder = String(result?.path ?? '').replace(/[\\/][^\\/]+[\\/]?$/, '');
+    toast(folder ? `已将「${name}」快捷方式保存到 ${folder}` : `已保存「${name}」快捷方式`);
   } catch {
-    toast('发送到桌面失败');
+    toast('保存快捷方式失败');
   } finally {
     const rest = { ...state.sendingDesktop };
     delete rest[key];

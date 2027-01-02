@@ -384,7 +384,8 @@ describe('AppPicker 发送到桌面', () => {
     const desktopButtons = wrapper.findAll('[data-desktop-button]');
     expect(desktopButtons).toHaveLength(2);
     expect(desktopButtons[0].attributes('aria-label')).toBe('发送「相机」到桌面');
-    expect(desktopButtons[0].attributes('title')).toContain('点击桌面图标自动打开投屏');
+    expect(desktopButtons[0].attributes('title')).toContain('选择保存位置');
+    expect(desktopButtons[0].attributes('title')).toContain('默认桌面');
 
     await desktopButtons[0].trigger('click');
     await flushPromises();
@@ -414,6 +415,16 @@ describe('AppPicker 发送到桌面', () => {
     const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
     await wrapper.findAll('[data-desktop-button]')[0].trigger('click');
     await flushPromises();
+    expect(store.state.sendingDesktop).toEqual({});
+  });
+
+  it('在保存位置弹窗中取消时静默结束，不创建快捷方式也不报错', async () => {
+    const { store, AppPicker, desktopApi } = await setup(makeDevice());
+    desktopApi.sendAppToDesktop.mockResolvedValueOnce({ ok: false, canceled: true });
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    await wrapper.findAll('[data-desktop-button]')[0].trigger('click');
+    await flushPromises();
+    expect(desktopApi.sendAppToDesktop).toHaveBeenCalledTimes(1);
     expect(store.state.sendingDesktop).toEqual({});
   });
 });

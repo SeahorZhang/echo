@@ -233,6 +233,45 @@ describe('创建桌面快捷方式', () => {
     expect(fs.existsSync(result.path)).toBe(true);
   });
 
+  it('支持保存到用户选择的路径：自动补全扩展名并拒绝覆盖非 Echo 文件', () => {
+    const saveDir = makeTempDir('echo-save-');
+    const dataDir = makeTempDir('echo-data-');
+    const result = createDesktopShortcut({
+      platform: 'darwin',
+      desktopDir: saveDir,
+      targetPath: path.join(saveDir, '我的相机'),
+      dataDir,
+      meta: META,
+      iconPng: null,
+      scheme: 'echo',
+      isPackaged: true,
+      run: makeFakeRun(),
+    });
+    expect(result).toMatchObject({ ok: true, name: '我的相机.app' });
+    expect(result.path).toBe(path.join(saveDir, '我的相机.app'));
+    expect(fs.existsSync(path.join(result.path, 'Contents', 'Info.plist'))).toBe(true);
+
+    // 用户目录中已有同名非 Echo .app：不覆盖
+    const occupiedDir = makeTempDir('echo-save-');
+    const userApp = path.join(occupiedDir, '摄影.app');
+    fs.mkdirSync(userApp);
+    fs.writeFileSync(path.join(userApp, 'keep.txt'), 'user');
+    const conflict = createDesktopShortcut({
+      platform: 'darwin',
+      desktopDir: occupiedDir,
+      targetPath: userApp,
+      dataDir,
+      meta: META,
+      iconPng: null,
+      scheme: 'echo',
+      isPackaged: true,
+      run: makeFakeRun(),
+    });
+    expect(conflict.ok).toBe(false);
+    expect(conflict.error).toContain('已存在同名文件');
+    expect(fs.readFileSync(path.join(userApp, 'keep.txt'), 'utf8')).toBe('user');
+  });
+
   it('桌面已存在同名非 Echo .app 时不会覆盖用户文件', () => {
     const desktopDir = makeTempDir('echo-desktop-');
     const dataDir = makeTempDir('echo-data-');

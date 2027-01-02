@@ -104,7 +104,7 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
             "
             :disabled="Boolean(state.sendingDesktop[`${device.id}::${app.id}`])"
             :aria-label="`发送「${app.name}」到桌面`"
-            title="发送到桌面（点击桌面图标自动打开投屏）"
+            title="选择保存位置（默认桌面，点击快捷方式自动打开投屏）"
             @click.stop="sendAppToDesktop(app)"
           >
             <Icon

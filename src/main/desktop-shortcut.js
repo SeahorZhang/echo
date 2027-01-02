@@ -561,10 +561,25 @@ $shortcut.Save()`;
   assertCommandOk(result, '创建桌面快捷方式失败');
 }
 
-/** 创建或更新桌面快捷方式；重复发送同一台手机的同一 App 会复用原快捷方式路径 */
+/** 规范化用户选择的保存路径：补齐平台快捷方式扩展名 */
+export function normalizeShortcutPath(targetPath, platform = process.platform) {
+  const raw = String(targetPath ?? '').trim();
+  if (!raw) {
+    return '';
+  }
+  let resolved = path.resolve(raw);
+  const ext = shortcutExtension(platform);
+  if (!resolved.toLowerCase().endsWith(ext)) {
+    resolved = `${resolved}${ext}`;
+  }
+  return resolved;
+}
+
+/** 创建或更新桌面快捷方式；未指定 targetPath 时保存到 desktopDir 并复用原快捷方式路径 */
 export function createDesktopShortcut({
   platform = process.platform,
   desktopDir,
+  targetPath: requestedTargetPath = '',
   dataDir,
   meta: rawMeta,
   iconPng = null,
@@ -580,17 +595,28 @@ export function createDesktopShortcut({
   if (!meta) {
     return { ok: false, error: '缺少应用或设备信息' };
   }
-  if (!desktopDir) {
-    return { ok: false, error: '未找到桌面目录' };
+  const explicitTargetPath = normalizeShortcutPath(requestedTargetPath, platform);
+  const targetDir = explicitTargetPath ? path.dirname(explicitTargetPath) : desktopDir;
+  if (!targetDir) {
+    return { ok: false, error: explicitTargetPath ? '未找到保存目录' : '未找到桌面目录' };
   }
   if (!dataDir) {
     return { ok: false, error: '缺少应用数据目录' };
   }
   try {
-    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    if (
+      explicitTargetPath &&
+      fs.existsSync(explicitTargetPath) &&
+      !isOurShortcut(explicitTargetPath, platform)
+    ) {
+      return { ok: false, error: '该位置已存在同名文件，请更换保存位置' };
+    }
     const registry = loadRegistry(dataDir);
     const key = shortcutKey(meta);
-    const targetPath = chooseTargetPath({ desktopDir, platform, meta, key, registry });
+    const targetPath =
+      explicitTargetPath ||
+      chooseTargetPath({ desktopDir: targetDir, platform, meta, key, registry });
     const url = buildCastUrl(meta, scheme);
     if (platform === 'darwin') {
       writeMacShortcut({

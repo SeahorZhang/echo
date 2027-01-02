@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,7 +32,9 @@ import {
   createDesktopShortcut,
   getCastScheme,
   normalizeShortcutMeta,
+  normalizeShortcutPath,
   parseCastUrl,
+  sanitizeShortcutName,
 } from './desktop-shortcut';
 import { createPhoneUpdater } from './phone-updater';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
@@ -1309,7 +1311,7 @@ if (!gotSingleInstanceLock) {
     createWindow();
     initAutoUpdater();
     registerScrcpyIpc();
-    ipcMain.handle('desktop:send-app', (_event, payload) => {
+    ipcMain.handle('desktop:send-app', async (event, payload) => {
       const meta = normalizeShortcutMeta({
         deviceId: payload?.deviceId,
         deviceName: payload?.deviceName,
@@ -1327,13 +1329,34 @@ if (!gotSingleInstanceLock) {
       } catch {
         desktopDir = path.join(app.getPath('home'), 'Desktop');
       }
+      const extension =
+        process.platform === 'darwin' ? '.app' : process.platform === 'win32' ? '.lnk' : '.desktop';
+      const safeName = sanitizeShortcutName(meta.appName, meta.appId);
+      const defaultPath = normalizeShortcutPath(path.join(desktopDir, `${safeName}${extension}`));
+      const saveOptions = {
+        title: `保存「${meta.appName}」快捷方式`,
+        buttonLabel: '保存',
+        defaultPath,
+      };
+      if (process.platform === 'darwin') {
+        saveOptions.properties = ['createDirectory', 'showOverwriteConfirmation'];
+      }
+      const parentWindow = BrowserWindow.fromWebContents(event.sender);
+      const picked = parentWindow
+        ? await dialog.showSaveDialog(parentWindow, saveOptions)
+        : await dialog.showSaveDialog(saveOptions);
+      if (picked.canceled || !picked.filePath) {
+        return { ok: false, canceled: true };
+      }
+      const targetPath = normalizeShortcutPath(picked.filePath, process.platform);
       const iconPng = composeCastIconPng(payload?.appIcon ?? null, iconPath);
       const iconIcoPng = iconPng ? resizeIconPng(iconPng, 256) : null;
       const execPath =
         process.platform === 'linux' ? process.env.APPIMAGE || process.execPath : process.execPath;
       return createDesktopShortcut({
         platform: process.platform,
-        desktopDir,
+        desktopDir: path.dirname(targetPath),
+        targetPath,
         dataDir: app.getPath('userData'),
         meta,
         iconPng,
