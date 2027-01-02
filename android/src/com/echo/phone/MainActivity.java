@@ -170,6 +170,11 @@ public class MainActivity extends Activity {
     private TextView wirelessTitle;
     private TextView wirelessHint;
     private volatile boolean wirelessDebuggingEnabled = false;
+    private LinearLayout updateCard;
+    private TextView updateTitle;
+    private TextView updateHint;
+    // 电脑端 welcome 携带的手机端 APK 版本：无 ADB 连接时也据此提示新版本
+    private volatile String availableApkVersion = "";
 
     private TextView statusText;
     private View statusDot;
@@ -581,6 +586,30 @@ public class MainActivity extends Activity {
         detailText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         detailText.setPadding(dp(16), dp(5), 0, 0);
         statusCard.addView(detailText);
+
+        // 新版本提示：电脑端携带的手机端 APK 版本高于当前 App 版本时显示（不依赖 ADB）
+        updateCard = new LinearLayout(this);
+        updateCard.setOrientation(LinearLayout.VERTICAL);
+        updateCard.setBackground(rounded(SOFT_ACCENT, 12, 0));
+        updateCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        updateTitle = new TextView(this);
+        updateTitle.setTextColor(ACCENT);
+        updateTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        updateTitle.getPaint().setFakeBoldText(true);
+        updateCard.addView(updateTitle);
+        updateHint = new TextView(this);
+        updateHint.setTextColor(MUTED);
+        updateHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        updateHint.setLineSpacing(0, 1.15f);
+        LinearLayout.LayoutParams updateHintParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        updateHintParams.topMargin = dp(3);
+        updateCard.addView(updateHint, updateHintParams);
+        updateCard.setVisibility(View.GONE);
+        LinearLayout.LayoutParams updateCardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        updateCardParams.topMargin = dp(10);
+        statusCard.addView(updateCard, updateCardParams);
 
         // 投屏状态：柔和强调色块
         LinearLayout castingBox = new LinearLayout(this);
@@ -1665,6 +1694,10 @@ public class MainActivity extends Activity {
             if (!TextUtils.isEmpty(token)) {
                 saveSessionToken(token);
             }
+            String apkVersion = message.optString("apkVersion", "");
+            if (!TextUtils.isEmpty(apkVersion)) {
+                availableApkVersion = apkVersion;
+            }
             pairRejected = false;
             desktopDisconnected = false;
             manualReconnect = false;
@@ -1673,6 +1706,7 @@ public class MainActivity extends Activity {
             hasConnected = true;
             cancelPendingReconnect();
             updateRetryButton();
+            renderUpdateNotice();
             postStatus("已连接 " + desktopName);
         } else if ("pair-pending".equals(type)) {
             // 首次连接：等待用户在电脑端点击「允许并连接」
@@ -1830,6 +1864,37 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- 状态展示
 
+    /** 电脑端携带的 APK 版本高于当前版本时显示「发现新版本」提示，不依赖 ADB 连接 */
+    private void renderUpdateNotice() {
+        final String target = availableApkVersion;
+        final boolean hasUpdate = !TextUtils.isEmpty(target)
+                && !TextUtils.isEmpty(appVersion)
+                && compareVersion(target, appVersion) > 0;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (updateCard == null || updateTitle == null || updateHint == null) {
+                    return;
+                }
+                if (!hasUpdate) {
+                    updateCard.setVisibility(View.GONE);
+                    return;
+                }
+                updateCard.setVisibility(View.VISIBLE);
+                updateTitle.setText("发现新版本 v" + target);
+                if (wirelessDebuggingEnabled && connected) {
+                    updateHint.setText("当前 v" + appVersion
+                            + " · 电脑端正在自动更新手机 App，请稍候。");
+                } else if (wirelessDebuggingEnabled) {
+                    updateHint.setText("当前 v" + appVersion + " · 连接电脑后会自动更新手机 App。");
+                } else {
+                    updateHint.setText("当前 v" + appVersion
+                            + " · 开启无线调试后电脑端会自动更新手机 App，无需手动下载。");
+                }
+            }
+        });
+    }
+
     /** 读取系统无线调试开关（Android 11+ 为 adb_wifi_enabled） */
     private boolean isWirelessDebuggingEnabled() {
         try {
@@ -1865,6 +1930,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
+        renderUpdateNotice();
     }
 
     /** 打开手机系统的无线调试设置页；旧系统或无法直达时回退到开发者选项 / 系统设置 */
@@ -1917,6 +1983,7 @@ public class MainActivity extends Activity {
                 updateStatusDot();
             }
         });
+        renderUpdateNotice();
     }
 
     /** 手机端主动断开连接：通知电脑端清理会话与 ADB 保活并暂停自动重连，等待用户点击「重新连接」 */

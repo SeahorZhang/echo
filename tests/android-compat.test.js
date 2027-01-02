@@ -107,6 +107,12 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('前往无线调试设置');
     expect(java).toContain('投屏需要开启手机无线调试');
     expect(java).toContain('refreshWirelessDebuggingState');
+    // 无 ADB 连接时也根据电脑端 welcome.apkVersion 提示手机 App 有新版本
+    expect(java).toContain('availableApkVersion');
+    expect(java).toContain('apkVersion');
+    expect(java).toContain('compareVersion');
+    expect(java).toContain('发现新版本');
+    expect(java).toContain('renderUpdateNotice');
     // 手机端不再自带更新检测与下载，统一由桌面端通过 ADB 覆盖安装
     expect(java).not.toContain('checkForUpgrade');
     expect(java).not.toContain('checkUpdate(');
