@@ -108,6 +108,7 @@ const state = reactive({
     adbVersion: '',
     adbDevices: [],
     adbAuto: { status: 'idle', host: '', address: '', message: '' },
+    pairQr: { status: 'idle', matrix: [], error: '', address: '' },
     sessions: {},
   },
 });
@@ -331,6 +332,26 @@ async function pairWirelessDebugging(address, code) {
       state.wirelessGuide = { ...current, pairing: false, error: '配对失败，请重试' };
     }
   }
+}
+
+async function startWirelessPairing() {
+  const guide = state.wirelessGuide;
+  if (!guide.open || !scrcpy?.startWirelessPairing) {
+    return;
+  }
+  const device = state.devices.find((item) => item.id === guide.deviceId) ?? {
+    id: guide.deviceId,
+    address: guide.host,
+  };
+  try {
+    await scrcpy.startWirelessPairing(device);
+  } catch {
+    // 拉起扫码配对失败时保留界面，用户可点击刷新重试
+  }
+}
+
+function stopWirelessPairing() {
+  scrcpy?.stopWirelessPairing?.()?.catch?.(() => {});
 }
 
 function clearReconnecting(key) {
@@ -1030,6 +1051,8 @@ export function useDevices() {
     closeWirelessGuide,
     recheckWirelessDebugging,
     pairWirelessDebugging,
+    startWirelessPairing,
+    stopWirelessPairing,
     selectDevice,
     manageApp,
     toggleApp,

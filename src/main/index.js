@@ -872,6 +872,26 @@ function registerScrcpyIpc() {
     }
     return { ok: false, error: result?.error || '未检测到无线调试' };
   });
+  ipcMain.handle('scrcpy:start-wireless-pairing', (_event, device) => {
+    const deviceId = String(device?.id ?? '');
+    const current = listDevices().find((item) => item.id === deviceId);
+    const target = current ?? {
+      id: deviceId,
+      name: String(device?.name ?? ''),
+      address: String(device?.address ?? ''),
+    };
+    if (!target.address) {
+      return { ok: false, error: '缺少手机 IP' };
+    }
+    return scrcpy.startPairingQr(target, {
+      onPaired: (result) => {
+        if (result?.ok && result.address) {
+          triggerPhoneUpdate(current ?? device, result.address);
+        }
+      },
+    });
+  });
+  ipcMain.handle('scrcpy:stop-wireless-pairing', () => scrcpy.stopPairingQr());
   ipcMain.handle('scrcpy:pair-wireless-debugging', (_event, device, address, code) => {
     const targetAddress = String(address ?? '').trim();
     const pairingCode = String(code ?? '').trim().replace(/\s+/g, '');

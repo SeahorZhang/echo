@@ -18,6 +18,7 @@ import {
   parseFpsFromLine,
   isFirstFrameLine,
   parseMdnsServiceForHost,
+  parseAdbQrMatrix,
   parseScrcpyVersion,
   isAppWindowVisible,
   scrcpySessionKey,
@@ -726,6 +727,83 @@ describe('scrcpy 管理器', () => {
     const noDevice = await emptyManager.manageApp(DEVICE, 'launch', 'com.a');
     expect(noDevice.ok).toBe(false);
     expect(noDevice.error).toContain('未检测到已连接的 ADB 设备');
+  });
+
+  it('adb pair --qr 输出的终端二维码解析为矩阵并驱动扫码配对状态', () => {
+    expect(
+      parseAdbQrMatrix(
+        'Scan QR code...\n\n\u001b[97;40m█████\u001b[0m\n\u001b[97;40m█ █ █\u001b[0m\n\u001b[97;40m▀▀▀▀▀\u001b[0m\n\nWaiting...',
+      ),
+    ).toEqual([
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0],
+      [0, 1, 0, 1, 0],
+      [0, 1, 0, 1, 0],
+      [0, 0, 0, 0, 0],
+    ]);
+
+    const children = [];
+    const spawn = vi.fn(() => {
+      const child = new EventEmitter();
+      child.pid = 7000;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn();
+      children.push(child);
+      return child;
+    });
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return {
+          status: 0,
+          stdout:
+            'List of devices attached\n192.168.1.20:37000\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'mdns') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'connect') {
+        return { status: 0, stdout: 'connected to 192.168.1.20:37000', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const updates = [];
+    const onPaired = vi.fn();
+    const manager = createScrcpyManager({
+      spawn,
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: (state) => updates.push(state),
+    });
+    manager.refresh();
+
+    const started = manager.startPairingQr({ id: 'd1', address: '192.168.1.20' }, { onPaired });
+    expect(started.ok).toBe(true);
+    expect(spawn).toHaveBeenCalledWith(
+      process.execPath,
+      ['pair', '--qr'],
+      expect.objectContaining({ windowsHide: true }),
+    );
+    const child = children[0];
+    child.stdout.write(
+      'Scan QR\n\n\u001b[97;40m█████\u001b[0m\n\u001b[97;40m█ █ █\u001b[0m\n\u001b[97;40m▀▀▀▀▀\u001b[0m\n\nWaiting for device to scan QR code...\n',
+    );
+    expect(manager.getStatus().pairQr.status).toBe('waiting');
+    expect(manager.getStatus().pairQr.matrix.length).toBeGreaterThan(0);
+
+    child.stdout.write('\nSuccessfully paired to 192.168.1.20:37000\n');
+    expect(onPaired).toHaveBeenCalledWith({ ok: true, address: '192.168.1.20:37000' });
+    expect(manager.getStatus().pairQr.status).toBe('connected');
+    expect(manager.getStatus().adbAuto.status).toBe('connected');
   });
 
   it('ADB 无线调试配对 / 连接 / 断开并刷新 adb 设备列表', () => {

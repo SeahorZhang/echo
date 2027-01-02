@@ -73,6 +73,8 @@ async function setup(device) {
     refresh: vi.fn().mockResolvedValue(undefined),
     checkWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, address: '192.168.1.20:37123' }),
     pairWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, connected: true }),
+    startWirelessPairing: vi.fn().mockResolvedValue({ ok: true }),
+    stopWirelessPairing: vi.fn().mockResolvedValue({ ok: true }),
   };
   const desktopApi = {
     sendAppToDesktop: vi.fn().mockResolvedValue({ ok: true, path: '/Users/x/Desktop/相机.app' }),
@@ -277,7 +279,7 @@ describe('CastStage 顶行信息', () => {
   });
 
   it('无线调试配对入口校验地址与配对码，配对成功后连接并继续投屏', async () => {
-    const { store, AppPicker, WirelessDebuggingGuide, scrcpyApi } = await setup(
+    const { store, AppPicker, WirelessDebuggingGuide, scrcpyApi, listeners } = await setup(
       makeDevice({ casting: [] }),
     );
     store.state.scrcpy = {
@@ -298,6 +300,30 @@ describe('CastStage 顶行信息', () => {
     });
     await nextTick();
     await flushPromises();
+
+    // 打开引导即自动生成扫码配对二维码
+    expect(scrcpyApi.startWirelessPairing).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1', address: '192.168.1.20' }),
+    );
+    listeners.scrcpyState({
+      available: true,
+      adbDevices: [],
+      adbAuto: { status: 'failed', host: '192.168.1.20', address: '', message: '' },
+      pairQr: {
+        status: 'waiting',
+        matrix: [
+          [1, 0, 1],
+          [0, 1, 0],
+          [1, 0, 1],
+        ],
+        error: '',
+        address: '',
+      },
+      sessions: {},
+    });
+    await nextTick();
+    expect(document.querySelector('svg[aria-label="无线调试配对二维码"] path')).toBeTruthy();
+    expect(document.body.textContent).toContain('等待手机扫码');
 
     const inputs = [...document.querySelectorAll('input')];
     const addressInput = inputs.find((input) => input.placeholder.includes('配对地址'));
@@ -325,6 +351,7 @@ describe('CastStage 顶行信息', () => {
       '123456',
     );
     expect(store.state.wirelessGuide.open).toBe(false);
+    expect(scrcpyApi.stopWirelessPairing).toHaveBeenCalled();
     expect(window.echo.connection.cast).toHaveBeenCalledWith('d1', 'com.a', true);
     picker.unmount();
     guide.unmount();
