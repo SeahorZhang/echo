@@ -303,7 +303,10 @@ public class MainActivity extends Activity {
             return;
         }
         Uri uri = intent.getData();
-        if (uri == null || !"echoconnect".equalsIgnoreCase(uri.getScheme())) {
+        String expectedScheme = "com.echo.phone.dev".equals(getPackageName())
+                ? "echoconnect-dev"
+                : "echoconnect";
+        if (uri == null || !expectedScheme.equalsIgnoreCase(uri.getScheme())) {
             return;
         }
         String host = uri.getQueryParameter("host");

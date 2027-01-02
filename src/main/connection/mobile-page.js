@@ -2,7 +2,7 @@
  * 手机端网页：桌面端通过内置 HTTP 服务托管，在手机浏览器中输入电脑端显示的地址打开。
  *
  * 页面用于下载 Android 手机端 App 与展示信息（电脑端 / App 版本、下载大小、连接地址、使用步骤），
- * 已安装 App 时可通过 echoconnect:// 深链直接打开 App 连接电脑；不通过 WebSocket 接入投屏会话。
+ * 已安装 App 时可通过对应版本的 echoconnect(-dev):// 深链直接打开 App 连接电脑；不通过 WebSocket 接入投屏会话。
  * 页面数据来自 GET /api/info（见 manager.js），下载走 GET /app.apk。
  */
 export const MOBILE_PAGE_HTML = `<!doctype html>
@@ -222,7 +222,8 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
           els.openAppBtn.hidden = false;
           els.openAppBtn.onclick = function (event) {
             event.preventDefault();
-            window.location.href = 'echoconnect://connect?host=' +
+            var scheme = info.connectScheme || 'echoconnect';
+            window.location.href = scheme + '://connect?host=' +
               encodeURIComponent(info.host) + '&port=' + encodeURIComponent(info.tcpPort);
           };
         }

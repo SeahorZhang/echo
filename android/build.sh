@@ -92,13 +92,19 @@ if [ "$FLAVOR" = "dev" ]; then
 XML
   cp "$ROOT/res/mipmap-xxhdpi/ic_launcher_dev.png" "$OUT/res/mipmap-xxhdpi/ic_launcher.png"
   # 组件类仍位于 com.echo.phone 包，清单中改用全限定类名，避免包名改为 dev 后找不到类
+  # 开发版使用独立的 echoconnect-dev 协议，避免与正式版同时安装时抢走正式版扫码
   sed \
     -e 's/package="com\.echo\.phone"/package="com.echo.phone.dev"/' \
     -e 's/android:name="\.MainActivity"/android:name="com.echo.phone.MainActivity"/' \
     -e 's/android:name="\.EchoKeepAliveService"/android:name="com.echo.phone.EchoKeepAliveService"/' \
+    -e 's/android:scheme="echoconnect"/android:scheme="echoconnect-dev"/' \
     "$ROOT/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
   if ! grep -q 'package="com.echo.phone.dev"' "$OUT/AndroidManifest.xml"; then
     echo "生成开发版清单失败（package 未替换）" >&2
+    exit 1
+  fi
+  if ! grep -q 'android:scheme="echoconnect-dev"' "$OUT/AndroidManifest.xml"; then
+    echo "生成开发版清单失败（扫码协议未替换）" >&2
     exit 1
   fi
 else

@@ -118,11 +118,17 @@ describe('安全与 Android 兼容性配置', () => {
     expect(buildScript).toContain('--custom-package com.echo.phone');
     expect(buildScript).toContain('android:name="com.echo.phone.MainActivity"');
     expect(buildScript).toContain('android:name="com.echo.phone.EchoKeepAliveService"');
+    // 正式版 / 开发版使用独立扫码协议，避免两个版本同时安装时正式版扫码跳到开发版
+    expect(buildScript).toContain('android:scheme="echoconnect-dev"');
 
     // 正式版清单使用资源中的应用名（主界面 / 通知栏同步读取），开发版构建时覆盖为带 Dev 的名称
     const manifest = read('android/AndroidManifest.xml');
+    expect(manifest).toContain('android:scheme="echoconnect"');
     expect(manifest).toContain('package="com.echo.phone"');
     expect(manifest).toContain('android:label="@string/app_name"');
+    const java = read('android/src/com/echo/phone/MainActivity.java');
+    expect(java).toContain('echoconnect-dev');
+    expect(java).toContain('com.echo.phone.dev');
     expect(manifest).not.toContain('REQUEST_INSTALL_PACKAGES');
     expect(manifest).not.toContain('UpdateFileProvider');
     const strings = read('android/res/values/strings.xml');

@@ -1494,6 +1494,7 @@ function handleHttpRequest(req, res) {
         version: app.getVersion(),
         host: state.info?.host ?? '',
         tcpPort: state.info?.tcpPort ?? null,
+        connectScheme: getConnectScheme(),
         apkName: apk?.name ?? null,
         apkVersion: apk?.version ?? '',
         apkSize: apk?.size ?? 0,
@@ -1654,11 +1655,20 @@ async function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
 state.pendingSocketsHas = (host) =>
   [...state.pendingSockets].some((session) => session.address === host && !session.device);
 
+/** 正式版与开发版使用不同扫码协议，避免手机上同时安装两个版本时互相抢占 */
+function getConnectScheme() {
+  return app.isPackaged ? 'echoconnect' : 'echoconnect-dev';
+}
+
+function buildConnectUrl() {
+  return `${getConnectScheme()}://connect?host=${encodeURIComponent(state.info.host)}&port=${state.info.tcpPort}`;
+}
+
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
-    // 二维码使用 Echo 自有协议直接打开手机端 App，避免被系统默认浏览器 / 第三方 http 处理器截走
-    qrText: `echoconnect://connect?host=${encodeURIComponent(state.info.host)}&port=${state.info.tcpPort}`,
+    // 二维码使用 Echo 自有协议直接打开对应版本的手机端 App，避免被系统默认浏览器 / 第三方 http 处理器截走
+    qrText: buildConnectUrl(),
     webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));
   ipcMain.handle('devices:list', () => listDevices());

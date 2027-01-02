@@ -1223,7 +1223,8 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     // 网页只用于下载 App 与展示信息，不再通过 WebSocket 接入投屏
     expect(pageHtml).toContain('id="downloadBtn"');
     expect(pageHtml).toContain('id="openAppBtn"');
-    expect(pageHtml).toContain('echoconnect://connect?host=');
+    expect(pageHtml).toContain('connectScheme');
+    expect(pageHtml).toContain('://connect?host=');
     expect(pageHtml).toContain('id="desktopVersion"');
     expect(pageHtml).toContain('id="apkSize"');
     expect(pageHtml).toContain('id="tcpAddress"');
@@ -1254,6 +1255,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       version: pkg.version,
       host: '127.0.0.1',
       tcpPort: ports.tcp,
+      connectScheme: 'echoconnect',
       apkName: `EchoPhone-${androidVersion}.apk`,
       apkVersion: androidVersion,
     });
@@ -1287,6 +1289,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       harness.isPackaged = false;
       const info = JSON.parse((await httpRequest(ports.web, '/api/info')).body.toString('utf8'));
       expect(info).toMatchObject({
+        connectScheme: 'echoconnect-dev',
         apkName: `EchoPhone-dev-${androidVersion}.apk`,
         apkVersion: androidVersion,
       });
@@ -1312,17 +1315,27 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     }
   });
 
-  it('connection:get-info 返回带端口的连接地址', () => {
-    const info = invoke('connection:get-info');
-    expect(info).toMatchObject({
-      host: '127.0.0.1',
-      tcpPort: ports.tcp,
-      phonePort: ports.phone,
-      udpPort: ports.udp,
-      webPort: ports.web,
-      qrText: `echoconnect://connect?host=127.0.0.1&port=${ports.tcp}`,
-      webUrl: `http://127.0.0.1:${ports.web}/`,
-    });
+  it('connection:get-info 返回带端口的连接地址，正式版与开发版使用不同扫码协议', () => {
+    try {
+      harness.isPackaged = true;
+      const info = invoke('connection:get-info');
+      expect(info).toMatchObject({
+        host: '127.0.0.1',
+        tcpPort: ports.tcp,
+        phonePort: ports.phone,
+        udpPort: ports.udp,
+        webPort: ports.web,
+        qrText: `echoconnect://connect?host=127.0.0.1&port=${ports.tcp}`,
+        webUrl: `http://127.0.0.1:${ports.web}/`,
+      });
+
+      // 开发版不占用正式版协议，避免手机上同时安装开发版时抢走正式版扫码
+      harness.isPackaged = false;
+      const devInfo = invoke('connection:get-info');
+      expect(devInfo.qrText).toBe(`echoconnect-dev://connect?host=127.0.0.1&port=${ports.tcp}`);
+    } finally {
+      harness.isPackaged = true;
+    }
   });
 });
 
