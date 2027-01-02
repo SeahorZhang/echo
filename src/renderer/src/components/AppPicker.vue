@@ -259,19 +259,19 @@ const confirmButtonText = computed(() => {
               >
                 <ContextMenuItem
                   data-pin-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  class="group flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
                   @select="togglePin(app)"
                 >
                   <Icon
                     icon="lucide:pin"
-                    class="h-3.5 w-3.5"
+                    class="h-3.5 w-3.5 group-data-[highlighted]:text-current"
                     :class="isPinned(app.id, device.id) ? 'fill-current text-accent' : 'text-muted'"
                   />
                   <span>{{ isPinned(app.id, device.id) ? '取消置顶' : '置顶' }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   data-desktop-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  class="group flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
                   :disabled="Boolean(state.sendingDesktop[`${device.id}::${app.id}`])"
                   @select="sendAppToDesktop(app)"
                 >
@@ -281,7 +281,7 @@ const confirmButtonText = computed(() => {
                         ? 'lucide:loader-circle'
                         : 'lucide:monitor-up'
                     "
-                    class="h-3.5 w-3.5"
+                    class="h-3.5 w-3.5 group-data-[highlighted]:text-current"
                     :class="
                       state.sendingDesktop[`${device.id}::${app.id}`]
                         ? 'animate-spin text-accent'
@@ -299,26 +299,26 @@ const confirmButtonText = computed(() => {
                 <ContextMenuSeparator class="my-1 h-px bg-line" />
                 <ContextMenuItem
                   data-launch-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  class="group flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
                   :disabled="isBusy(app, 'launch')"
                   @select="requestAction(app, 'launch')"
                 >
                   <Icon
                     :icon="isBusy(app, 'launch') ? 'lucide:loader-circle' : 'lucide:play'"
-                    class="h-3.5 w-3.5 text-muted"
+                    class="h-3.5 w-3.5 text-muted group-data-[highlighted]:text-current"
                     :class="isBusy(app, 'launch') ? 'animate-spin' : ''"
                   />
                   <span>{{ isBusy(app, 'launch') ? '正在打开' : '在手机打开' }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   data-force-stop-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  class="group flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
                   :disabled="isBusy(app, 'force-stop')"
                   @select="requestAction(app, 'force-stop')"
                 >
                   <Icon
                     :icon="isBusy(app, 'force-stop') ? 'lucide:loader-circle' : 'lucide:square'"
-                    class="h-3.5 w-3.5 text-muted"
+                    class="h-3.5 w-3.5 text-muted group-data-[highlighted]:text-current"
                     :class="isBusy(app, 'force-stop') ? 'animate-spin' : ''"
                   />
                   <span>{{ isBusy(app, 'force-stop') ? '正在停止' : '强制停止' }}</span>
@@ -326,26 +326,26 @@ const confirmButtonText = computed(() => {
                 <ContextMenuSeparator class="my-1 h-px bg-line" />
                 <ContextMenuItem
                   data-clear-data-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
+                  class="group flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
                   :disabled="isBusy(app, 'clear-data')"
                   @select="requestAction(app, 'clear-data')"
                 >
                   <Icon
                     :icon="isBusy(app, 'clear-data') ? 'lucide:loader-circle' : 'lucide:eraser'"
-                    class="h-3.5 w-3.5 text-red-500 dark:text-red-400"
+                    class="h-3.5 w-3.5 text-red-500 group-data-[highlighted]:text-current dark:text-red-400"
                     :class="isBusy(app, 'clear-data') ? 'animate-spin' : ''"
                   />
                   <span>{{ isBusy(app, 'clear-data') ? '正在清除' : '清除数据' }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   data-uninstall-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
+                  class="group flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
                   :disabled="isBusy(app, 'uninstall') || app.uninstallable === false"
                   @select="requestAction(app, 'uninstall')"
                 >
                   <Icon
                     :icon="isBusy(app, 'uninstall') ? 'lucide:loader-circle' : 'lucide:trash-2'"
-                    class="h-3.5 w-3.5 text-red-500 dark:text-red-400"
+                    class="h-3.5 w-3.5 text-red-500 group-data-[highlighted]:text-current dark:text-red-400"
                     :class="isBusy(app, 'uninstall') ? 'animate-spin' : ''"
                   />
                   <span>{{ isBusy(app, 'uninstall') ? '正在卸载' : '卸载应用' }}</span>
