@@ -72,10 +72,10 @@ watch(
                 </span>
                 <div class="min-w-0">
                   <DialogTitle class="text-base font-semibold tracking-tight">
-                    开启手机无线调试
+                    连接手机无线调试
                   </DialogTitle>
                   <DialogDescription class="mt-0.5 text-xs leading-relaxed text-muted">
-                    手机已连接 Echo，但投屏还需要在手机上开启「无线调试」（投屏依赖 ADB）
+                    手机已连接 Echo，但电脑尚未通过无线调试（ADB）连接手机
                   </DialogDescription>
                 </div>
               </div>
@@ -120,7 +120,8 @@ watch(
                     <p class="font-medium text-[#16181d] dark:text-[#e8ecf3]">重新检测并继续投屏</p>
                     <p class="mt-0.5 text-muted">
                       保持手机与电脑连接同一个
-                      Wi-Fi，点击下方「重新检测」；检测成功后会自动开始投屏，之后无需再手动设置。
+                      Wi-Fi，点击下方「重新检测」；检测成功后会自动开始投屏。若已开启无线调试仍检测不到，请在手机「无线调试
+                      → 已配对的设备」中确认已配对 Echo 或电脑，必要时重新配对后再检测。
                     </p>
                   </div>
                 </li>

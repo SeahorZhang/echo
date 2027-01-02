@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.ContentObserver;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -113,6 +114,11 @@ public class MainActivity extends Activity {
     private static final int SOFT_SUCCESS = 0xFFECFDF5;
     private static final String ACTION_WIRELESS_DEBUGGING_SETTINGS =
             "android.settings.WIRELESS_DEBUGGING_SETTINGS";
+    // 无线调试 / 开发者选项读取结果：Android 17+ 对普通应用把相关开关脱敏为 0，需要用三态避免误判为关闭
+    private static final int SETTING_STATE_OFF = 0;
+    private static final int SETTING_STATE_ON = 1;
+    private static final int SETTING_STATE_UNKNOWN = -1;
+    private static final int ANDROID_17_API_LEVEL = 37;
     private static final int DOT_CONNECTED = 0xFF22C55E;
     private static final int DOT_ATTENTION = 0xFFF59E0B;
     private static final int DOT_IDLE = 0xFF94A3B8;
@@ -175,8 +181,11 @@ public class MainActivity extends Activity {
     private LinearLayout wirelessCard;
     private TextView wirelessTitle;
     private TextView wirelessHint;
+    private volatile int developerOptionsState = SETTING_STATE_UNKNOWN;
+    private volatile int wirelessDebuggingState = SETTING_STATE_UNKNOWN;
     private volatile boolean developerOptionsEnabled = false;
     private volatile boolean wirelessDebuggingEnabled = false;
+    private ContentObserver wirelessSettingsObserver;
     private LinearLayout updateCard;
     private TextView updateTitle;
     private TextView updateHint;
@@ -716,6 +725,7 @@ public class MainActivity extends Activity {
 
         updateRetryButton();
         refreshWirelessDebuggingState();
+        registerWirelessSettingsObserver();
 
         root.setOrientation(LinearLayout.VERTICAL);
         root.addView(header);
@@ -2454,30 +2464,82 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 读取开发者选项总开关；部分系统关闭开发者选项后仍残留 adb_wifi_enabled，需要以此为准 */
-    private boolean isDeveloperOptionsEnabled() {
+    /**
+     * 读取开发者选项总开关。
+     * Android 17（API 37+）起系统会对普通第三方应用将 DEVELOPMENT_SETTINGS_ENABLED 脱敏为 0，
+     * 此时返回未知，不能据此断言开发者选项已关闭。
+     */
+    private int readDeveloperOptionsState() {
+        int value = 0;
         try {
-            return Settings.Global.getInt(
-                    getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0;
-        } catch (Exception e) {
-            return false;
+            value = Settings.Global.getInt(
+                    getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0);
+        } catch (Exception ignored) {
+            value = 0;
         }
+        if (value != 0) {
+            return SETTING_STATE_ON;
+        }
+        if (Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL) {
+            return SETTING_STATE_UNKNOWN;
+        }
+        return SETTING_STATE_OFF;
     }
 
-    /** 读取系统无线调试开关（Android 11+ 为 adb_wifi_enabled，且必须已开启开发者选项） */
-    private boolean isWirelessDebuggingEnabled() {
-        if (!isDeveloperOptionsEnabled()) {
-            return false;
+    /** 读取系统无线调试开关（Android 11+ 为 adb_wifi_enabled）；Android 17+ 的 0 可能来自脱敏 */
+    private int readWirelessDebuggingState() {
+        if (developerOptionsState == SETTING_STATE_OFF) {
+            return SETTING_STATE_OFF;
         }
+        int value = 0;
         try {
-            return Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) != 0;
-        } catch (Exception e) {
-            return false;
+            value = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
+        } catch (Exception ignored) {
+            value = 0;
+        }
+        if (value != 0) {
+            return SETTING_STATE_ON;
+        }
+        if (Build.VERSION.SDK_INT >= ANDROID_17_API_LEVEL) {
+            return SETTING_STATE_UNKNOWN;
+        }
+        return SETTING_STATE_OFF;
+    }
+
+    private boolean isDeveloperOptionsEnabled() {
+        return developerOptionsState == SETTING_STATE_ON;
+    }
+
+    private boolean isWirelessDebuggingEnabled() {
+        return wirelessDebuggingState == SETTING_STATE_ON;
+    }
+
+    /** 监听系统设置变化，停留在手机端或分屏时也能即时刷新无线调试状态 */
+    private void registerWirelessSettingsObserver() {
+        if (wirelessSettingsObserver != null) {
+            return;
+        }
+        wirelessSettingsObserver = new ContentObserver(mainHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                refreshWirelessDebuggingState();
+            }
+        };
+        try {
+            getContentResolver().registerContentObserver(
+                    Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED),
+                    false, wirelessSettingsObserver);
+            getContentResolver().registerContentObserver(
+                    Settings.Global.getUriFor("adb_wifi_enabled"),
+                    false, wirelessSettingsObserver);
+        } catch (Exception ignored) {
         }
     }
 
     /** 刷新手机端无线调试提示与按钮文案（从系统设置返回时自动更新） */
     private void refreshWirelessDebuggingState() {
+        developerOptionsState = readDeveloperOptionsState();
+        wirelessDebuggingState = readWirelessDebuggingState();
         developerOptionsEnabled = isDeveloperOptionsEnabled();
         wirelessDebuggingEnabled = isWirelessDebuggingEnabled();
         mainHandler.post(new Runnable() {
@@ -2493,29 +2555,42 @@ public class MainActivity extends Activity {
                     wirelessTitle.setText("手机无线调试已开启");
                     wirelessHint.setText("电脑端会自动连接并可以投屏；如电脑端暂未连上，稍等几秒即可。");
                     wirelessSettingsButton.setText("查看无线调试设置");
-                } else if (!developerOptionsEnabled) {
+                } else if (developerOptionsState == SETTING_STATE_OFF) {
                     wirelessCard.setBackground(rounded(SOFT_WARNING, 12, 0));
                     wirelessTitle.setTextColor(WARNING);
                     wirelessTitle.setText("需要先开启开发者选项");
                     wirelessHint.setText(
                             "请在「设置 → 我的设备 → 全部参数与信息」连续点击「OS 版本」7 次开启开发者选项；开启后再进入「更多设置 → 开发者选项 → 无线调试」打开无线调试开关。");
                     wirelessSettingsButton.setText("前往开启开发者选项");
-                } else {
+                } else if (wirelessDebuggingState == SETTING_STATE_OFF) {
                     wirelessCard.setBackground(rounded(SOFT_WARNING, 12, 0));
                     wirelessTitle.setTextColor(WARNING);
                     wirelessTitle.setText("投屏需要开启手机无线调试");
                     wirelessHint.setText(
                             "在「设置 → 更多设置 → 开发者选项 → 无线调试」中打开开关；开启后电脑端会自动连接。");
                     wirelessSettingsButton.setText("前往无线调试设置");
+                } else {
+                    // Android 17+ 系统脱敏：读不到真实开关，不能直接断言无线调试未开启
+                    wirelessCard.setBackground(rounded(SOFT_ACCENT, 12, 0));
+                    wirelessTitle.setTextColor(ACCENT);
+                    wirelessTitle.setText("请确认手机无线调试已开启");
+                    wirelessHint.setText(
+                            "Android 17 起系统不再向应用提供无线调试开关状态。如你已打开「开发者选项 → 无线调试」，请保持手机与电脑连接同一 Wi-Fi，电脑端会自动连接；尚未开启时可点下方按钮查看。");
+                    wirelessSettingsButton.setText("查看开发者选项");
                 }
             }
         });
         renderUpdateNotice();
     }
 
-    /** 打开手机系统的无线调试设置页；未开启开发者选项时先进入开发者选项，避免系统提示请先启用开发者选项 */
+    /** 打开手机系统的无线调试设置页；无法确认可用时先进入开发者选项，避免系统提示请先启用开发者选项 */
     private void openWirelessDebuggingSettings() {
-        if (!developerOptionsEnabled) {
+        if (developerOptionsState == SETTING_STATE_OFF) {
+            openDeveloperOptionsSettings();
+            return;
+        }
+        if (developerOptionsState == SETTING_STATE_UNKNOWN
+                && wirelessDebuggingState == SETTING_STATE_UNKNOWN) {
             openDeveloperOptionsSettings();
             return;
         }
@@ -2549,7 +2624,8 @@ public class MainActivity extends Activity {
     private void openDeveloperOptionsSettings() {
         try {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            Toast.makeText(this, "请先开启开发者选项，再进入「无线调试」打开开关",
+            Toast.makeText(this,
+                    "请在「开发者选项 → 无线调试」确认已打开开关；如没有开发者选项，请先在设备信息页连续点击「OS 版本」7 次开启",
                     Toast.LENGTH_LONG).show();
             return;
         } catch (Exception ignored) {
@@ -2674,6 +2750,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         running = false;
+        if (wirelessSettingsObserver != null) {
+            try {
+                getContentResolver().unregisterContentObserver(wirelessSettingsObserver);
+            } catch (Exception ignored) {
+            }
+            wirelessSettingsObserver = null;
+        }
         mainHandler.removeCallbacks(refreshAppsRunnable);
         try {
             unregisterReceiver(packageChangeReceiver);

@@ -210,7 +210,7 @@ describe('CastStage 顶行信息', () => {
     expect(networkStub.attributes('text')).toBe('USB 连接');
   });
 
-  it('Echo App 在线但未开启无线调试时在顶行给出提示', async () => {
+  it('Echo App 在线但未检测到无线调试连接时在顶行给出提示', async () => {
     const { store, CastStage } = await setup(makeDevice());
     store.state.scrcpy = {
       ...store.state.scrcpy,
@@ -222,10 +222,10 @@ describe('CastStage 顶行信息', () => {
       },
     };
     const wrapper = mountStage(CastStage, store.selectedDevice.value);
-    expect(wrapper.text()).toContain('未开启无线调试');
+    expect(wrapper.text()).toContain('未检测到无线调试连接');
   });
 
-  it('未开启无线调试时点击 App 先弹出开启引导，重新检测成功后自动开始投屏', async () => {
+  it('未检测到无线调试连接时点击 App 先弹出连接引导，重新检测成功后自动开始投屏', async () => {
     const { store, AppPicker, WirelessDebuggingGuide, scrcpyApi, api } = await setup(
       makeDevice({ casting: [] }),
     );
@@ -253,7 +253,7 @@ describe('CastStage 顶行信息', () => {
     await nextTick();
     await flushPromises();
     const text = document.body.textContent;
-    expect(text).toContain('开启手机无线调试');
+    expect(text).toContain('连接手机无线调试');
     expect(text).toMatch(/OS\s*版本/);
     expect(text).toContain('开发者选项');
     expect(text).toContain('无线调试');
@@ -561,7 +561,7 @@ describe('AppPicker 应用管理', () => {
     wrapper.unmount();
   });
 
-  it('支持按投屏中 / 已置顶筛选，并在未开启无线调试时展示 ADB 提示', async () => {
+  it('支持按投屏中 / 已置顶筛选，并在未检测到无线调试连接时展示 ADB 提示', async () => {
     const { store, AppPicker } = await setup(makeDevice());
     store.state.scrcpy = {
       ...store.state.scrcpy,
@@ -575,7 +575,7 @@ describe('AppPicker 应用管理', () => {
     const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
     expect(wrapper.find('[data-manage-adb-hint]').exists()).toBe(true);
     expect(wrapper.text()).toContain('投屏与管理操作依赖无线调试');
-    const guideButton = wrapper.findAll('button').find((button) => button.text() === '开启引导');
+    const guideButton = wrapper.findAll('button').find((button) => button.text() === '连接引导');
     await guideButton.trigger('click');
     expect(store.state.wirelessGuide.open).toBe(true);
     store.closeWirelessGuide();

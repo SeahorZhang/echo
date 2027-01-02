@@ -130,7 +130,7 @@ const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.de
           @click.stop="openWirelessGuide(device)"
         >
           <Icon icon="lucide:triangle-alert" class="h-3 w-3" />
-          未开启无线调试
+          未检测到无线调试连接
         </button>
         <span
           v-if="device.phoneAppUpdating"

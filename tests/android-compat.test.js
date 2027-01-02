@@ -117,6 +117,12 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('前往开启开发者选项');
     expect(java).toContain('openDeveloperOptionsSettings');
     expect(java).toContain('refreshWirelessDebuggingState');
+    // Android 17+ 会把开发者选项 / 无线调试开关脱敏为 0，改用三态检测避免误报「未开启无线调试」
+    expect(java).toContain('ANDROID_17_API_LEVEL');
+    expect(java).toContain('SETTING_STATE_UNKNOWN');
+    expect(java).toContain('请确认手机无线调试已开启');
+    expect(java).toContain('查看开发者选项');
+    expect(java).toContain('ContentObserver');
     // 无 ADB 连接时也根据电脑端 welcome.apkVersion 提示手机 App 有新版本
     expect(java).toContain('availableApkVersion');
     expect(java).toContain('apkVersion');

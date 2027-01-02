@@ -209,14 +209,14 @@ const confirmButtonText = computed(() => {
     >
       <span class="flex min-w-0 items-center gap-2">
         <Icon icon="lucide:triangle-alert" class="h-3.5 w-3.5 shrink-0" />
-        投屏与管理操作依赖无线调试（ADB），当前尚未检测到手机无线调试
+        投屏与管理操作依赖无线调试（ADB），当前尚未检测到可用的无线调试连接
       </span>
       <button
         type="button"
         class="btn-secondary h-7 shrink-0 px-2.5 text-[11px]"
         @click="openWirelessGuide(device)"
       >
-        开启引导
+        连接引导
       </button>
     </div>
 

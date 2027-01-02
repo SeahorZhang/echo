@@ -80,7 +80,7 @@ const state = reactive({
   connecting: {},
   // 等待桌面端确认的首次配对请求
   pairRequests: [],
-  // 开启无线调试引导弹窗：手机已连接 Echo App，但未开启无线调试 / USB 调试导致无法投屏
+  // 无线调试连接引导弹窗：手机已连接 Echo App，但尚未通过无线调试（ADB）连接导致无法投屏
   wirelessGuide: {
     open: false,
     deviceId: '',
@@ -132,7 +132,7 @@ function notifyScrcpyErrors(sessions) {
       continue;
     }
     announcedScrcpyErrors.add(signature);
-    // 缺少 ADB（未开启无线调试 / USB 调试）：不弹错误提示，改为打开开启引导，开启后自动继续投屏
+    // 缺少可用 ADB 连接（无线调试未开启或尚未配对）：不弹错误提示，改为打开连接引导，连通后自动继续投屏
     if (session.error.includes('adb 设备')) {
       const device = state.devices.find((item) => item.id === session.deviceId);
       if (device) {
@@ -272,7 +272,7 @@ async function recheckWirelessDebugging() {
     state.wirelessGuide = {
       ...current,
       checking: false,
-      error: '仍未检测到无线调试，请确认已打开「无线调试」开关，并保持手机与电脑连接同一个 Wi-Fi',
+      error: '仍未检测到可用的无线调试连接，请确认已打开「无线调试」开关、手机与电脑连接同一个 Wi-Fi，并在手机无线调试页确认已配对 Echo 或电脑',
     };
   } catch {
     const current = state.wirelessGuide;
@@ -654,7 +654,7 @@ async function manageApp(device, app, action) {
   }
   if (needsWirelessDebugging(device)) {
     openWirelessGuide(device);
-    return { ok: false, error: '未开启无线调试' };
+    return { ok: false, error: '未检测到无线调试连接' };
   }
   if (!connection?.manageApp) {
     toast('当前环境不支持管理手机 App');
