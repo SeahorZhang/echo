@@ -129,7 +129,7 @@ const confirmDescription = computed(() => {
 
 const confirmButtonText = computed(() => {
   if (confirmKey.value && busy.value[confirmKey.value]) {
-    return confirmState.value?.action === 'uninstall' ? '正在卸载…' : '正在清除…';
+    return confirmState.value?.action === 'uninstall' ? '正在卸载' : '正在清除';
   }
   return confirmState.value?.action === 'uninstall' ? '确认卸载' : '确认清除';
 });
@@ -308,7 +308,7 @@ const confirmButtonText = computed(() => {
                     class="h-3.5 w-3.5 text-muted"
                     :class="isBusy(app, 'launch') ? 'animate-spin' : ''"
                   />
-                  <span>{{ isBusy(app, 'launch') ? '正在打开…' : '在手机打开' }}</span>
+                  <span>{{ isBusy(app, 'launch') ? '正在打开' : '在手机打开' }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   data-force-stop-menu-item
@@ -321,7 +321,7 @@ const confirmButtonText = computed(() => {
                     class="h-3.5 w-3.5 text-muted"
                     :class="isBusy(app, 'force-stop') ? 'animate-spin' : ''"
                   />
-                  <span>{{ isBusy(app, 'force-stop') ? '正在停止…' : '强制停止' }}</span>
+                  <span>{{ isBusy(app, 'force-stop') ? '正在停止' : '强制停止' }}</span>
                 </ContextMenuItem>
                 <ContextMenuSeparator class="my-1 h-px bg-line" />
                 <ContextMenuItem
@@ -335,7 +335,7 @@ const confirmButtonText = computed(() => {
                     class="h-3.5 w-3.5 text-red-500 dark:text-red-400"
                     :class="isBusy(app, 'clear-data') ? 'animate-spin' : ''"
                   />
-                  <span>{{ isBusy(app, 'clear-data') ? '正在清除…' : '清除数据…' }}</span>
+                  <span>{{ isBusy(app, 'clear-data') ? '正在清除' : '清除数据' }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   data-uninstall-menu-item
@@ -348,7 +348,7 @@ const confirmButtonText = computed(() => {
                     class="h-3.5 w-3.5 text-red-500 dark:text-red-400"
                     :class="isBusy(app, 'uninstall') ? 'animate-spin' : ''"
                   />
-                  <span>{{ isBusy(app, 'uninstall') ? '正在卸载…' : '卸载应用…' }}</span>
+                  <span>{{ isBusy(app, 'uninstall') ? '正在卸载' : '卸载应用' }}</span>
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenuPortal>
