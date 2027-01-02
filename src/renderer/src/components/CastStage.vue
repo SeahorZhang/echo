@@ -62,11 +62,35 @@ const startingSessions = computed(() =>
 const scrcpyActive = computed(
   () => startingSessions.value.length > 0 || runningSessions.value.length > 0,
 );
+// 仅在投屏进行时展示实时编码帧率与链路延迟，空闲时不占顶行空间
+const streamMetrics = computed(() => {
+  if (!props.device.casting.length && !scrcpyActive.value) {
+    return '';
+  }
+  const parts = [];
+  if (props.device.fps != null) {
+    parts.push(`${props.device.fps} fps`);
+  }
+  if (props.device.latency) {
+    parts.push(props.device.latency);
+  }
+  return parts.join(' · ');
+});
 
 // 正在投屏的 App（按主进程推送的 casting id 关联手机上报的 App 信息）
 const castingApps = computed(() =>
   props.device.casting.map((id) => props.device.apps.find((app) => app.id === id)).filter(Boolean),
 );
+
+// 连接方式悬停提示中展示网络信息（当前地址与端口）
+const networkTooltip = computed(() => {
+  const address = String(props.device.address ?? '').trim();
+  const endpoint = address ? (props.device.port ? `${address}:${props.device.port}` : address) : '';
+  if (props.device.connection === 'usb') {
+    return endpoint ? `USB 连接 · ${endpoint}` : 'USB 连接';
+  }
+  return endpoint ? `Wi-Fi · ${endpoint}` : 'Wi-Fi 连接';
+});
 
 // Echo App 在线但无线调试未开启：投屏前提前提示，点击可查看开启步骤
 const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.device));
@@ -90,13 +114,15 @@ const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.de
         </span>
         <span v-if="device.os" class="h-1 w-1 rounded-full bg-muted/60"></span>
 
-        <span class="inline-flex items-center gap-1 font-medium text-accent">
-          <Icon
-            :icon="device.connection === 'usb' ? 'lucide:usb' : 'lucide:wifi'"
-            class="h-3 w-3"
-          />
-          {{ device.connection === 'usb' ? 'USB 连接' : 'Wi-Fi 连接' }}
-        </span>
+        <AppTooltip :text="networkTooltip">
+          <span data-network-status class="inline-flex items-center gap-1 font-medium text-accent">
+            <Icon
+              :icon="device.connection === 'usb' ? 'lucide:usb' : 'lucide:wifi'"
+              class="h-3 w-3"
+            />
+            {{ device.connection === 'usb' ? 'USB 连接' : 'Wi-Fi 连接' }}
+          </span>
+        </AppTooltip>
         <button
           v-if="adbNeedsWirelessDebugging"
           type="button"
@@ -123,11 +149,28 @@ const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.de
           连接中
         </span>
 
-        <span class="inline-flex items-center gap-1" title="电池电量">
-          <Icon icon="lucide:battery-medium" class="h-3 w-3" />
+        <span
+          data-battery
+          class="inline-flex items-center gap-1"
+          :title="device.charging ? '正在充电' : '电池电量'"
+        >
+          <Icon
+            :icon="device.charging ? 'lucide:battery-charging' : 'lucide:battery-medium'"
+            class="h-3 w-3"
+            :class="device.charging ? 'text-accent' : ''"
+          />
           {{ orDash(device.battery != null ? `${device.battery}%` : null) }}
         </span>
         <span title="分辨率">{{ orDash(device.resolution) }}</span>
+        <span
+          v-if="streamMetrics"
+          data-stream-metrics
+          class="inline-flex items-center gap-1"
+          title="投屏编码帧率 · 链路延迟"
+        >
+          <Icon icon="lucide:activity" class="h-3 w-3" />
+          {{ streamMetrics }}
+        </span>
       </div>
 
       <AppTooltip text="断开与这台手机的连接">

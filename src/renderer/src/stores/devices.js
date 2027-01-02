@@ -471,7 +471,7 @@ if (connection) {
     if (!device) {
       return;
     }
-    for (const key of ['battery', 'resolution', 'fps', 'latency']) {
+    for (const key of ['battery', 'charging', 'resolution', 'fps', 'latency']) {
       if (key in patch) {
         device[key] = patch[key];
       }

@@ -30,6 +30,7 @@ function makeDevice(overrides = {}) {
     port: 53620,
     status: 'connected',
     battery: 80,
+    charging: false,
     resolution: '1080 × 2400',
     fps: 60,
     latency: '12 ms',
@@ -124,17 +125,20 @@ describe('CastStage 顶行信息', () => {
     expect(text).not.toContain('已连接');
     expect(text).not.toContain('旋转画面');
     expect(text).not.toContain('截取画面');
-    expect(text).not.toContain('12 ms');
-    expect(text).not.toContain('延迟');
-    expect(text).not.toContain('帧率');
-    expect(text).not.toContain('60 fps');
     expect(text).toContain('Wi-Fi 连接');
     expect(text).not.toContain('USB 连接');
     expect(text).toContain('正在投屏');
     expect(text).toContain('80%');
     expect(text).toContain('1080 × 2400');
-    expect(text).not.toContain('60 fps');
+    expect(text).toContain('60 fps · 12 ms');
     expect(text).not.toContain('ADB 保活');
+
+    // 网络信息放在连接方式悬浮提示里，不占用顶行正文
+    const networkStub = wrapper
+      .findAll('.tooltip-stub')
+      .find((item) => item.find('[data-network-status]').exists());
+    expect(networkStub.attributes('text')).toBe('Wi-Fi · 192.168.1.20:53620');
+    expect(text).not.toContain('192.168.1.20');
 
     const icon = wrapper.find('img');
     expect(icon.exists()).toBe(true);
@@ -157,6 +161,43 @@ describe('CastStage 顶行信息', () => {
     const wrapper = mountStage(CastStage, store.selectedDevice.value);
     expect(wrapper.text()).toContain('Wi-Fi 连接');
     expect(wrapper.text()).not.toContain('ADB 保活');
+  });
+
+  it('充电时电量前使用充电图标，未充电时显示普通电量图标', async () => {
+    const { store, CastStage } = await setup(makeDevice({ charging: true }));
+    const chargingWrapper = mountStage(CastStage, store.selectedDevice.value);
+    expect(chargingWrapper.find('[data-battery]').attributes('title')).toBe('正在充电');
+    expect(chargingWrapper.text()).toContain('80%');
+
+    store.state.devices[0].charging = false;
+    await nextTick();
+    expect(chargingWrapper.find('[data-battery]').attributes('title')).toBe('电池电量');
+  });
+
+  it('投屏时显示实时帧率与延迟，空闲时不占顶行空间', async () => {
+    const { store, CastStage } = await setup(makeDevice({ casting: [] }));
+    const wrapper = mountStage(CastStage, store.selectedDevice.value);
+    expect(wrapper.find('[data-stream-metrics]').exists()).toBe(false);
+
+    // 有运行中的 scrcpy 会话或已投屏 App 时显示
+    store.state.scrcpy.sessions = { 'd1::com.a': { deviceId: 'd1', status: 'running' } };
+    await nextTick();
+    expect(wrapper.find('[data-stream-metrics]').text()).toContain('60 fps · 12 ms');
+
+    store.state.scrcpy.sessions = {};
+    store.selectedDevice.value.casting = ['com.a'];
+    await nextTick();
+    expect(wrapper.find('[data-stream-metrics]').text()).toContain('60 fps · 12 ms');
+  });
+
+  it('USB 连接的网络提示显示 USB 与当前地址', async () => {
+    const { store, CastStage } = await setup(makeDevice({ connection: 'usb', address: '' }));
+    const wrapper = mountStage(CastStage, store.selectedDevice.value);
+    expect(wrapper.text()).toContain('USB 连接');
+    const networkStub = wrapper
+      .findAll('.tooltip-stub')
+      .find((item) => item.find('[data-network-status]').exists());
+    expect(networkStub.attributes('text')).toBe('USB 连接');
   });
 
   it('Echo App 在线但未开启无线调试时在顶行给出提示', async () => {

@@ -351,6 +351,7 @@ function rememberProfile(device) {
     address: device.address ?? '',
     apps: (device.apps ?? []).map((app) => ({ ...app })),
     battery: Number.isFinite(device.battery) ? device.battery : null,
+    charging: typeof device.charging === 'boolean' ? device.charging : null,
     resolution: device.resolution ?? null,
     latency: device.latency ?? null,
     updatedAt: Date.now(),
@@ -368,6 +369,7 @@ function updateProfileMetrics(device, persist = false) {
     return;
   }
   profile.battery = Number.isFinite(device.battery) ? device.battery : null;
+  profile.charging = typeof device.charging === 'boolean' ? device.charging : null;
   profile.resolution = device.resolution ?? null;
   profile.latency = device.latency ?? null;
   if (persist) {
@@ -508,6 +510,9 @@ export function syncAdbDevices(adbDevices) {
         if (Number.isFinite(item?.battery)) {
           next.battery = item.battery;
         }
+        if (typeof item?.charging === 'boolean') {
+          next.charging = item.charging;
+        }
         if (typeof item?.resolution === 'string' && item.resolution) {
           next.resolution = item.resolution;
         }
@@ -607,6 +612,10 @@ export function syncAdbDevices(adbDevices) {
         nextDevice.battery = item.battery;
         patch.battery = item.battery;
       }
+      if (typeof item.charging === 'boolean' && item.charging !== existing.charging) {
+        nextDevice.charging = item.charging;
+        patch.charging = item.charging;
+      }
       if (
         typeof item.resolution === 'string' &&
         item.resolution &&
@@ -644,6 +653,12 @@ export function syncAdbDevices(adbDevices) {
         : Number.isFinite(profile.battery)
           ? profile.battery
           : null,
+      charging:
+        typeof item.charging === 'boolean'
+          ? item.charging
+          : typeof profile.charging === 'boolean'
+            ? profile.charging
+            : false,
       resolution:
         (typeof item.resolution === 'string' && item.resolution) || profile.resolution || null,
       fps: null,
@@ -1082,6 +1097,14 @@ function acceptHello(session, message, id) {
       : Number.isFinite(adbPrevious?.battery)
         ? adbPrevious.battery
         : null,
+    charging:
+      typeof message.charging === 'boolean'
+        ? message.charging
+        : typeof adbPrevious?.charging === 'boolean'
+          ? adbPrevious.charging
+          : typeof existing?.device?.charging === 'boolean'
+            ? existing.device.charging
+            : false,
     resolution: message.resolution ?? adbPrevious?.resolution ?? null,
     // fps 由桌面端从实际运行的 scrcpy 编码日志解析，latency 由桌面端 TLS 链路实测 ping/pong 得到
     fps: null,
@@ -1182,6 +1205,9 @@ function handleDeviceMessage(session, message) {
       const patch = {};
       if (Number.isFinite(message.battery) && message.battery !== device.battery) {
         patch.battery = message.battery;
+      }
+      if (typeof message.charging === 'boolean' && message.charging !== device.charging) {
+        patch.charging = message.charging;
       }
       if (message.resolution && message.resolution !== device.resolution) {
         patch.resolution = message.resolution;

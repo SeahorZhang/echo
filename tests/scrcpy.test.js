@@ -136,14 +136,24 @@ describe('scrcpy 参数与 adb 解析', () => {
     expect(parseInstalledAppInfo('')).toEqual({ version: '', updatedAt: null });
   });
 
-  it('解析 adb 电量与分辨率信息（优先 Override size）', () => {
+  it('解析 adb 电量、充电状态与分辨率信息（优先 Override size）', () => {
     expect(
       parseAdbMetrics('Current Battery Service state:\n  level: 73\nPhysical size: 1080x2400\n'),
-    ).toEqual({ battery: 73, resolution: '1080 × 2400' });
+    ).toEqual({ battery: 73, charging: null, resolution: '1080 × 2400' });
     expect(
       parseAdbMetrics('  level: 120\nOverride size: 720x1600\nPhysical size: 1080x2400\n'),
-    ).toEqual({ battery: 100, resolution: '720 × 1600' });
-    expect(parseAdbMetrics('')).toEqual({ battery: null, resolution: null });
+    ).toEqual({ battery: 100, charging: null, resolution: '720 × 1600' });
+    expect(
+      parseAdbMetrics(
+        'AC powered: false\nUSB powered: true\nWireless powered: false\nstatus: 2\nlevel: 66\n',
+      ),
+    ).toEqual({ battery: 66, charging: true, resolution: null });
+    expect(
+      parseAdbMetrics(
+        'AC powered: false\nUSB powered: false\nWireless powered: false\nstatus: 3\nlevel: 66\n',
+      ),
+    ).toEqual({ battery: 66, charging: false, resolution: null });
+    expect(parseAdbMetrics('')).toEqual({ battery: null, charging: null, resolution: null });
   });
 
   it('按 IP:port、机型名与单设备依次匹配 adb 序列号', () => {

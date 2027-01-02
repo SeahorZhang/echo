@@ -114,6 +114,7 @@ const helloPayload = () => ({
   },
   apps: APPS.map(({ id, name, iconVersion }) => ({ id, name, iconVersion })),
   battery: 77,
+  charging: false,
 });
 
 // 所有活跃会话：状态与心跳发往全部连接（无论连接方向）
@@ -232,6 +233,7 @@ setInterval(() => {
     send(socket, {
       type: 'status',
       battery: 60 + Math.floor(Math.random() * 20),
+      charging: false,
       resolution: '1200 × 2670',
     });
     send(socket, { type: 'ping', t: Date.now() });

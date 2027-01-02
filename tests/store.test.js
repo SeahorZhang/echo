@@ -157,8 +157,9 @@ describe('devices store 初始化与推送', () => {
     const deviceBefore = state.devices[0];
     const appsBefore = state.devices[0].apps;
 
-    listeners.status({ deviceId: 'd1', patch: { battery: 55, latency: '8 ms' } });
+    listeners.status({ deviceId: 'd1', patch: { battery: 55, charging: true, latency: '8 ms' } });
     expect(state.devices[0].battery).toBe(55);
+    expect(state.devices[0].charging).toBe(true);
     expect(state.devices[0].latency).toBe('8 ms');
     // 未在补丁中的字段保持原值
     expect(state.devices[0].resolution).toBe('1080 × 2400');

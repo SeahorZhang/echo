@@ -12,7 +12,7 @@
  * 握手与鉴权（TLS 建立后，无论连接方向，均由手机端先发 hello）：
  *   手机 → 电脑  { type: 'hello', device: { id, name, model?, os, platform, connection: 'wifi' | 'usb' },
  *                  apps: [{ id, name, iconVersion?, icon?, category? }], token?, manual?,
- *                  battery?, resolution? }
+ *                  battery?, charging?, resolution? }
  *                 - device.id 为稳定设备标识，同一 id 重新握手会替换旧会话
  *                 - device.name 为展示名称（可能是中文市场名，如「小米17 Pro Max」），
  *                   device.model 为原始机型代码（如 2509FPN0BC），用于与 adb 设备 model 字段匹配
@@ -42,7 +42,7 @@
  *   手机 → 电脑  { type: 'pong', t }        原样返回 t；桌面端据此计算真实 RTT 并更新 latency（如 '12 ms'）
  *
  * 状态同步（手机端可选；Android 每 5 秒随心跳发送）：
- *   手机 → 电脑  { type: 'status', battery?, resolution? }
+ *   手机 → 电脑  { type: 'status', battery?, charging?, resolution? }
  *                 - fps 不使用手机上报值：桌面端从 scrcpy --print-fps 解析实际编码帧率
  *                 - latency 不使用手机上报值：桌面端通过 ping/pong 实测链路往返延迟
  *                 - 桌面端仅把发生变化的字段经内部 IPC connection:status 增量推送给渲染层

@@ -126,6 +126,7 @@ function helloPayload(id, overrides = {}) {
       { id: 'com.b', name: '应用 B' },
     ],
     battery: overrides.battery ?? 88,
+    charging: overrides.charging ?? false,
     resolution: overrides.resolution ?? '1080 × 2400',
     fps: overrides.fps ?? 60,
   };
@@ -327,6 +328,7 @@ describe('TCP 入站会话', () => {
       status: 'connected',
       casting: [],
       battery: 88,
+      charging: false,
       resolution: '1080 × 2400',
       // fps 由 scrcpy 实际编码帧率提供，latency 由桌面端实测 ping/pong 提供；握手时不采用手机上报值
       fps: null,
@@ -363,6 +365,7 @@ describe('TCP 入站会话', () => {
     const statusPayload = {
       type: 'status',
       battery: 42,
+      charging: true,
       resolution: '720 × 1600',
       // 旧版手机上报的固定 / 估算值不再覆盖桌面端真实指标
       fps: 30,
@@ -375,6 +378,7 @@ describe('TCP 入站会话', () => {
     });
     expect(statusPatch).toEqual({
       battery: 42,
+      charging: true,
       resolution: '720 × 1600',
     });
     // 状态变化只走增量通道，不再触发全量设备列表推送
@@ -382,6 +386,7 @@ describe('TCP 入站会话', () => {
     let device = invoke('devices:list').find((item) => item.id === 'inbound-2');
     expect(device).toMatchObject({
       battery: 42,
+      charging: true,
       resolution: '720 × 1600',
       fps: null,
       latency: null,

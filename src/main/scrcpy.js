@@ -69,7 +69,7 @@ export function isFirstFrameLine(line) {
   return /\bECHO_FIRST_FRAME\b/.test(String(line ?? ''));
 }
 
-/** 解析 `adb shell dumpsys battery; wm size` 输出中的电量与分辨率 */
+/** 解析 `adb shell dumpsys battery; wm size` 输出中的电量、充电状态与分辨率 */
 export function parseAdbMetrics(output) {
   const text = String(output ?? '');
   const batteryMatch = /level:\s*(\d{1,3})/i.exec(text);
@@ -84,7 +84,15 @@ export function parseAdbMetrics(output) {
     /Override size:\s*(\d+)\s*x\s*(\d+)/i.exec(text) ||
     /Physical size:\s*(\d+)\s*x\s*(\d+)/i.exec(text);
   const resolution = sizeMatch ? `${sizeMatch[1]} × ${sizeMatch[2]}` : null;
-  return { battery, resolution };
+  let charging = null;
+  const statusMatch = /status:\s*(\d+)/i.exec(text);
+  const status = statusMatch ? Number(statusMatch[1]) : null;
+  if (/(?:AC|USB|Wireless) powered:\s*true\b/i.test(text) || status === 2 || status === 5) {
+    charging = true;
+  } else if (/(?:AC|USB|Wireless) powered:\s*false\b/i.test(text) || /status:\s*\d+/i.test(text)) {
+    charging = false;
+  }
+  return { battery, charging, resolution };
 }
 
 /** 解析 `adb shell dumpsys package <pkg>` 输出中的版本号与安装 / 更新时间 */
@@ -483,6 +491,9 @@ export function createScrcpyManager({
     if (Number.isFinite(parsed.battery)) {
       metrics.battery = parsed.battery;
     }
+    if (typeof parsed.charging === 'boolean') {
+      metrics.charging = parsed.charging;
+    }
     if (includeResolution && parsed.resolution) {
       metrics.resolution = parsed.resolution;
     }
@@ -501,6 +512,9 @@ export function createScrcpyManager({
     if (Number.isFinite(parsed.battery)) {
       metrics.battery = parsed.battery;
     }
+    if (typeof parsed.charging === 'boolean') {
+      metrics.charging = parsed.charging;
+    }
     if (includeResolution && parsed.resolution) {
       metrics.resolution = parsed.resolution;
     }
@@ -516,9 +530,13 @@ export function createScrcpyManager({
         const metrics = await queryAdbMetricsAsync(adbPath, item.serial, includeResolution);
         const merged = { ...item };
         const battery = Number.isFinite(metrics.battery) ? metrics.battery : prev?.battery;
+        const charging = typeof metrics.charging === 'boolean' ? metrics.charging : prev?.charging;
         const resolution = metrics.resolution || prev?.resolution;
         if (Number.isFinite(battery)) {
           merged.battery = battery;
+        }
+        if (typeof charging === 'boolean') {
+          merged.charging = charging;
         }
         if (resolution) {
           merged.resolution = resolution;
@@ -537,9 +555,13 @@ export function createScrcpyManager({
       const metrics = queryAdbMetrics(adbPath, item.serial, includeResolution);
       const merged = { ...item };
       const battery = Number.isFinite(metrics.battery) ? metrics.battery : prev?.battery;
+      const charging = typeof metrics.charging === 'boolean' ? metrics.charging : prev?.charging;
       const resolution = metrics.resolution || prev?.resolution;
       if (Number.isFinite(battery)) {
         merged.battery = battery;
+      }
+      if (typeof charging === 'boolean') {
+        merged.charging = charging;
       }
       if (resolution) {
         merged.resolution = resolution;

@@ -1570,6 +1570,7 @@ public class MainActivity extends Activity {
                 hello.put("manual", true);
             }
             hello.put("battery", readBattery());
+            hello.put("charging", readCharging());
             hello.put("resolution", resolution);
             send(hello);
         } catch (Exception ignored) {
@@ -1653,6 +1654,7 @@ public class MainActivity extends Activity {
             JSONObject status = new JSONObject();
             status.put("type", "status");
             status.put("battery", readBattery());
+            status.put("charging", readCharging());
             status.put("resolution", resolution);
             send(status);
         } catch (Exception ignored) {
@@ -1828,6 +1830,21 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return 0;
         }
+    }
+
+    private boolean readCharging() {
+        try {
+            Intent intent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (intent != null) {
+                int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                if (plugged != 0 || status == BatteryManager.BATTERY_STATUS_CHARGING) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private int readBattery() {
