@@ -326,26 +326,26 @@ const confirmButtonText = computed(() => {
                 <ContextMenuSeparator class="my-1 h-px bg-line" />
                 <ContextMenuItem
                   data-clear-data-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-amber-500/10 data-[highlighted]:text-amber-600 dark:data-[highlighted]:text-amber-400"
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
                   :disabled="isBusy(app, 'clear-data')"
                   @select="requestAction(app, 'clear-data')"
                 >
                   <Icon
                     :icon="isBusy(app, 'clear-data') ? 'lucide:loader-circle' : 'lucide:eraser'"
-                    class="h-3.5 w-3.5 text-muted"
+                    class="h-3.5 w-3.5 text-red-500 dark:text-red-400"
                     :class="isBusy(app, 'clear-data') ? 'animate-spin' : ''"
                   />
                   <span>{{ isBusy(app, 'clear-data') ? '正在清除…' : '清除数据…' }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   data-uninstall-menu-item
-                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:data-[highlighted]:text-red-400"
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
                   :disabled="isBusy(app, 'uninstall')"
                   @select="requestAction(app, 'uninstall')"
                 >
                   <Icon
                     :icon="isBusy(app, 'uninstall') ? 'lucide:loader-circle' : 'lucide:trash-2'"
-                    class="h-3.5 w-3.5 text-muted"
+                    class="h-3.5 w-3.5 text-red-500 dark:text-red-400"
                     :class="isBusy(app, 'uninstall') ? 'animate-spin' : ''"
                   />
                   <span>{{ isBusy(app, 'uninstall') ? '正在卸载…' : '卸载应用…' }}</span>
@@ -417,12 +417,7 @@ const confirmButtonText = computed(() => {
             <div class="flex items-start justify-between gap-4 px-5 pt-5 pb-4">
               <div class="flex min-w-0 items-start gap-3">
                 <span
-                  class="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl"
-                  :class="
-                    confirmState?.action === 'uninstall'
-                      ? 'bg-red-500/10 text-red-600 dark:text-red-400'
-                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                  "
+                  class="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-red-500/10 text-red-600 dark:text-red-400"
                 >
                   <Icon
                     :icon="

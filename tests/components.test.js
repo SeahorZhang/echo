@@ -472,6 +472,8 @@ describe('AppPicker 应用管理', () => {
     expect(menu.textContent).toContain('强制停止');
     expect(menu.textContent).toContain('清除数据');
     expect(menu.textContent).toContain('卸载应用');
+    expect(menu.querySelector('[data-clear-data-menu-item]').className).toContain('text-red-600');
+    expect(menu.querySelector('[data-uninstall-menu-item]').className).toContain('text-red-600');
 
     await selectMenuItem('[data-launch-menu-item]');
     await flushPromises();
