@@ -1,6 +1,6 @@
 <script setup>
 import { Icon } from '@iconify/vue';
-import { motion } from 'motion-v';
+import { AnimatePresence, motion } from 'motion-v';
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -42,6 +42,7 @@ const {
 const filter = ref('all');
 const busy = ref({});
 const confirmState = ref(null);
+const confirmVisible = ref(false);
 
 const FILTERS = [
   { id: 'all', label: '全部' },
@@ -87,9 +88,24 @@ async function executeAction(app, action) {
   }
 }
 
+function openConfirm(app, action) {
+  confirmState.value = { app: { ...app }, action };
+  confirmVisible.value = true;
+}
+
+function closeConfirm() {
+  confirmVisible.value = false;
+}
+
+function clearConfirm() {
+  if (!confirmVisible.value) {
+    confirmState.value = null;
+  }
+}
+
 function requestAction(app, action) {
   if (action === 'clear-data' || action === 'uninstall') {
-    confirmState.value = { app: { ...app }, action };
+    openConfirm(app, action);
     return;
   }
   executeAction(app, action);
@@ -102,7 +118,7 @@ async function confirmAction() {
   }
   const { app, action } = pending;
   await executeAction(app, action);
-  confirmState.value = null;
+  closeConfirm();
 }
 
 const confirmKey = computed(() => {
@@ -392,78 +408,87 @@ const confirmButtonText = computed(() => {
     </div>
 
     <DialogRoot
-      :open="Boolean(confirmState)"
+      :open="confirmVisible"
       @update:open="
         (open) => {
-          if (!open) confirmState = null;
+          if (!open) closeConfirm();
         }
       "
     >
       <DialogPortal>
-        <DialogOverlay as-child>
-          <motion.div
-            class="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm"
-            :initial="{ opacity: 0 }"
-            :animate="{ opacity: 1 }"
-            :transition="{ duration: 0.18 }"
-          />
-        </DialogOverlay>
-        <DialogContent
-          class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none"
-        >
-          <motion.div
-            :initial="{ opacity: 0, scale: 0.96, y: 10 }"
-            :animate="{ opacity: 1, scale: 1, y: 0 }"
-            :transition="{ type: 'spring', stiffness: 420, damping: 32 }"
+        <AnimatePresence>
+          <DialogOverlay v-if="confirmVisible" key="confirm-overlay" force-mount as-child>
+            <motion.div
+              class="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm"
+              :initial="{ opacity: 0 }"
+              :animate="{ opacity: 1 }"
+              :exit="{ opacity: 0 }"
+              :transition="{ duration: 0.18 }"
+            />
+          </DialogOverlay>
+        </AnimatePresence>
+        <AnimatePresence :on-exit-complete="clearConfirm">
+          <DialogContent
+            v-if="confirmVisible"
+            key="confirm-dialog"
+            force-mount
+            class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none"
           >
-            <div class="flex items-start justify-between gap-4 px-5 pt-5 pb-4">
-              <div class="flex min-w-0 items-start gap-3">
-                <span
-                  class="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-red-500/10 text-red-600 dark:text-red-400"
+            <motion.div
+              :initial="{ opacity: 0, scale: 0.96, y: 10 }"
+              :animate="{ opacity: 1, scale: 1, y: 0 }"
+              :exit="{ opacity: 0, scale: 0.96, y: 8 }"
+              :transition="{ type: 'spring', stiffness: 420, damping: 32 }"
+            >
+              <div class="flex items-start justify-between gap-4 px-5 pt-5 pb-4">
+                <div class="flex min-w-0 items-start gap-3">
+                  <span
+                    class="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-red-500/10 text-red-600 dark:text-red-400"
+                  >
+                    <Icon
+                      :icon="
+                        confirmState?.action === 'uninstall' ? 'lucide:trash-2' : 'lucide:eraser'
+                      "
+                      class="h-4 w-4"
+                    />
+                  </span>
+                  <div class="min-w-0">
+                    <DialogTitle class="text-base font-semibold tracking-tight">
+                      {{ confirmTitle }}
+                    </DialogTitle>
+                    <DialogDescription class="mt-0.5 text-xs leading-relaxed text-muted">
+                      {{ confirmDescription }}
+                    </DialogDescription>
+                  </div>
+                </div>
+                <DialogClose as-child>
+                  <button type="button" class="icon-btn" aria-label="关闭">
+                    <Icon icon="lucide:x" class="h-4 w-4" />
+                  </button>
+                </DialogClose>
+              </div>
+              <div class="flex items-center justify-end gap-2 border-t border-line px-5 py-3.5">
+                <DialogClose as-child>
+                  <button type="button" class="btn-secondary">取消</button>
+                </DialogClose>
+                <button
+                  type="button"
+                  class="btn-primary bg-red-600 hover:brightness-95"
+                  :disabled="Boolean(confirmKey && busy[confirmKey])"
+                  data-confirm-manage
+                  @click="confirmAction"
                 >
                   <Icon
-                    :icon="
-                      confirmState?.action === 'uninstall' ? 'lucide:trash-2' : 'lucide:eraser'
-                    "
-                    class="h-4 w-4"
+                    v-if="confirmKey && busy[confirmKey]"
+                    icon="lucide:loader-circle"
+                    class="h-3.5 w-3.5 animate-spin"
                   />
-                </span>
-                <div class="min-w-0">
-                  <DialogTitle class="text-base font-semibold tracking-tight">
-                    {{ confirmTitle }}
-                  </DialogTitle>
-                  <DialogDescription class="mt-0.5 text-xs leading-relaxed text-muted">
-                    {{ confirmDescription }}
-                  </DialogDescription>
-                </div>
-              </div>
-              <DialogClose as-child>
-                <button type="button" class="icon-btn" aria-label="关闭">
-                  <Icon icon="lucide:x" class="h-4 w-4" />
+                  {{ confirmButtonText }}
                 </button>
-              </DialogClose>
-            </div>
-            <div class="flex items-center justify-end gap-2 border-t border-line px-5 py-3.5">
-              <DialogClose as-child>
-                <button type="button" class="btn-secondary">取消</button>
-              </DialogClose>
-              <button
-                type="button"
-                class="btn-primary bg-red-600 hover:brightness-95"
-                :disabled="Boolean(confirmKey && busy[confirmKey])"
-                data-confirm-manage
-                @click="confirmAction"
-              >
-                <Icon
-                  v-if="confirmKey && busy[confirmKey]"
-                  icon="lucide:loader-circle"
-                  class="h-3.5 w-3.5 animate-spin"
-                />
-                {{ confirmButtonText }}
-              </button>
-            </div>
-          </motion.div>
-        </DialogContent>
+              </div>
+            </motion.div>
+          </DialogContent>
+        </AnimatePresence>
       </DialogPortal>
     </DialogRoot>
   </div>

@@ -507,6 +507,26 @@ describe('AppPicker 应用管理', () => {
     wrapper.unmount();
   });
 
+  it('取消二次确认会关闭弹窗且不执行操作', async () => {
+    const { store, AppPicker, api } = await setup(makeDevice());
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    await openAppMenu(wrapper, 1);
+    await selectMenuItem('[data-clear-data-menu-item]');
+    await nextTick();
+    expect(document.querySelector('[data-confirm-manage]')).not.toBeNull();
+
+    const cancelButton = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === '取消',
+    );
+    cancelButton.click();
+    await flushPromises();
+    expect(api.manageApp).not.toHaveBeenCalledWith('d1', 'com.b', 'clear-data');
+
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(document.querySelector('[data-confirm-manage]')).toBeNull();
+    wrapper.unmount();
+  });
+
   it('系统预装应用禁用卸载应用菜单项，普通应用保持可用', async () => {
     const { store, AppPicker } = await setup(
       makeDevice({
