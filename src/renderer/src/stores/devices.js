@@ -582,12 +582,12 @@ async function sendAppToDesktop(app) {
   const appName = typeof app === 'string' ? app : app?.name;
   const targetApp = device?.apps?.find((item) => item.id === appId);
   if (!device || !appId) {
-    toast('请先选择要发送到桌面的 App');
+    toast('请先选择要添加到桌面的 App');
     return;
   }
   const desktop = window.echo?.desktop;
   if (!desktop?.sendAppToDesktop) {
-    toast('当前环境不支持发送到桌面');
+    toast('当前环境不支持添加到桌面');
     return;
   }
   const key = `${device.id}::${appId}`;

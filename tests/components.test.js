@@ -5,6 +5,20 @@ import { nextTick } from 'vue';
 const ICON = 'data:image/png;base64,AAAA';
 const TOOLTIP_STUB = { template: '<span class="tooltip-stub"><slot /></span>' };
 
+async function openAppMenu(wrapper, index) {
+  const button = wrapper.findAll('[data-app-button]')[index];
+  await button.trigger('contextmenu', { clientX: 160, clientY: 180, button: 2 });
+  await nextTick();
+  return document.querySelector('[data-app-menu]');
+}
+
+async function selectMenuItem(selector) {
+  const items = document.querySelectorAll(selector);
+  expect(items.length).toBeGreaterThan(0);
+  items[items.length - 1].click();
+  await nextTick();
+}
+
 function makeDevice(overrides = {}) {
   return {
     id: 'd1',
@@ -91,6 +105,9 @@ function mountStage(CastStage, device, extraProps = {}) {
 }
 
 afterEach(() => {
+  document
+    .querySelectorAll('[data-app-menu]')
+    .forEach((el) => el.closest('[data-reka-popper-content-wrapper]')?.remove() || el.remove());
   delete window.echo;
   window.localStorage?.removeItem('echo.pinnedApps.v1');
 });
@@ -344,21 +361,27 @@ describe('AppPicker 应用网格', () => {
     const initialButtons = wrapper.findAll('[data-app-button]');
     expect(initialButtons[0].text()).toContain('相机');
     expect(initialButtons[1].text()).toContain('设置');
+    // 卡片上不再显示悬浮的置顶/发送按钮，操作收进右键菜单
+    expect(wrapper.find('[data-pin-button]').exists()).toBe(false);
+    expect(wrapper.find('[data-desktop-button]').exists()).toBe(false);
+    expect(wrapper.find('[data-pin-indicator]').exists()).toBe(false);
 
-    const pinButtons = wrapper.findAll('[data-pin-button]');
-    expect(pinButtons).toHaveLength(2);
-    expect(pinButtons[0].attributes('aria-label')).toBe('置顶「相机」');
-    await pinButtons[1].trigger('click');
-    await nextTick();
+    const menu = await openAppMenu(wrapper, 1);
+    expect(menu).not.toBeNull();
+    expect(menu.textContent).toContain('置顶');
+    expect(menu.textContent).toContain('添加到桌面');
+    await selectMenuItem('[data-pin-menu-item]');
 
     expect(api.cast).not.toHaveBeenCalled();
     expect(wrapper.findAll('[data-app-button]')[0].text()).toContain('设置');
-    expect(wrapper.findAll('[data-pin-button]')[0].attributes('aria-label')).toBe(
-      '取消置顶「设置」',
-    );
+    expect(wrapper.find('[data-pin-indicator]').exists()).toBe(true);
     expect(JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1'))).toEqual({
       d1: ['com.b'],
     });
+
+    // 右键已置顶的 App 显示「取消置顶」
+    const pinnedMenu = await openAppMenu(wrapper, 0);
+    expect(pinnedMenu.textContent).toContain('取消置顶');
 
     // 搜索时置顶项也保持在前
     store.state.keyword = 'com.';
@@ -371,23 +394,23 @@ describe('AppPicker 应用网格', () => {
     const reloadedWrapper = mount(reloaded.AppPicker, {
       props: { device: reloaded.store.selectedDevice.value },
     });
-    await reloadedWrapper.findAll('[data-pin-button]')[0].trigger('click');
+    await openAppMenu(reloadedWrapper, 0);
+    await selectMenuItem('[data-pin-menu-item]');
     expect(reloadedWrapper.findAll('[data-app-button]')[0].text()).toContain('相机');
+    expect(reloadedWrapper.find('[data-pin-indicator]').exists()).toBe(false);
     expect(JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1'))).toEqual({});
   });
 });
 
-describe('AppPicker 发送到桌面', () => {
-  it('卡片提供发送到桌面按钮，点击后携带 App 图标与设备信息，不切换投屏', async () => {
+describe('AppPicker 添加到桌面', () => {
+  it('右键菜单提供添加到桌面，选择后携带 App 图标与设备信息，不切换投屏', async () => {
     const { store, AppPicker, api, desktopApi } = await setup(makeDevice());
     const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
-    const desktopButtons = wrapper.findAll('[data-desktop-button]');
-    expect(desktopButtons).toHaveLength(2);
-    expect(desktopButtons[0].attributes('aria-label')).toBe('发送「相机」到桌面');
-    expect(desktopButtons[0].attributes('title')).toContain('选择保存位置');
-    expect(desktopButtons[0].attributes('title')).toContain('默认桌面');
+    const menu = await openAppMenu(wrapper, 0);
+    expect(menu).not.toBeNull();
+    expect(document.querySelector('[data-desktop-menu-item]').textContent).toContain('添加到桌面');
 
-    await desktopButtons[0].trigger('click');
+    await selectMenuItem('[data-desktop-menu-item]');
     await flushPromises();
     expect(desktopApi.sendAppToDesktop).toHaveBeenCalledWith({
       deviceId: 'd1',
@@ -402,7 +425,8 @@ describe('AppPicker 发送到桌面', () => {
     expect(store.state.sendingDesktop['d1::com.a']).toBeUndefined();
 
     // 没有图标的 App 也能发送，图标字段为空由主进程回退 Echo Logo
-    await desktopButtons[1].trigger('click');
+    await openAppMenu(wrapper, 1);
+    await selectMenuItem('[data-desktop-menu-item]');
     await flushPromises();
     expect(desktopApi.sendAppToDesktop).toHaveBeenLastCalledWith(
       expect.objectContaining({ appId: 'com.b', appName: '设置', appIcon: null }),
@@ -413,7 +437,8 @@ describe('AppPicker 发送到桌面', () => {
     const { store, AppPicker, desktopApi } = await setup(makeDevice());
     desktopApi.sendAppToDesktop.mockResolvedValueOnce({ ok: false, error: '未找到桌面目录' });
     const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
-    await wrapper.findAll('[data-desktop-button]')[0].trigger('click');
+    await openAppMenu(wrapper, 0);
+    await selectMenuItem('[data-desktop-menu-item]');
     await flushPromises();
     expect(store.state.sendingDesktop).toEqual({});
   });
@@ -422,7 +447,8 @@ describe('AppPicker 发送到桌面', () => {
     const { store, AppPicker, desktopApi } = await setup(makeDevice());
     desktopApi.sendAppToDesktop.mockResolvedValueOnce({ ok: false, canceled: true });
     const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
-    await wrapper.findAll('[data-desktop-button]')[0].trigger('click');
+    await openAppMenu(wrapper, 0);
+    await selectMenuItem('[data-desktop-menu-item]');
     await flushPromises();
     expect(desktopApi.sendAppToDesktop).toHaveBeenCalledTimes(1);
     expect(store.state.sendingDesktop).toEqual({});

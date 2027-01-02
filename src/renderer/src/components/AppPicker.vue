@@ -1,6 +1,14 @@
 <script setup>
 import { Icon } from '@iconify/vue';
 import { motion } from 'motion-v';
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuPortal,
+  ContextMenuRoot,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from 'reka-ui';
 import AppScrollArea from './AppScrollArea.vue';
 import { useDevices } from '../stores/devices';
 
@@ -21,7 +29,7 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
     <div class="flex flex-wrap items-center justify-between gap-3 px-4">
       <div>
         <h2 class="text-base font-semibold tracking-tight">选择要投屏的 App</h2>
-        <p class="mt-0.5 text-[11px] text-muted">点击 App 开始或停止投屏，可同时投屏多个 App</p>
+        <p class="mt-0.5 text-[11px] text-muted">点击 App 开始或停止投屏，右键可置顶或添加到桌面</p>
       </div>
 
       <div class="flex shrink-0 items-center gap-3">
@@ -62,83 +70,97 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
           :animate="{ opacity: 1, scale: 1 }"
           :transition="{ duration: 0.18, delay: Math.min(index * 0.02, 0.2) }"
         >
-          <button
-            type="button"
-            data-app-button
-            class="flex w-full flex-col items-center gap-1.5 rounded-xl border px-1.5 py-3 transition"
-            :class="
-              isCasting(device, app)
-                ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
-                : 'border-line bg-surface hover:border-accent/40'
-            "
-            @click="toggleApp(app)"
+          <ContextMenuRoot>
+            <ContextMenuTrigger as-child>
+              <button
+                type="button"
+                data-app-button
+                class="flex w-full flex-col items-center gap-1.5 rounded-xl border px-1.5 py-3 transition"
+                :class="
+                  isCasting(device, app)
+                    ? 'border-accent/60 bg-accent/[0.06] ring-2 ring-accent/25'
+                    : 'border-line bg-surface hover:border-accent/40'
+                "
+                @click="toggleApp(app)"
+              >
+                <img
+                  v-if="app.icon"
+                  :src="app.icon"
+                  alt=""
+                  class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
+                />
+                <span
+                  v-else
+                  class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
+                  :class="app.tone"
+                >
+                  {{ app.name.slice(0, 1) }}
+                </span>
+                <span
+                  class="w-full truncate text-center text-xs font-medium"
+                  :class="isCasting(device, app) ? 'text-accent' : ''"
+                >
+                  {{ app.name }}
+                </span>
+              </button>
+            </ContextMenuTrigger>
+            <ContextMenuPortal>
+              <ContextMenuContent
+                data-app-menu
+                class="z-50 min-w-40 cursor-pointer rounded-lg border border-line bg-surface p-1 text-xs shadow-lg"
+                :collision-padding="8"
+              >
+                <ContextMenuItem
+                  data-pin-menu-item
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  @select="togglePin(app)"
+                >
+                  <Icon
+                    icon="lucide:pin"
+                    class="h-3.5 w-3.5"
+                    :class="isPinned(app.id, device.id) ? 'fill-current text-accent' : 'text-muted'"
+                  />
+                  <span>{{ isPinned(app.id, device.id) ? '取消置顶' : '置顶' }}</span>
+                </ContextMenuItem>
+                <ContextMenuSeparator class="my-1 h-px bg-line" />
+                <ContextMenuItem
+                  data-desktop-menu-item
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  :disabled="Boolean(state.sendingDesktop[`${device.id}::${app.id}`])"
+                  @select="sendAppToDesktop(app)"
+                >
+                  <Icon
+                    :icon="
+                      state.sendingDesktop[`${device.id}::${app.id}`]
+                        ? 'lucide:loader-circle'
+                        : 'lucide:monitor-up'
+                    "
+                    class="h-3.5 w-3.5"
+                    :class="
+                      state.sendingDesktop[`${device.id}::${app.id}`]
+                        ? 'animate-spin text-accent'
+                        : 'text-muted'
+                    "
+                  />
+                  <span>
+                    {{
+                      state.sendingDesktop[`${device.id}::${app.id}`]
+                        ? '正在选择保存位置'
+                        : '添加到桌面'
+                    }}
+                  </span>
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenuPortal>
+          </ContextMenuRoot>
+          <span
+            v-if="isPinned(app.id, device.id)"
+            data-pin-indicator
+            class="pointer-events-none absolute top-1.5 right-1.5 text-accent"
+            aria-hidden="true"
           >
-            <img
-              v-if="app.icon"
-              :src="app.icon"
-              alt=""
-              class="h-10 w-10 shrink-0 rounded-xl object-cover shadow-sm"
-            />
-            <span
-              v-else
-              class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-linear-to-br text-base font-bold text-white shadow-sm"
-              :class="app.tone"
-            >
-              {{ app.name.slice(0, 1) }}
-            </span>
-            <span
-              class="w-full truncate text-center text-xs font-medium"
-              :class="isCasting(device, app) ? 'text-accent' : ''"
-            >
-              {{ app.name }}
-            </span>
-          </button>
-          <button
-            type="button"
-            data-desktop-button
-            class="absolute top-1.5 left-1.5 grid h-5 w-5 place-items-center rounded-md border border-line/70 bg-surface/95 shadow-sm transition hover:border-accent/50 hover:text-accent focus-visible:opacity-100 disabled:pointer-events-none"
-            :class="
-              state.sendingDesktop[`${device.id}::${app.id}`]
-                ? 'text-accent opacity-100'
-                : 'text-muted opacity-0 group-hover:opacity-100'
-            "
-            :disabled="Boolean(state.sendingDesktop[`${device.id}::${app.id}`])"
-            :aria-label="`发送「${app.name}」到桌面`"
-            title="选择保存位置（默认桌面，点击快捷方式自动打开投屏）"
-            @click.stop="sendAppToDesktop(app)"
-          >
-            <Icon
-              :icon="
-                state.sendingDesktop[`${device.id}::${app.id}`]
-                  ? 'lucide:loader-circle'
-                  : 'lucide:monitor-up'
-              "
-              class="h-3 w-3"
-              :class="state.sendingDesktop[`${device.id}::${app.id}`] ? 'animate-spin' : ''"
-            />
-          </button>
-          <button
-            type="button"
-            data-pin-button
-            class="absolute top-1.5 right-1.5 grid h-5 w-5 place-items-center rounded-md border border-line/70 bg-surface/95 shadow-sm transition hover:border-accent/50 hover:text-accent focus-visible:opacity-100"
-            :class="
-              isPinned(app.id, device.id)
-                ? 'text-accent opacity-100'
-                : 'text-muted opacity-0 group-hover:opacity-100'
-            "
-            :aria-label="
-              isPinned(app.id, device.id) ? `取消置顶「${app.name}」` : `置顶「${app.name}」`
-            "
-            :aria-pressed="isPinned(app.id, device.id)"
-            :title="isPinned(app.id, device.id) ? '取消置顶' : '置顶'"
-            @click.stop="togglePin(app)"
-          >
-            <Icon
-              icon="lucide:pin"
-              class="h-3 w-3"
-              :class="isPinned(app.id, device.id) ? 'fill-current' : ''"
-            />
-          </button>
+            <Icon icon="lucide:pin" class="h-3 w-3 fill-current" />
+          </span>
         </motion.div>
       </div>
     </AppScrollArea>
