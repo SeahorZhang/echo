@@ -35,7 +35,7 @@ bash scripts/install-mac.sh ~/Downloads/Echo-<版本>-<架构>.dmg
 
 ### 连接与投屏
 
-1. 手机和电脑只有两种连接方式：① 手机端点击「连接电脑」，或在手机上扫描电脑端「连接手机」弹窗里的二维码（已安装 App 会自动打开，未安装会跳转下载页提示安装），随后在电脑端确认是否连接；② 在电脑端「连接手机」弹窗的「附近的手机」里点击手机，随后在手机端确认是否允许连接。
+1. 电脑端点击「连接手机」后只需一步：手机打开「设置 → 开发者选项 → 无线调试」，用系统扫码配对扫描电脑端二维码（旧系统可点「无法扫码？改用 6 位配对码」），配对成功后会自动完成无线调试连接、安装并启动 Echo 手机端，电脑端不会再次弹出确认框。若手机已安装 Echo，也可展开「手机已安装 Echo？改用手机 App 连接」：在手机上点「连接电脑」由电脑端确认，或直接点选「附近的手机」由手机端确认。
 2. 在「投屏」页选择已连接的手机，点击任意 App 开始投屏，每个 App 会打开独立窗口；再次点击或点投屏胶囊上的 × 可停止。
 3. 右键 App 卡片并选择「添加到桌面…」，会弹出保存位置窗口（默认桌面）；保存后在所选位置生成带 App 图标与 Echo 角标的快捷方式，之后双击快捷方式会自动唤起 Echo 并打开该 App 的投屏。
 4. 左侧「存储」页可浏览手机内部存储、查看容量占用，支持新建文件夹、上传 / 下载、重命名与批量删除；首次使用需在手机上为 Echo 开启「所有文件访问权限」。
@@ -45,7 +45,7 @@ bash scripts/install-mac.sh ~/Downloads/Echo-<版本>-<架构>.dmg
 
 ## 常见问题
 
-- **搜索不到手机**：确认手机与电脑在同一 Wi-Fi，关闭手机 VPN / 路由器 AP 隔离，并保持手机端 App 在前台；可以在手机端点击「连接电脑」或扫描电脑端二维码，也可以在电脑端「连接手机」弹窗的「附近的手机」里主动点击连接。
+- **搜索不到手机**：确认手机与电脑在同一 Wi-Fi，关闭手机 VPN / 路由器 AP 隔离，并保持手机端 App 在前台；可以在手机端点击「连接电脑」，也可以在电脑端「连接手机」弹窗展开「改用手机 App 连接」后在「附近的手机」里主动点击连接。首次连接没有安装手机端时，直接扫描电脑端「连接手机」弹窗里的无线调试二维码即可自动安装并启动。
 - **手机连不上电脑**：确认手机已打开 Echo App，并允许系统防火墙放行 Echo（TCP `53621` / `53620`、UDP `53622`）。
 - **投屏没有画面 / 提示未检测到无线调试连接**：需要在手机「开发者选项 → 无线调试」中开启无线调试并保持与电脑连接同一 Wi-Fi（如小米机型可在「设置 → 我的设备 → 全部参数与信息」连续点击「OS 版本」7 次开启开发者模式）；点击 App 时 Echo 会弹出连接引导，开启并确认已配对 Echo 或电脑后点击「重新检测」即可自动继续投屏。Android 17 起系统不再向应用暴露无线调试开关状态，手机端会改为提示确认，不再误报为未开启。虚拟屏幕依赖 Android 15+ 系统能力，较低版本可能无法打开独立 App 窗口。
 - **存储管理提示需要开启权限**：在手机「设置 → 应用管理 → Echo → 权限」中开启「所有文件访问权限」（或从电脑端点击「去手机授权」跳转），返回电脑端点击「重新检测」；仅通过 ADB 在线时也需要手机端 Echo App 保持连接才能使用存储管理。
@@ -81,45 +81,45 @@ docs/                # 路线图
 - 局域网连接使用 TLS 1.2+（内置自签证书固定校验）与首次配对会话令牌；HTTP `53623` 仅提供手机端下载页与安装包，不参与投屏。
 - 设置页可查看并撤销已配对设备，撤销后该手机需重新确认配对。
 
-| 端口 / 协议     | 用途                                                             |
-| --------------- | ---------------------------------------------------------------- |
+| 端口 / 协议     | 用途                                                                     |
+| --------------- | ------------------------------------------------------------------------ |
 | HTTP `53623`    | 手机端下载页（`/`）、扫码连接页（`/connect`）、`/api/info` 与 `/app.apk` |
-| TLS TCP `53621` | 桌面端监听；手机端点击「连接电脑」或扫码后主动连入              |
-| TLS TCP `53620` | 手机端监听；电脑端主动连接「附近的手机」或「最近投屏」重连时连入 |
-| UDP `53622`     | 双向局域网发现广播（`echo-host` / `echo-phone`）                 |
+| TLS TCP `53621` | 桌面端监听；手机端点击「连接电脑」或扫码后主动连入                       |
+| TLS TCP `53620` | 手机端监听；电脑端主动连接「附近的手机」或「最近投屏」重连时连入         |
+| UDP `53622`     | 双向局域网发现广播（`echo-host` / `echo-phone`）                         |
 
 ### 协议
 
 TLS 会话消息为换行分隔的 UTF-8 JSON，字段后带 `?` 表示可选；完整定义见 `src/main/connection/protocol.js` 顶部注释。
 
-| 消息                            | 方向      | 说明                                                                                |
-| ------------------------------- | --------- | ----------------------------------------------------------------------------------- |
-| `hello`                         | 手机→电脑 | 握手与鉴权：设备信息（含手机端包名）、App 列表、可选令牌、手动重连标记、电量、充电状态与分辨率 |
-| `pair-pending`                  | 电脑→手机 | 未配对，等待用户在电脑端确认连接                                                    |
-| `pair-rejected`                 | 电脑→手机 | 电脑端拒绝或确认超时，随后断开；手机清除旧令牌并暂停自动重连                        |
-| `disconnect`                    | 双向      | 任一端主动断开；另一端清理连接并暂停自动重连，手机手动重连需电脑端确认              |
-| `welcome`                       | 电脑→手机 | 握手成功：桌面端信息、`apkVersion` 与本次会话令牌                                   |
-| `icon-request`                  | 电脑→手机 | 按需请求缺失或版本变化的 App 图标                                                   |
-| `icon-data`                     | 手机→电脑 | 分批返回图标 data URL，桌面端校验后缓存并增量推送界面                               |
-| `ping` / `pong`                 | 双向      | 心跳与延迟探测：`ping{t}` / `pong{t}`，桌面端据此实测链路延迟                       |
-| `status`                        | 手机→电脑 | 状态上报：`battery?`、`charging?`、`resolution?`；`fps` / `latency` 由桌面端实测    |
-| `device`                        | 手机→电脑 | 增量更新设备名称 / 系统 / 连接方式                                                  |
-| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表（含可选 `uninstallable` 不可卸载标记）                      |
-| `cast-request`                  | 电脑→手机 | 开始 / 停止投屏某个 App：`{appId, active}`                                          |
-| `cast-started` / `cast-stopped` | 手机→电脑 | 上报实际投屏状态：`{appId}`                                                         |
-| `storage-list`                  | 电脑→手机 | 列出目录：`{requestId, path}`，返回 `{path, root, parent, entries, usage}`          |
-| `storage-mkdir`                 | 电脑→手机 | 新建文件夹：`{requestId, path, name}`                                               |
-| `storage-rename`                | 电脑→手机 | 重命名：`{requestId, path, newName}`                                                |
-| `storage-delete`                | 电脑→手机 | 批量删除：`{requestId, paths}`                                                      |
-| `storage-open-permission`       | 电脑→手机 | 打开手机「所有文件访问权限」授权页或请求存储权限                                    |
-| `storage-upload-start`          | 电脑→手机 | 开始上传：`{requestId, transferId, dir, name, size, overwrite}`                     |
-| `storage-upload-chunk`          | 电脑→手机 | 上传分块：`{requestId, transferId, offset, data(base64)}`                           |
-| `storage-upload-finish`         | 电脑→手机 | 结束上传并落盘到目标文件                                                            |
-| `storage-upload-cancel`         | 电脑→手机 | 取消上传并清理临时文件                                                              |
-| `storage-download-start`        | 电脑→手机 | 开始下载：`{requestId, transferId, path}`，返回 `{name, size, path}`                |
-| `storage-download-chunk`        | 电脑→手机 | 请求下载分块：`{requestId, transferId, offset, length}`，返回 `{offset, data, eof}` |
-| `storage-download-end`          | 电脑→手机 | 结束下载并释放手机端文件句柄                                                        |
-| `storage-transfer-cancel`       | 电脑→手机 | 取消下载并释放手机端文件句柄                                                        |
-| `storage-response`              | 手机→电脑 | 存储请求统一响应：`{requestId, ok, data?, code?, error?}`                           |
-| `echo-host`                     | 电脑→广播 | UDP `53622` 局域网发现广播（每 3 秒）：`{name, host, port}`                         |
-| `echo-phone`                    | 手机→广播 | UDP `53622` 局域网发现广播：`{id, name, os, port}`                                  |
+| 消息                            | 方向      | 说明                                                                                             |
+| ------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| `hello`                         | 手机→电脑 | 握手与鉴权：设备信息（含手机端包名）、App 列表、可选令牌、手动重连标记、电量、充电状态与分辨率   |
+| `pair-pending`                  | 电脑→手机 | 未配对，等待用户在电脑端确认连接                                                                 |
+| `pair-rejected`                 | 电脑→手机 | 电脑端拒绝或确认超时，随后断开；手机清除旧令牌并暂停自动重连                                     |
+| `disconnect`                    | 双向      | 任一端主动断开；另一端清理连接并暂停自动重连；电脑端撤销配对时带 `revoke=true`，手机清除本地令牌 |
+| `welcome`                       | 电脑→手机 | 握手成功：桌面端信息、`apkVersion` 与本次会话令牌                                                |
+| `icon-request`                  | 电脑→手机 | 按需请求缺失或版本变化的 App 图标                                                                |
+| `icon-data`                     | 手机→电脑 | 分批返回图标 data URL，桌面端校验后缓存并增量推送界面                                            |
+| `ping` / `pong`                 | 双向      | 心跳与延迟探测：`ping{t}` / `pong{t}`，桌面端据此实测链路延迟                                    |
+| `status`                        | 手机→电脑 | 状态上报：`battery?`、`charging?`、`resolution?`；`fps` / `latency` 由桌面端实测                 |
+| `device`                        | 手机→电脑 | 增量更新设备名称 / 系统 / 连接方式                                                               |
+| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表（含可选 `uninstallable` 不可卸载标记）                                   |
+| `cast-request`                  | 电脑→手机 | 开始 / 停止投屏某个 App：`{appId, active}`                                                       |
+| `cast-started` / `cast-stopped` | 手机→电脑 | 上报实际投屏状态：`{appId}`                                                                      |
+| `storage-list`                  | 电脑→手机 | 列出目录：`{requestId, path}`，返回 `{path, root, parent, entries, usage}`                       |
+| `storage-mkdir`                 | 电脑→手机 | 新建文件夹：`{requestId, path, name}`                                                            |
+| `storage-rename`                | 电脑→手机 | 重命名：`{requestId, path, newName}`                                                             |
+| `storage-delete`                | 电脑→手机 | 批量删除：`{requestId, paths}`                                                                   |
+| `storage-open-permission`       | 电脑→手机 | 打开手机「所有文件访问权限」授权页或请求存储权限                                                 |
+| `storage-upload-start`          | 电脑→手机 | 开始上传：`{requestId, transferId, dir, name, size, overwrite}`                                  |
+| `storage-upload-chunk`          | 电脑→手机 | 上传分块：`{requestId, transferId, offset, data(base64)}`                                        |
+| `storage-upload-finish`         | 电脑→手机 | 结束上传并落盘到目标文件                                                                         |
+| `storage-upload-cancel`         | 电脑→手机 | 取消上传并清理临时文件                                                                           |
+| `storage-download-start`        | 电脑→手机 | 开始下载：`{requestId, transferId, path}`，返回 `{name, size, path}`                             |
+| `storage-download-chunk`        | 电脑→手机 | 请求下载分块：`{requestId, transferId, offset, length}`，返回 `{offset, data, eof}`              |
+| `storage-download-end`          | 电脑→手机 | 结束下载并释放手机端文件句柄                                                                     |
+| `storage-transfer-cancel`       | 电脑→手机 | 取消下载并释放手机端文件句柄                                                                     |
+| `storage-response`              | 手机→电脑 | 存储请求统一响应：`{requestId, ok, data?, code?, error?}`                                        |
+| `echo-host`                     | 电脑→广播 | UDP `53622` 局域网发现广播（每 3 秒）：`{name, host, port}`                                      |
+| `echo-phone`                    | 手机→广播 | UDP `53622` 局域网发现广播：`{id, name, os, port}`                                               |

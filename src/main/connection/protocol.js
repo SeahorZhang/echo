@@ -11,7 +11,7 @@
  *
  * 握手与鉴权（TLS 建立后，无论连接方向，均由手机端先发 hello）：
  *   手机 → 电脑  { type: 'hello', device: { id, name, model?, os, platform, packageName?, connection: 'wifi' | 'usb' },
- *                  apps: [{ id, name, iconVersion?, icon?, category?, uninstallable? }], token?, manual?,
+ *                  apps: [{ id, name, iconVersion?, category?, uninstallable? }], token?, manual?,
  *                  battery?, charging?, resolution? }
  *                 - device.id 为稳定设备标识，同一 id 重新握手会替换旧会话
  *                 - device.packageName 为手机端 Echo 自身的包名（com.echo.phone / com.echo.phone.dev），
@@ -21,13 +21,13 @@
  *                 - apps[].id 为应用包名；apps[].iconVersion 为应用图标版本（如 lastUpdateTime），
  *                   桌面端据此判断本地图标缓存是否仍有效
  *                 - token 为首次配对成功后桌面端签发的会话令牌（手机本地保存，后续连接免确认）
- *                 - manual 为 true 表示用户在手机上点击「连接电脑」或扫码主动连接，电脑端会弹出确认框询问是否允许连接
- *                 - 无有效 token 时桌面端不立即建立会话，而是推送待确认请求给界面用户；用户允许后签发 token 并回复 welcome
- *                 - apps[].icon 为 data:image/ 前缀的图标 data URL（兼容旧版客户端全量上报），
- *                   单图标不超过 256KB，非法或超限的图标会被忽略
+ *                 - manual 为 true 表示用户在手机上点击「连接电脑」或扫码主动连接，电脑端必须弹框确认；
+ *                   电脑端通过 ADB 安装/拉起手机端时使用带 `auto=1` 的深链（不带 manual），并在拉起前为这台手机登记一次性可信授权
+ *                   （按局域网地址或机型匹配，约 30 秒有效）
+ *                 - 无有效 token 时（且非已授权 ADB 自动信任 / 桌面端可信拉起）桌面端不立即建立会话，而是推送待确认请求给界面用户；用户允许后签发 token 并回复 welcome
  *   电脑 → 手机  { type: 'pair-pending', message? }    未配对：等待用户在电脑端确认连接
  *   电脑 → 手机  { type: 'pair-rejected', message? }   电脑端拒绝 / 确认超时，随后断开连接
- *   电脑 → 手机  { type: 'disconnect', message? }      电脑端用户主动断开连接，手机暂停自动重连（点击「重新连接」或在电脑端重新连接后恢复）
+ *   电脑 → 手机  { type: 'disconnect', message?, revoke? } 电脑端用户主动断开连接，手机暂停自动重连（点击「重新连接」或在电脑端重新连接后恢复）；revoke=true 表示撤销配对，手机需清除本地令牌
  *   手机 → 电脑  { type: 'disconnect', source: 'phone', message? } 手机端用户主动断开连接；电脑端清理会话 / ADB 保活 / 投屏并抑制自动重连
  *   - 电脑端主动连接手机时，手机端先弹框确认是否允许，允许后才发送 hello；该方向握手不再重复弹出电脑端确认框
  *   电脑 → 手机  { type: 'welcome', desktop: { name, version }, apkVersion, token }
@@ -36,7 +36,7 @@
  *
  * 图标按需传输（桌面端本地缓存缺失或 iconVersion 变化时才请求）：
  *   电脑 → 手机  { type: 'icon-request', apps: [pkg...] }              请求指定应用的图标
- *   手机 → 电脑  { type: 'icon-data', icons: { [pkg]: dataUrl } }      分批返回图标（每批数量 / 体积受限）
+ *   手机 → 电脑  { type: 'icon-data', icons: { [pkg]: dataUrl } }      分批返回 data:image/ 图标（单图标 ≤256KB，每批数量 / 体积受限）
  *
  * 心跳与延迟探测（手机端每 5 秒发送；桌面端 30 秒无消息判定断线）：
  *   手机 → 电脑  { type: 'ping', t }        t 为发送时间戳（毫秒）
@@ -53,7 +53,7 @@
  * 增量更新：
  *   手机 → 电脑  { type: 'device', device: { name?, os?, connection? } }
  *                 - 修改设备名称 / 系统 / 连接方式
- *   手机 → 电脑  { type: 'apps', apps: [{ id, name, iconVersion?, icon?, category?, uninstallable? }] }
+ *   手机 → 电脑  { type: 'apps', apps: [{ id, name, iconVersion?, category?, uninstallable? }] }
  *                 - 全量替换已安装 App 列表；桌面端同步裁剪已不存在的投屏项，并仅为缺失 / 版本变化的图标发起 icon-request
  *
  * 投屏控制：

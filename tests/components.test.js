@@ -72,6 +72,10 @@ async function setup(device) {
     stop: vi.fn().mockResolvedValue({ ok: true }),
     refresh: vi.fn().mockResolvedValue(undefined),
     checkWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, address: '192.168.1.20:37123' }),
+    pairWirelessDebugging: vi
+      .fn()
+      .mockResolvedValue({ ok: true, connected: true, address: '192.168.1.20:37123' }),
+    listWirelessPairingDevices: vi.fn().mockResolvedValue({ ok: true, services: [] }),
   };
   const desktopApi = {
     sendAppToDesktop: vi.fn().mockResolvedValue({ ok: true, path: '/Users/x/Desktop/相机.app' }),
@@ -561,6 +565,81 @@ describe('AppPicker 应用管理', () => {
     wrapper.unmount();
   });
 
+  it('无线调试授权失效时提示重新配对并在连接引导中说明原因', async () => {
+    const { store, AppPicker } = await setup(makeDevice());
+    store.state.scrcpy = {
+      ...store.state.scrcpy,
+      adbAuto: {
+        status: 'unauthorized',
+        host: '192.168.1.20',
+        address: '',
+        message: '手机无线调试未授权这台电脑，需要重新配对一次',
+      },
+    };
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    expect(wrapper.find('[data-manage-adb-hint]').text()).toContain('尚未获得授权');
+    expect(wrapper.find('[data-manage-adb-hint]').text()).toContain('重新配对');
+    const guideButton = wrapper.findAll('button').find((button) => button.text() === '连接引导');
+    await guideButton.trigger('click');
+    await nextTick();
+    const { default: WirelessDebuggingGuide } =
+      await import('../src/renderer/src/components/WirelessDebuggingGuide.vue');
+    const guide = mount(WirelessDebuggingGuide, {
+      attachTo: document.body,
+      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
+    });
+    await nextTick();
+    expect(document.body.querySelector('[data-wireless-unauthorized]')).toBeTruthy();
+    expect(document.body.textContent).toContain('无线调试授权已失效');
+    wrapper.unmount();
+    guide.unmount();
+    store.closeWirelessGuide();
+    document.body.innerHTML = '';
+  });
+
+  it('无线调试授权失效时可在引导中输入 6 位配对码一次性重新授权并继续投屏', async () => {
+    const { store, AppPicker, scrcpyApi } = await setup(makeDevice({ casting: [] }));
+    store.state.scrcpy = {
+      ...store.state.scrcpy,
+      adbAuto: {
+        status: 'unauthorized',
+        host: '192.168.1.20',
+        address: '',
+        message: '手机无线调试未授权这台电脑，需要重新配对一次',
+      },
+    };
+    const picker = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    await picker.findAll('[data-app-button]')[0].trigger('click');
+    const { default: WirelessDebuggingGuide } =
+      await import('../src/renderer/src/components/WirelessDebuggingGuide.vue');
+    const guide = mount(WirelessDebuggingGuide, {
+      attachTo: document.body,
+      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
+    });
+    await nextTick();
+    await flushPromises();
+    const input = document.querySelector('[data-wireless-pair-code]');
+    const submit = document.querySelector('[data-wireless-pair-submit]');
+    expect(input).toBeTruthy();
+    expect(submit.disabled).toBe(true);
+    input.value = '123456';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(submit.disabled).toBe(false);
+    submit.click();
+    await flushPromises();
+    await nextTick();
+    expect(scrcpyApi.pairWirelessDebugging).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1', address: '192.168.1.20' }),
+      '123456',
+    );
+    expect(store.state.wirelessGuide.open).toBe(false);
+    expect(window.echo.connection.cast).toHaveBeenCalledWith('d1', 'com.a', true);
+    picker.unmount();
+    guide.unmount();
+    document.body.innerHTML = '';
+  });
+
   it('支持按投屏中 / 已置顶筛选，并在未检测到无线调试连接时展示 ADB 提示', async () => {
     const { store, AppPicker } = await setup(makeDevice());
     store.state.scrcpy = {
@@ -668,17 +747,67 @@ describe('连接手机与配对确认弹窗', () => {
       }),
       getIcons: vi.fn().mockResolvedValue({}),
       listPairingRequests: vi.fn().mockResolvedValue(options.pairRequests ?? []),
+      listPairedDevices: vi.fn().mockResolvedValue(options.pairedDevices ?? []),
       respondPairing: vi.fn().mockResolvedValue({ ok: true }),
       onDevices: vi.fn((cb) => (listeners.devices = cb)),
       onIcons: vi.fn((cb) => (listeners.icons = cb)),
       onDiscovered: vi.fn((cb) => (listeners.discovered = cb)),
       onPairingRequests: vi.fn((cb) => (listeners.pairRequests = cb)),
+      onPairedDevices: vi.fn((cb) => (listeners.pairedDevices = cb)),
       onError: vi.fn((cb) => (listeners.error = cb)),
       cast: vi.fn().mockResolvedValue(undefined),
       connect: vi.fn().mockResolvedValue(undefined),
       disconnect: vi.fn(),
     };
-    window.echo = { connection: api };
+    const scrcpyApi = {
+      getStatus: vi.fn().mockResolvedValue({ available: true, sessions: {}, adbDevices: [] }),
+      getAlwaysOnTop: vi.fn().mockResolvedValue(false),
+      onState: vi.fn((cb) => (listeners.scrcpyState = cb)),
+      listWirelessPairingDevices: vi.fn().mockResolvedValue({ ok: true, services: [] }),
+    };
+    const idleFlow = (patch = {}) => ({
+      status: 'idle',
+      mode: 'qr',
+      message: '',
+      error: '',
+      qrMatrix: [],
+      qrAddress: '',
+      deviceId: '',
+      deviceName: '',
+      retryMode: '',
+      retryLabel: '',
+      canSwitchToCode: true,
+      canSwitchToQr: false,
+      updatedAt: 0,
+      ...patch,
+    });
+    const flowApi = {
+      getState: vi.fn().mockResolvedValue(idleFlow()),
+      start: vi.fn().mockImplementation(async (options = {}) => {
+        const mode = options?.mode === 'code' ? 'code' : 'qr';
+        const flow = idleFlow(
+          mode === 'code'
+            ? { status: 'waiting-code', mode: 'code', message: '请输入配对码' }
+            : { status: 'waiting-qr', mode: 'qr', message: '正在生成配对二维码…' },
+        );
+        listeners.connectionFlow?.(flow);
+        return flow;
+      }),
+      submitCode: vi.fn().mockImplementation(async () => {
+        const flow = idleFlow({ status: 'preparing', mode: 'code', message: '正在准备手机端…' });
+        listeners.connectionFlow?.(flow);
+        return flow;
+      }),
+      retry: vi.fn().mockImplementation(async () => {
+        const flow = idleFlow({ status: 'waiting-qr', mode: 'qr', message: '正在生成配对二维码…' });
+        listeners.connectionFlow?.(flow);
+        return flow;
+      }),
+      cancel: vi.fn().mockResolvedValue(idleFlow()),
+      attach: vi.fn().mockImplementation(async () => listeners.__flow ?? idleFlow()),
+      onState: vi.fn((cb) => (listeners.connectionFlow = cb)),
+    };
+    window.echo = { connection: api, scrcpy: scrcpyApi, connectionFlow: flowApi };
     const Component = (await import(`../src/renderer/src/components/${componentName}.vue`)).default;
     await flushPromises();
     const wrapper = mount(Component, {
@@ -688,33 +817,159 @@ describe('连接手机与配对确认弹窗', () => {
     });
     await flushPromises();
     await nextTick();
-    return { wrapper, api, listeners };
+    return { wrapper, api, scrcpyApi, flowApi, idleFlow, listeners };
   }
 
-  it('连接手机弹窗只保留主路径：扫码、附近的手机，不再有手动 IP / 配对码 / 保活说明', async () => {
-    const { wrapper, api, listeners } = await mountDialog('AddDeviceModal', {
+  it('连接手机弹窗默认走无线调试扫码，可切换 6 位配对码并自动收起', async () => {
+    const { wrapper, scrcpyApi, flowApi, idleFlow, listeners } = await mountDialog(
+      'AddDeviceModal',
+      { props: { open: true } },
+    );
+    expect(flowApi.start).toHaveBeenCalledWith({ mode: 'qr' });
+    let text = document.body.textContent;
+    expect(text).toContain('连接手机');
+    expect(text).toContain('手机扫码配对无线调试');
+    expect(text).toContain('无法扫码？改用 6 位配对码');
+
+    listeners.connectionFlow(
+      idleFlow({
+        status: 'waiting-qr',
+        mode: 'qr',
+        qrMatrix: [
+          [1, 0, 1],
+          [0, 1, 0],
+          [1, 0, 1],
+        ],
+        message: '等待手机扫码…',
+      }),
+    );
+    await nextTick();
+    expect(document.querySelector('svg[aria-label="无线调试配对二维码"] path')).toBeTruthy();
+    expect(document.body.textContent).toContain('等待手机扫码');
+
+    document.querySelector('[data-use-code-connect]').click();
+    await flushPromises();
+    await nextTick();
+    expect(flowApi.start).toHaveBeenLastCalledWith({ mode: 'code' });
+    expect(scrcpyApi.listWirelessPairingDevices).toHaveBeenCalled();
+    expect(document.body.textContent).toContain('等待手机打开「使用配对码配对设备」');
+
+    scrcpyApi.listWirelessPairingDevices.mockResolvedValue({
+      ok: true,
+      services: [{ address: '192.168.1.20:37123', host: '192.168.1.20', name: 'adb-abc' }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await flushPromises();
+    await nextTick();
+    expect(document.body.textContent).toContain('已发现手机 192.168.1.20');
+
+    const input = document.querySelector('[data-pair-code]');
+    input.value = '654321';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    document.querySelector('[data-pair-submit]').click();
+    await flushPromises();
+    expect(flowApi.submitCode).toHaveBeenCalledWith('192.168.1.20:37123', '654321');
+    await nextTick();
+    expect(document.body.textContent).toContain('正在准备手机端');
+
+    listeners.connectionFlow(
+      idleFlow({ status: 'connected', mode: 'qr', message: '已连接 小米 17', deviceId: 'd1' }),
+    );
+    await nextTick();
+    expect(wrapper.emitted('close')).toBeTruthy();
+
+    wrapper.unmount();
+    document.body.innerHTML = '';
+  });
+
+  it('连接失败时展示统一错误与重试按钮，重试后恢复扫码', async () => {
+    const { wrapper, flowApi, idleFlow, listeners } = await mountDialog('AddDeviceModal', {
       props: { open: true },
     });
-    const text = document.body.textContent;
+    listeners.connectionFlow(
+      idleFlow({
+        status: 'error',
+        mode: 'qr',
+        error: '未找到内置 adb，请确认应用安装包完整',
+        retryMode: 'qr',
+        retryLabel: '重新生成二维码',
+        canSwitchToCode: true,
+      }),
+    );
+    await nextTick();
+    expect(document.body.textContent).toContain('未找到内置 adb，请确认应用安装包完整');
+    const retry = document.querySelector('[data-pair-retry]');
+    expect(retry).toBeTruthy();
+    expect(retry.textContent).toContain('重新生成二维码');
+    retry.click();
+    await flushPromises();
+    expect(flowApi.retry).toHaveBeenCalledTimes(1);
+    await nextTick();
+    expect(document.body.textContent).toContain('手机扫码配对无线调试');
 
-    expect(text).toContain('连接手机');
-    expect(text).toContain('手机扫码连接电脑');
-    expect(text).toContain('http://192.168.1.10:53623/');
+    wrapper.unmount();
+    document.body.innerHTML = '';
+  });
+
+  it('自动准备手机端阶段展示进度文案而不是二维码', async () => {
+    const { wrapper, idleFlow, listeners } = await mountDialog('AddDeviceModal', {
+      props: { open: true },
+    });
+    listeners.connectionFlow(
+      idleFlow({
+        status: 'installing',
+        mode: 'qr',
+        message: '正在安装 Echo 手机端…',
+      }),
+    );
+    await nextTick();
+    expect(document.querySelector('[data-connection-progress]')).toBeTruthy();
+    expect(document.body.textContent).toContain('正在安装 Echo 手机端…');
+    expect(document.querySelector('svg[aria-label="无线调试配对二维码"]')).toBeNull();
+
+    listeners.connectionFlow(
+      idleFlow({ status: 'launching', mode: 'qr', message: '正在打开手机端 Echo…' }),
+    );
+    await nextTick();
+    expect(document.body.textContent).toContain('正在打开手机端 Echo…');
+
+    wrapper.unmount();
+    document.body.innerHTML = '';
+  });
+
+  it('附近的手机直接展示在弹窗顶部，已配对手机显示已配对并支持连接后自动收起', async () => {
+    const { wrapper, api, idleFlow, listeners } = await mountDialog('AddDeviceModal', {
+      props: { open: true },
+      pairedDevices: [
+        { deviceId: 'd9', name: '小米 15', os: 'Android 17', address: '192.168.1.20' },
+      ],
+    });
+    listeners.connectionFlow(
+      idleFlow({
+        status: 'waiting-qr',
+        mode: 'qr',
+        qrMatrix: [
+          [1, 0],
+          [0, 1],
+        ],
+        message: '等待手机扫码…',
+      }),
+    );
+    await nextTick();
+    const text = document.body.textContent;
     expect(text).toContain('附近的手机');
     expect(text).toContain('正在搜索同一 Wi-Fi 下的手机');
-    expect(text).not.toContain('手动输入');
-    expect(text).not.toContain('配对码');
-    expect(text).not.toContain('后台保活');
+    expect(document.querySelector('[data-nearby-phones]')).toBeTruthy();
+    expect(document.querySelector('[data-use-app-connect]')).toBeNull();
 
-    // 发现手机后出现在列表，但扫码入口仍固定展示，不被折叠隐藏
     listeners.discovered([
       { id: 'd9', name: '小米 15', os: 'Android 17', host: '192.168.1.20', port: 53620 },
     ]);
     await nextTick();
     expect(document.body.textContent).toContain('小米 15');
-    expect(document.body.textContent).toContain('首次需确认');
-    expect(document.body.textContent).toContain('手机扫码连接电脑');
-    expect(document.body.querySelector('svg')).toBeTruthy();
+    expect(document.body.textContent).toContain('已配对');
+    expect(document.querySelector('svg[aria-label="无线调试配对二维码"]')).toBeTruthy();
     const connectButton = [...document.body.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === '连接',
     );
@@ -722,7 +977,6 @@ describe('连接手机与配对确认弹窗', () => {
     connectButton.click();
     await nextTick();
     expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
-    // 点击后先展示「等待确认…」，不立即关闭弹窗；失败时仍可留在弹窗重试
     expect(wrapper.emitted('close')).toBeFalsy();
     const connectingButton = [...document.body.querySelectorAll('button')].find((button) =>
       button.textContent.includes('等待确认…'),
@@ -730,7 +984,6 @@ describe('连接手机与配对确认弹窗', () => {
     expect(connectingButton).toBeTruthy();
     expect(connectingButton.disabled).toBe(true);
 
-    // 设备真正上线后才自动关闭弹窗
     listeners.devices([
       {
         id: 'd9',
@@ -756,6 +1009,7 @@ describe('连接手机与配对确认弹窗', () => {
     const { wrapper, api, listeners } = await mountDialog('AddDeviceModal', {
       props: { open: true },
     });
+    await nextTick();
     api.connect.mockResolvedValueOnce({
       ok: false,
       code: 'NO_PHONE_APP',

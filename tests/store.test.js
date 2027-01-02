@@ -322,34 +322,6 @@ describe('devices store 最近投屏重连与自动恢复', () => {
     expect(toasts.map((item) => item.message)).toContain('已重新连接 新名字，恢复投屏 1 个 App');
   });
 
-  it('历史网页连接页设备（via=web）：不主动连接，提示改用手机端 App', async () => {
-    const fake = createFakeConnection();
-    const { state, listeners, reconnect, api, toasts } = await loadStore(fake);
-
-    listeners.devices([
-      makeDevice('w1', { name: '浏览器手机', via: 'web', port: 0, casting: ['com.a'] }),
-    ]);
-    listeners.devices([]);
-    expect(state.recent[0].via).toBe('web');
-
-    reconnect(state.recent[0]);
-    expect(api.connect).not.toHaveBeenCalled();
-    expect(
-      toasts.map((item) => item.message).some((text) => text.includes('网页已不再支持投屏')),
-    ).toBe(true);
-
-    // 不再登记待恢复投屏：即使同 ID 设备重新出现也不会自动下发投屏
-    listeners.devices([
-      makeDevice('w1', {
-        name: '浏览器手机',
-        via: 'web',
-        port: 0,
-        apps: [{ id: 'com.a', name: '相机' }],
-      }),
-    ]);
-    expect(api.cast).not.toHaveBeenCalled();
-  });
-
   it('重连失败（connection:error）时清除「重连中」状态', async () => {
     const fake = createFakeConnection();
     const { state, listeners, reconnect } = await loadStore(fake);
@@ -534,6 +506,50 @@ describe('devices store 投屏操作', () => {
 
     disconnect({ id: 'd1' });
     expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+
+  it('电脑主动连接等待手机确认时超过 10 秒仍保持连接中，65 秒才超时提示', async () => {
+    const fake = createFakeConnection();
+    const { state, connectDiscovered, toasts } = await loadStore(fake);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    await connectDiscovered({ host: '192.168.1.50', port: 53620 });
+    expect(state.connecting['192.168.1.50']).toBe(true);
+
+    vi.advanceTimersByTime(15000);
+    expect(state.connecting['192.168.1.50']).toBe(true);
+    expect(toasts.some((item) => item.message.includes('超时'))).toBe(false);
+
+    vi.advanceTimersByTime(50000);
+    expect(state.connecting['192.168.1.50']).toBeUndefined();
+    expect(toasts.some((item) => item.message.includes('连接 192.168.1.50 超时'))).toBe(true);
+  });
+
+  it('主动重连等待手机确认同样留足 60 秒确认时间，不提前误报超时', async () => {
+    const fake = createFakeConnection();
+    const { state, listeners, reconnect, toasts } = await loadStore(fake);
+    listeners.devices([
+      makeDevice('d1', {
+        name: '手机 1',
+        address: '192.168.1.20',
+        apps: [{ id: 'com.a', name: '相机' }],
+        casting: ['com.a'],
+      }),
+    ]);
+    await flushPromises();
+    listeners.devices([]);
+    expect(state.recent[0]).toBeTruthy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    reconnect(state.recent[0]);
+    expect(state.reconnecting.d1).toBe(true);
+    vi.advanceTimersByTime(15000);
+    expect(state.reconnecting.d1).toBe(true);
+    expect(toasts.some((item) => item.message.includes('超时'))).toBe(false);
+
+    vi.advanceTimersByTime(50000);
+    expect(state.reconnecting.d1).toBeUndefined();
+    expect(toasts.some((item) => item.message.includes('重新连接 手机 1 超时'))).toBe(true);
   });
 
   it('加载已配对设备列表，撤销后更新列表并提示', async () => {

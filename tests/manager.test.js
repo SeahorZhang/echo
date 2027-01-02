@@ -40,8 +40,14 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  allowReconnectForHost,
   cancelDeviceCasting,
+  isDeviceReconnectBlocked,
   getPhoneApkInfo,
+  getPhoneConnectUrl,
+  grantDeviceTrust,
+  revokeDeviceTrust,
+  setAdbDisconnectHandler,
   setDeviceOnlineHandler,
   startConnection,
   stopConnection,
@@ -123,8 +129,8 @@ function helloPayload(id, overrides = {}) {
       ...overrides.device,
     },
     apps: overrides.apps ?? [
-      { id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' },
-      { id: 'com.b', name: '应用 B' },
+      { id: 'com.a', name: '应用 A', iconVersion: '1' },
+      { id: 'com.b', name: '应用 B', iconVersion: '1' },
     ],
     battery: overrides.battery ?? 88,
     charging: overrides.charging ?? false,
@@ -288,16 +294,16 @@ afterEach(async () => {
 });
 
 describe('TCP 入站会话', () => {
-  it('收到 hello 后回复 welcome，推送设备与图标并缓存', async () => {
+  it('收到 hello 后回复 welcome，按需请求图标并缓存', async () => {
     const client = createTcpClient(ports.tcp);
     const oversized = `data:image/png;base64,${'a'.repeat(256 * 1024)}`;
     client.send(
       helloPayload('inbound-1', {
         apps: [
-          { id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' },
-          { id: 'com.b', name: '应用 B', icon: 'http://example.com/icon.png' },
-          { id: 'com.c', name: '应用 C', icon: oversized },
-          { id: 'com.d', name: '应用 D' },
+          { id: 'com.a', name: '应用 A', iconVersion: '1' },
+          { id: 'com.b', name: '应用 B', iconVersion: '1' },
+          { id: 'com.c', name: '应用 C', iconVersion: '1' },
+          { id: 'com.d', name: '应用 D', iconVersion: '1' },
         ],
       }),
     );
@@ -341,6 +347,16 @@ describe('TCP 入站会话', () => {
       expect(app).not.toHaveProperty('icon');
     }
 
+    const request = await client.waitFor((message) => message.type === 'icon-request');
+    expect(request.apps.sort()).toEqual(['com.a', 'com.b', 'com.c', 'com.d']);
+    client.send({
+      type: 'icon-data',
+      icons: {
+        'com.a': 'data:image/png;base64,AAAA',
+        'com.b': 'http://example.com/icon.png',
+        'com.c': oversized,
+      },
+    });
     const icons = await waitFor(() => {
       const payload = lastPush('connection:icons');
       return payload?.deviceId === 'inbound-1' ? payload.icons : null;
@@ -368,7 +384,7 @@ describe('TCP 入站会话', () => {
       battery: 42,
       charging: true,
       resolution: '720 × 1600',
-      // 旧版手机上报的固定 / 估算值不再覆盖桌面端真实指标
+      // 手机上报的固定 / 估算值不再覆盖桌面端真实指标
       fps: 30,
       latency: '12 ms',
     };
@@ -450,8 +466,8 @@ describe('TCP 入站会话', () => {
     client.send({
       type: 'apps',
       apps: [
-        { id: 'com.b', name: '应用 B' },
-        { id: 'com.e', name: '应用 E', icon: 'data:image/png;base64,EEEE' },
+        { id: 'com.b', name: '应用 B', iconVersion: '1' },
+        { id: 'com.e', name: '应用 E', iconVersion: '1' },
       ],
     });
     await waitFor(() =>
@@ -462,6 +478,10 @@ describe('TCP 入站会话', () => {
     device = lastPush('connection:devices').find((item) => item.id === 'inbound-2');
     expect(device.apps.map((app) => app.id)).toEqual(['com.b', 'com.e']);
     expect(device.casting).toEqual([]);
+    await client.waitFor(
+      (message) => message.type === 'icon-request' && message.apps.includes('com.e'),
+    );
+    client.send({ type: 'icon-data', icons: { 'com.e': 'data:image/png;base64,EEEE' } });
     await waitFor(
       () => lastPush('connection:icons')?.icons?.['com.e'] === 'data:image/png;base64,EEEE',
     );
@@ -478,10 +498,17 @@ describe('TCP 入站会话', () => {
     second.send(
       helloPayload('dup-device', {
         device: { name: '新手机' },
-        apps: [{ id: 'com.new', name: '新应用', icon: 'data:image/png;base64,NNNN' }],
+        apps: [{ id: 'com.new', name: '新应用', iconVersion: '1' }],
       }),
     );
     await second.waitFor((message) => message.type === 'welcome');
+    await second.waitFor(
+      (message) => message.type === 'icon-request' && message.apps.includes('com.new'),
+    );
+    second.send({ type: 'icon-data', icons: { 'com.new': 'data:image/png;base64,NNNN' } });
+    await waitFor(
+      () => lastPush('connection:icons')?.icons?.['com.new'] === 'data:image/png;base64,NNNN',
+    );
     await first.closed();
 
     const devices = await waitFor(() => {
@@ -649,6 +676,42 @@ describe('首次配对确认与会话令牌鉴权', () => {
     await waitFor(() => invoke('pairing:list').length === 0);
   });
 
+  it('桌面端一次性信任只对自动拉起生效，手机带 manual=true 时必须电脑端确认', async () => {
+    harness.autoApprovePairings = false;
+    grantDeviceTrust({ address: '192.168.100.91', model: 'Trusted_Model' });
+
+    const launched = createTcpClient(ports.tcp);
+    launched.send(
+      helloPayload('trusted-launch-1', {
+        device: { name: '信任测试手机', model: 'Trusted_Model' },
+      }),
+    );
+    const welcome = await launched.waitFor((message) => message.type === 'welcome');
+    expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'trusted-launch-1'));
+    expect(
+      lastPush('connection:pair-requests')?.some((item) => item.deviceId === 'trusted-launch-1'),
+    ).toBeFalsy();
+
+    // 手机端用户手动发起连接：即使已有有效令牌，也必须弹电脑端确认
+    const manual = createTcpClient(ports.tcp);
+    manual.send(
+      helloPayload('trusted-launch-1', {
+        token: welcome.token,
+        manual: true,
+        device: { name: '信任测试手机', model: 'Trusted_Model' },
+      }),
+    );
+    await manual.waitFor((message) => message.type === 'pair-pending');
+    const request = await waitFor(() =>
+      lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'trusted-launch-1'),
+    );
+    invoke('pairing:respond', request.requestId, false);
+    launched.end();
+    manual.end();
+    await waitFor(() => invoke('pairing:list').length === 0);
+  });
+
   it('拒绝连接请求：回复 pair-rejected 并断开，设备不加入列表', async () => {
     harness.autoApprovePairings = false;
     const client = createTcpClient(ports.tcp);
@@ -728,14 +791,48 @@ describe('首次配对确认与会话令牌鉴权', () => {
     first.end();
   });
 
-  it('手机端主动断开：电脑端清理会话并抑制自动重连，手机手动重新连接需电脑端确认', async () => {
+  it('首次连接扫码重新连上已断开的手机时解除电脑端断开抑制', async () => {
+    const first = createTcpClient(ports.tcp);
+    first.send(helloPayload('allow-reconnect-1', { device: { name: '重新扫码手机' } }));
+    const welcome = await first.waitFor((message) => message.type === 'welcome');
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'allow-reconnect-1'));
+
+    invoke('devices:disconnect', 'allow-reconnect-1');
+    await first.waitFor((message) => message.type === 'disconnect');
+    await first.closed();
+    await waitFor(() => !invoke('devices:list').some((item) => item.id === 'allow-reconnect-1'));
+
+    expect(isDeviceReconnectBlocked({ id: 'allow-reconnect-1', address: '127.0.0.1' })).toBe(true);
+    expect(isDeviceReconnectBlocked({ id: 'other-device', address: '127.0.0.1' })).toBe(false);
+    allowReconnectForHost('127.0.0.1');
+    expect(isDeviceReconnectBlocked({ id: 'allow-reconnect-1', address: '127.0.0.1' })).toBe(false);
+    const again = createTcpClient(ports.tcp);
+    again.send(helloPayload('allow-reconnect-1', { token: welcome.token }));
+    const second = await again.waitFor((message) => message.type === 'welcome');
+    expect(second.token).toBe(welcome.token);
+    await waitFor(() => invoke('devices:list').some((item) => item.id === 'allow-reconnect-1'));
+
+    again.end();
+    first.end();
+  });
+
+  it('手机端主动断开：电脑端清理会话与 ADB 保活并抑制自动重连，手机手动重新连接需电脑端确认', async () => {
+    const adbDisconnected = vi.fn();
+    setAdbDisconnectHandler(adbDisconnected);
     const client = createTcpClient(ports.tcp);
-    client.send(helloPayload('phone-off-1', { device: { name: '手机端断开测试' } }));
+    client.send(
+      helloPayload('phone-off-1', {
+        device: { name: '手机端断开测试', model: 'Phone_Off_Model' },
+      }),
+    );
     const welcome = await client.waitFor((message) => message.type === 'welcome');
     await waitFor(() => invoke('devices:list').some((item) => item.id === 'phone-off-1'));
+    // App 在线时 ADB 设备不会进入设备列表，只保留在 adbList；断开时仍必须断开无线调试
+    syncAdbDevices([{ serial: 'adb-phone-off._adb-tls-connect._tcp', model: 'Phone_Off_Model' }]);
 
     client.send({ type: 'disconnect', source: 'phone', message: '手机端已断开连接' });
     await client.closed();
+    expect(adbDisconnected).toHaveBeenCalledWith('adb-phone-off._adb-tls-connect._tcp');
     await waitFor(() => !invoke('devices:list').some((item) => item.id === 'phone-off-1'));
 
     // 手机自动重连（即使携带有效令牌）被抑制，不弹确认框
@@ -768,6 +865,7 @@ describe('首次配对确认与会话令牌鉴权', () => {
     expect(again.token).toBe(welcome.token);
     await waitFor(() => invoke('devices:list').some((item) => item.id === 'phone-off-1'));
     harness.autoApprovePairings = true;
+    setAdbDisconnectHandler(() => {});
     manual.end();
   });
 
@@ -784,8 +882,9 @@ describe('首次配对确认与会话令牌鉴权', () => {
     const revoked = invoke('paired:revoke', 'paired-manage-1');
     expect(revoked.ok).toBe(true);
     expect(revoked.pairedDevices.some((item) => item.deviceId === 'paired-manage-1')).toBe(false);
-    // 当前会话收到 disconnect 并断开
-    await first.waitFor((message) => message.type === 'disconnect');
+    // 当前会话收到 disconnect（带 revoke 标记，手机端据此清除本地旧令牌）并断开
+    const revokeNotice = await first.waitFor((message) => message.type === 'disconnect');
+    expect(revokeNotice.revoke).toBe(true);
     await first.closed();
     await waitFor(() => !invoke('devices:list').some((item) => item.id === 'paired-manage-1'));
     // 持久化文件中令牌已移除
@@ -941,11 +1040,13 @@ describe('无线调试（ADB）混合连接', () => {
       const client = createTcpClient(ports.tcp);
       client.send(
         helloPayload('adb-1', {
-          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+          apps: [{ id: 'com.a', name: '应用 A', iconVersion: '1' }],
         }),
       );
       await client.waitFor((message) => message.type === 'welcome');
       await waitFor(() => lastPush('connection:devices')?.some((item) => item.id === 'adb-1'));
+      await client.waitFor((message) => message.type === 'icon-request');
+      client.send({ type: 'icon-data', icons: { 'com.a': 'data:image/png;base64,AAAA' } });
       await waitFor(() => lastPush('connection:icons')?.icons?.['com.a']);
 
       invoke('devices:cast', 'adb-1', 'com.a', true);
@@ -1024,7 +1125,7 @@ describe('无线调试（ADB）混合连接', () => {
       const first = createTcpClient(ports.tcp);
       first.send(
         helloPayload('adb-2', {
-          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+          apps: [{ id: 'com.a', name: '应用 A', iconVersion: '1' }],
         }),
       );
       const welcome = await first.waitFor((message) => message.type === 'welcome');
@@ -1047,7 +1148,7 @@ describe('无线调试（ADB）混合连接', () => {
       second.send(
         helloPayload('adb-2', {
           token: welcome.token,
-          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+          apps: [{ id: 'com.a', name: '应用 A', iconVersion: '1' }],
         }),
       );
       await second.waitFor((message) => message.type === 'welcome');
@@ -1094,11 +1195,13 @@ describe('无线调试（ADB）混合连接', () => {
       client.send(
         helloPayload('adb-3', {
           device: { name: 'Pixel 9' },
-          apps: [{ id: 'com.a', name: '应用 A', icon: 'data:image/png;base64,AAAA' }],
+          apps: [{ id: 'com.a', name: '应用 A', iconVersion: '1' }],
         }),
       );
       await client.waitFor((message) => message.type === 'welcome');
       await waitFor(() => lastPush('connection:devices')?.some((item) => item.id === 'adb-3'));
+      await client.waitFor((message) => message.type === 'icon-request');
+      client.send({ type: 'icon-data', icons: { 'com.a': 'data:image/png;base64,AAAA' } });
       await waitFor(() => lastPush('connection:icons')?.icons?.['com.a']);
 
       // Echo App 断开且此时 adb 未连接：设备移除，但设备档案与图标缓存已持久化
@@ -1130,88 +1233,259 @@ describe('无线调试（ADB）混合连接', () => {
     }
   });
 
-  it('更换 Android ID 后 ADB 按原始机型匹配，不把同一台手机的旧档案恢复成第二台设备', async () => {
+  it('首次无线调试直连且没有 Echo 会话的私网手机会自动出现在设备列表', async () => {
     try {
-      const legacy = createTcpClient(ports.tcp);
-      legacy.send(
-        helloPayload('legacy-model', {
-          device: { name: '2509FPN0BC', model: '2509FPN0BC' },
-        }),
-      );
-      await legacy.waitFor((message) => message.type === 'welcome');
-      await waitFor(() => invoke('devices:list').some((item) => item.id === 'legacy-model'));
-      legacy.end();
-      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'legacy-model'));
-
-      const current = createTcpClient(ports.tcp);
-      current.send(
-        helloPayload('stable-model', {
-          device: { name: '小米17 Pro Max', model: '2509FPN0BC' },
-        }),
-      );
-      await current.waitFor((message) => message.type === 'welcome');
-      await waitFor(() => invoke('devices:list').some((item) => item.id === 'stable-model'));
-
-      // 真实场景：无线调试 adb 序列号是 mDNS 名称，且 model 仍是认证型号 2509FPN0BC
-      syncAdbDevices([
-        { serial: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp', model: '2509FPN0BC' },
-      ]);
-      const devices = invoke('devices:list');
-      expect(devices).toHaveLength(1);
-      expect(devices[0]).toMatchObject({
-        id: 'stable-model',
-        name: '小米17 Pro Max',
-        via: 'app',
+      syncAdbDevices([{ serial: '192.168.77.77:44399', model: 'Xiaomi_17' }]);
+      await waitFor(() => invoke('devices:list').some((item) => item.address === '192.168.77.77'));
+      const device = invoke('devices:list').find((item) => item.address === '192.168.77.77');
+      expect(device).toMatchObject({
+        id: 'adb-192-168-77-77',
+        name: 'Xiaomi_17',
+        connection: 'wifi',
+        via: 'adb',
+        status: 'connected',
+        address: '192.168.77.77',
       });
-      expect(devices.some((item) => item.id === 'legacy-model')).toBe(false);
-      // 旧 ANDROID_ID 的配对档案同步清理，避免设置页出现重复已配对设备
-      expect(invoke('paired:list').some((item) => item.deviceId === 'legacy-model')).toBe(false);
-
-      syncAdbDevices([]);
-      current.end();
-      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'stable-model'));
+      expect(device.apps).toEqual([]);
+      expect(invoke('paired:list').some((item) => item.deviceId === 'adb-192-168-77-77')).toBe(
+        false,
+      );
     } finally {
       syncAdbDevices([]);
     }
   });
 
-  it('旧版手机未上报 model 时，同一在线地址的旧档案也不会被 ADB 恢复成第二台设备', async () => {
+  it('ADB 序列号为 mDNS 名称时用自动连接提供的 IP 建档，并可按机型自动信任手机端', async () => {
+    let client;
     try {
-      const legacy = createTcpClient(ports.tcp);
-      legacy.send(
-        helloPayload('legacy-display', {
-          device: { name: '2509FPN0BC', model: '2509FPN0BC' },
+      syncAdbDevices(
+        [{ serial: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp', model: '2509FPN0BC' }],
+        {
+          host: '192.168.88.88',
+          serial: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp',
+        },
+      );
+      await waitFor(() => invoke('devices:list').some((item) => item.address === '192.168.88.88'));
+      expect(invoke('devices:list').find((item) => item.address === '192.168.88.88')).toMatchObject(
+        {
+          id: 'adb-192-168-88-88',
+          via: 'adb',
+          name: '2509FPN0BC',
+        },
+      );
+
+      client = createTcpClient(ports.tcp);
+      client.send(
+        helloPayload('adb-mdns-trust', {
+          device: { address: '127.0.0.1', model: '2509FPN0BC', name: '小米17 Pro Max' },
         }),
       );
-      await legacy.waitFor((message) => message.type === 'welcome');
-      await waitFor(() => invoke('devices:list').some((item) => item.id === 'legacy-display'));
-      legacy.end();
-      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'legacy-display'));
+      const welcome = await client.waitFor((message) => message.type === 'welcome');
+      expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+      expect(lastPush('connection:pair-requests') ?? []).toEqual([]);
+    } finally {
+      client?.end();
+      syncAdbDevices([]);
+    }
+  });
 
-      // 当前安装的 0.2.7 只上报中文展示名，没有 model 字段
-      const current = createTcpClient(ports.tcp);
-      current.send(helloPayload('stable-display', { device: { name: '小米17 Pro Max' } }));
-      await current.waitFor((message) => message.type === 'welcome');
-      await waitFor(() => invoke('devices:list').some((item) => item.id === 'stable-display'));
-
+  it('ADB 序列号为 mDNS 名称（不含 IP）时，按机型匹配并自动信任手机端连接', async () => {
+    let client;
+    try {
       syncAdbDevices([
         { serial: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp', model: '2509FPN0BC' },
       ]);
-      const devices = invoke('devices:list');
-      expect(devices).toHaveLength(1);
-      expect(devices[0]).toMatchObject({
-        id: 'stable-display',
-        name: '小米17 Pro Max',
-        via: 'app',
-      });
-      expect(invoke('paired:list').some((item) => item.deviceId === 'legacy-display')).toBe(false);
-
-      syncAdbDevices([]);
-      current.end();
-      await waitFor(() => !invoke('devices:list').some((item) => item.id === 'stable-display'));
+      client = createTcpClient(ports.tcp);
+      client.send(
+        helloPayload('adb-mdns-trust-2', {
+          device: { address: '127.0.0.1', model: '2509FPN0BC', name: '小米17 Pro Max' },
+        }),
+      );
+      const welcome = await client.waitFor((message) => message.type === 'welcome');
+      expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+      expect(lastPush('connection:pair-requests') ?? []).toEqual([]);
+      await waitFor(() =>
+        invoke('devices:list').some((item) => item.id === 'adb-mdns-trust-2' && item.via === 'app'),
+      );
     } finally {
+      client?.end();
       syncAdbDevices([]);
     }
+  });
+
+  it('同一 IP 已通过 ADB 在线时，启动的 Echo 手机端自动信任连接，不再弹首次确认', async () => {
+    let client;
+    try {
+      syncAdbDevices([{ serial: '127.0.0.1:5561', model: 'Pixel_9' }]);
+      client = createTcpClient(ports.tcp);
+      client.send(helloPayload('adb-auto-trust', { device: { address: '127.0.0.1' } }));
+      const welcome = await client.waitFor((message) => message.type === 'welcome');
+      expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+      expect(lastPush('connection:pair-requests') ?? []).toEqual([]);
+      await waitFor(() =>
+        invoke('devices:list').some((item) => item.id === 'adb-auto-trust' && item.via === 'app'),
+      );
+    } finally {
+      client?.end();
+      syncAdbDevices([]);
+    }
+  });
+});
+
+describe('连接流程全链路回归', () => {
+  it('ADB 已在线时，手机手动点击连接仍弹电脑端确认；允许后才建立会话', async () => {
+    let client;
+    try {
+      syncAdbDevices([{ serial: '127.0.0.1:5562', model: 'Pixel_9' }]);
+      harness.autoApprovePairings = false;
+      client = createTcpClient(ports.tcp);
+      client.send(helloPayload('adb-manual', { manual: true, device: { name: '手动连接手机' } }));
+      await client.waitFor((message) => message.type === 'pair-pending');
+      const request = await waitFor(() =>
+        lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'adb-manual'),
+      );
+      expect(request.name).toBe('手动连接手机');
+      expect(invoke('devices:list').some((item) => item.id === 'adb-manual')).toBe(false);
+
+      expect(invoke('pairing:respond', request.requestId, true)).toMatchObject({
+        ok: true,
+        allowed: true,
+      });
+      const welcome = await client.waitFor((message) => message.type === 'welcome');
+      expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+      await waitFor(() =>
+        invoke('devices:list').some((item) => item.id === 'adb-manual' && item.via === 'app'),
+      );
+    } finally {
+      client?.end();
+      syncAdbDevices([]);
+      harness.autoApprovePairings = true;
+    }
+  });
+
+  it('同一设备已有待确认请求时，ADB 自动连接成功会关掉旧确认框并通知旧会话', async () => {
+    const oldClient = createTcpClient(ports.tcp);
+    const autoClient = createTcpClient(ports.tcp);
+    const before = harness.sent.length;
+    try {
+      syncAdbDevices([{ serial: '127.0.0.1:5562', model: 'Pixel_9' }]);
+      harness.autoApprovePairings = false;
+      oldClient.send(
+        helloPayload('adb-replace', {
+          manual: true,
+          device: { name: '小米 17 Pro Max', model: 'Pixel_9' },
+        }),
+      );
+      await oldClient.waitFor((message) => message.type === 'pair-pending');
+      await waitFor(() => invoke('pairing:list').length === 1);
+
+      autoClient.send(
+        helloPayload('adb-replace', {
+          manual: false,
+          device: { name: '小米 17 Pro Max', model: 'Pixel_9' },
+        }),
+      );
+      const welcome = await autoClient.waitFor((message) => message.type === 'welcome');
+      expect(welcome.token).toMatch(/^[a-f0-9]{48}$/);
+      expect(invoke('pairing:list')).toEqual([]);
+      const oldRejected = await oldClient.waitFor((message) => message.type === 'pair-rejected');
+      expect(oldRejected.message).toContain('其他连接');
+      await oldClient.closed();
+      await waitFor(() =>
+        invoke('devices:list').some((item) => item.id === 'adb-replace' && item.via === 'app'),
+      );
+      const pairRequestsPushes = harness.sent
+        .slice(before)
+        .filter((item) => item.channel === 'connection:pair-requests');
+      expect(pairRequestsPushes.at(-1)?.payload).toEqual([]);
+    } finally {
+      oldClient.end();
+      autoClient.end();
+      syncAdbDevices([]);
+      harness.autoApprovePairings = true;
+    }
+  });
+
+  it('多条首次配对请求按顺序排队：拒绝一条不影响另一条，允许后各自处理', async () => {
+    const first = createTcpClient(ports.tcp);
+    const second = createTcpClient(ports.tcp);
+    try {
+      harness.autoApprovePairings = false;
+      first.send(helloPayload('queue-1', { device: { name: '排队手机 1' } }));
+      second.send(helloPayload('queue-2', { device: { name: '排队手机 2' } }));
+      await waitFor(() => invoke('pairing:list').length === 2);
+      const queued = invoke('pairing:list');
+      const reqFirst = queued.find((item) => item.deviceId === 'queue-1');
+      const reqSecond = queued.find((item) => item.deviceId === 'queue-2');
+      expect(reqFirst).toBeTruthy();
+      expect(reqSecond).toBeTruthy();
+
+      expect(invoke('pairing:respond', reqFirst.requestId, false)).toMatchObject({
+        ok: true,
+        allowed: false,
+      });
+      const rejected = await first.waitFor((message) => message.type === 'pair-rejected');
+      expect(rejected.message).toContain('拒绝');
+      await first.closed();
+      expect(invoke('pairing:list').map((item) => item.deviceId)).toEqual(['queue-2']);
+      expect(invoke('devices:list').some((item) => item.id === 'queue-1')).toBe(false);
+
+      expect(invoke('pairing:respond', reqSecond.requestId, true)).toMatchObject({
+        ok: true,
+        allowed: true,
+      });
+      await second.waitFor((message) => message.type === 'welcome');
+      await waitFor(() => invoke('devices:list').some((item) => item.id === 'queue-2'));
+      expect(invoke('pairing:list')).toEqual([]);
+      expect(invoke('devices:list').some((item) => item.id === 'queue-1')).toBe(false);
+    } finally {
+      first.end();
+      second.end();
+      harness.autoApprovePairings = true;
+      await waitFor(() => invoke('pairing:list').length === 0).catch(() => {});
+    }
+  });
+
+  it('电脑主动连接时手机端直接关闭连接：只推送一次「未允许」错误，不残留连接状态', async () => {
+    const before = harness.sent.length;
+    let serverSocket = null;
+    const server = tls.createServer(
+      { key: tlsKey, cert: tlsCert, minVersion: 'TLSv1.2' },
+      (socket) => {
+        serverSocket = socket;
+        // 模拟手机端拒绝确认：不发送 hello，直接断开
+        socket.destroy();
+      },
+    );
+    server.on('tlsClientError', () => {});
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const result = await invoke('devices:connect', '127.0.0.1', server.address().port);
+      expect(result).toMatchObject({ ok: true });
+      const errorPayload = await waitFor(
+        () =>
+          harness.sent.slice(before).find((item) => item.channel === 'connection:error')?.payload,
+      );
+      expect(errorPayload).toContain('手机端未允许本次连接或连接已取消');
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const errors = harness.sent
+        .slice(before)
+        .filter((item) => item.channel === 'connection:error');
+      expect(errors).toHaveLength(1);
+      expect(invoke('devices:list')).toEqual([]);
+      expect(invoke('pairing:list')).toEqual([]);
+    } finally {
+      serverSocket?.destroy();
+      server.close();
+    }
+  });
+
+  it('ADB 拉起手机端使用的深链携带 auto=1，扫码链接不携带', () => {
+    const devUrl = getPhoneConnectUrl('com.echo.phone.dev');
+    const prodUrl = getPhoneConnectUrl('com.echo.phone');
+    expect(devUrl).toMatch(/^echoconnect-dev:\/\/connect\?host=.+&port=\d+&auto=1$/);
+    expect(prodUrl).toMatch(/^echoconnect:\/\/connect\?host=.+&port=\d+&auto=1$/);
+    expect(invoke('connection:get-info').qrText).not.toContain('auto=1');
   });
 });
 
@@ -1407,6 +1681,36 @@ describe('UDP 局域网发现', () => {
           id: 'udp-phone-1',
           name: 'UDP 手机',
           os: 'Android 16',
+          host: '127.0.0.1',
+          port: ports.phone,
+        }),
+      );
+    } finally {
+      sender.close();
+    }
+  });
+
+  it('手机广播误把发现 UDP 端口当作连接端口时回退默认手机端口', async () => {
+    const sender = dgram.createSocket('udp4');
+    const payload = Buffer.from(
+      JSON.stringify({
+        type: 'echo-phone',
+        id: 'udp-phone-bad-port',
+        name: '端口误报手机',
+        os: 'Android 17',
+        port: ports.udp,
+      }),
+      'utf8',
+    );
+    try {
+      await waitFor(() => {
+        sender.send(payload, ports.udp, '127.0.0.1');
+        return lastPush('connection:discovered')?.some((item) => item.id === 'udp-phone-bad-port');
+      }, 2000);
+      const discovered = lastPush('connection:discovered');
+      expect(discovered).toContainEqual(
+        expect.objectContaining({
+          id: 'udp-phone-bad-port',
           host: '127.0.0.1',
           port: ports.phone,
         }),

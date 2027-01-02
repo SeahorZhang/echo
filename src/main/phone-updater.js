@@ -37,7 +37,6 @@ export function evaluatePhoneUpdate(installed, apk) {
 export function createPhoneUpdater({
   getApkInfo,
   getInstalledAppInfo,
-  getRunningPackage = null,
   installApk,
   onUpdating = () => {},
   now = () => Date.now(),
@@ -45,31 +44,6 @@ export function createPhoneUpdater({
   log = console,
 } = {}) {
   const checks = new Map();
-  // 旧版手机端未上报 packageName 时，按正在运行的包名识别一次
-  const detectedPackages = new Map();
-
-  async function resolveConnectedPackage(device, serial) {
-    const reported = normalizePhonePackage(device?.packageName);
-    if (reported) {
-      return reported;
-    }
-    if (detectedPackages.has(serial)) {
-      return detectedPackages.get(serial);
-    }
-    if (typeof getRunningPackage !== 'function') {
-      return '';
-    }
-    let detected = '';
-    try {
-      detected = normalizePhonePackage(await getRunningPackage(serial));
-    } catch {
-      detected = '';
-    }
-    if (detected) {
-      detectedPackages.set(serial, detected);
-    }
-    return detected;
-  }
 
   async function update(device, serial, options = {}) {
     if (!device?.id || !serial) {
@@ -77,11 +51,11 @@ export function createPhoneUpdater({
     }
     // 自动通过 ADB 连上手机时（手机端 App 可能已卸载），允许直接安装缺失的手机端 App
     const installMissing = options?.installMissing === true;
-    const connectedPackage = await resolveConnectedPackage(device, serial);
+    const connectedPackage = normalizePhonePackage(device?.packageName);
     const apk = getApkInfo(connectedPackage || undefined);
     if (!apk?.path || !apk.version) {
       if (connectedPackage) {
-        log.warn?.(`[echo] 未找到与手机端 ${{connectedPackage}} 匹配的 APK，跳过更新`);
+        log.warn?.(`[echo] 未找到与手机端 ${{ connectedPackage }} 匹配的 APK，跳过更新`);
       }
       return { action: 'skipped' };
     }
@@ -90,10 +64,10 @@ export function createPhoneUpdater({
     const record = checks.get(key);
     const timestamp = now();
     if (record?.state === 'checking') {
-      return { action: 'checking' };
+      return { action: 'checking', packageName };
     }
     if (record?.state === 'updated') {
-      return { action: 'updated' };
+      return { action: 'updated', packageName };
     }
     if (
       record &&
@@ -117,11 +91,11 @@ export function createPhoneUpdater({
     const decision = evaluatePhoneUpdate(installed, apk);
     if (decision === 'missing' && !installMissing) {
       checks.set(key, { state: 'missing', at: now() });
-      return { action: 'missing' };
+      return { action: 'missing', packageName };
     }
     if (decision === 'updated') {
       checks.set(key, { state: 'updated', at: now() });
-      return { action: 'updated' };
+      return { action: 'updated', packageName };
     }
 
     onUpdating(device.id, true);
@@ -129,8 +103,7 @@ export function createPhoneUpdater({
       const result = await installApk(serial, apk.path, packageName);
       if (result?.ok) {
         checks.set(key, { state: 'updated', at: now() });
-        detectedPackages.delete(serial);
-        return { action: 'installed' };
+        return { action: 'installed', packageName };
       }
       checks.set(key, { state: 'failed', at: now() });
       log.warn?.(`[echo] ADB 更新手机 App 失败：${result?.error || '未知错误'}`);

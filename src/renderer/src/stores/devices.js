@@ -5,8 +5,12 @@ import { toast } from '../composables/useToast';
 // 主进程的连接服务（TLS 服务 + UDP 局域网发现）与 scrcpy 画面管理，经由 preload 暴露
 const connection = window.echo?.connection;
 const scrcpy = window.echo?.scrcpy;
+const connectionFlow = window.echo?.connectionFlow;
 const RECENT_STORAGE_KEY = 'echo.recent.v1';
 const PINNED_STORAGE_KEY = 'echo.pinnedApps.v1';
+// 电脑主动发起连接时，手机端确认弹窗最长等待 60 秒（与主进程 CONNECT_TIMEOUT_MS 对齐），
+// 界面「连接中 / 重连中」状态不能提前超时，否则用户还在手机上确认就被误报失败。
+const OUTBOUND_CONNECT_TIMEOUT_MS = 65 * 1000;
 
 function loadRecent() {
   try {
@@ -89,6 +93,7 @@ const state = reactive({
     appName: '',
     castingStarted: false,
     checking: false,
+    pairing: false,
     error: '',
   },
   // 已配对设备（本机保存的会话令牌）
@@ -97,6 +102,22 @@ const state = reactive({
   keyword: '',
   // 本机连接服务信息（host / 端口 / 二维码内容）
   info: null,
+  // 统一的手机连接流程状态（来自主进程 connection:flow）
+  connectionFlow: {
+    status: 'idle',
+    mode: '',
+    message: '',
+    error: '',
+    qrMatrix: [],
+    qrAddress: '',
+    deviceId: '',
+    deviceName: '',
+    retryMode: '',
+    retryLabel: '',
+    canSwitchToCode: false,
+    canSwitchToQr: false,
+    updatedAt: 0,
+  },
   // scrcpy 视频画面状态：available / error / 每个设备的会话（deviceId -> session）
   scrcpy: {
     available: null,
@@ -106,6 +127,7 @@ const state = reactive({
     adbVersion: '',
     adbDevices: [],
     adbAuto: { status: 'idle', host: '', address: '', message: '' },
+    pairQr: { status: 'idle', matrix: [], error: '', address: '' },
     sessions: {},
   },
 });
@@ -157,7 +179,7 @@ function needsWirelessDebugging(device) {
   return Boolean(
     device?.status === 'connected' &&
     device?.via !== 'adb' &&
-    auto?.status === 'failed' &&
+    (auto?.status === 'failed' || auto?.status === 'unauthorized') &&
     auto?.host &&
     auto.host === device.address,
   );
@@ -175,6 +197,7 @@ function openWirelessGuide(device, app = null, options = {}) {
     appName: app?.name ?? options.appName ?? '',
     castingStarted: Boolean(options.castingStarted),
     checking: false,
+    pairing: false,
     error: '',
   };
 }
@@ -189,6 +212,7 @@ function closeWirelessGuide() {
     appName: '',
     castingStarted: false,
     checking: false,
+    pairing: false,
     error: '',
   };
   // 引导打开前已下发投屏（如桌面快捷方式 / 启动失败的会话）：取消未成功的投屏，避免界面残留「正在投屏」
@@ -221,6 +245,7 @@ function finishWirelessGuide() {
     appName: '',
     castingStarted: false,
     checking: false,
+    pairing: false,
     error: '',
   };
   if (device && guide.appId && connection && !device.casting?.includes(guide.appId)) {
@@ -272,13 +297,61 @@ async function recheckWirelessDebugging() {
     state.wirelessGuide = {
       ...current,
       checking: false,
-      error: '仍未检测到可用的无线调试连接，请确认已打开「无线调试」开关、手机与电脑连接同一个 Wi-Fi，并在手机无线调试页确认已配对 Echo 或电脑',
+      error:
+        result?.error ||
+        '仍未检测到可用的无线调试连接，请确认已打开「无线调试」开关、手机与电脑连接同一个 Wi-Fi，并在手机无线调试页确认已配对 Echo 或电脑',
     };
   } catch {
     const current = state.wirelessGuide;
     if (current.open && `${current.deviceId}::${current.host}` === guideKey) {
       state.wirelessGuide = { ...current, checking: false, error: '检测无线调试失败，请重试' };
     }
+  }
+}
+
+async function pairWirelessDebugging(code) {
+  const guide = state.wirelessGuide;
+  if (!guide.open || guide.pairing || !scrcpy?.pairWirelessDebugging) {
+    return false;
+  }
+  const guideKey = `${guide.deviceId}::${guide.host}`;
+  state.wirelessGuide = { ...guide, pairing: true, error: '' };
+  try {
+    const device = state.devices.find((item) => item.id === guide.deviceId) ?? {
+      id: guide.deviceId,
+      name: '',
+      address: guide.host,
+    };
+    const result = await scrcpy.pairWirelessDebugging(device, code);
+    const current = state.wirelessGuide;
+    if (!current.open || `${current.deviceId}::${current.host}` !== guideKey) {
+      return Boolean(result?.ok);
+    }
+    if (result?.ok) {
+      state.wirelessGuide = { ...current, pairing: false, error: '' };
+      if (result.connected !== false) {
+        finishWirelessGuide();
+      } else {
+        state.wirelessGuide = {
+          ...current,
+          pairing: false,
+          error: result.error || '配对成功，请稍后点击「重新检测」',
+        };
+      }
+      return true;
+    }
+    state.wirelessGuide = {
+      ...current,
+      pairing: false,
+      error: result?.error || '配对失败，请检查手机上的 6 位配对码后重试',
+    };
+    return false;
+  } catch {
+    const current = state.wirelessGuide;
+    if (current.open && `${current.deviceId}::${current.host}` === guideKey) {
+      state.wirelessGuide = { ...current, pairing: false, error: '配对失败，请重试' };
+    }
+    return false;
   }
 }
 
@@ -325,7 +398,7 @@ function markConnecting(host, name) {
         clearConnecting(host);
         toast(`连接 ${name || host} 超时，请确认手机端 App 已打开后重试`);
       }
-    }, 10000),
+    }, OUTBOUND_CONNECT_TIMEOUT_MS),
   );
 }
 
@@ -343,7 +416,7 @@ function markReconnecting(key, name) {
         reconnectTimers.delete(key);
         toast(`重新连接 ${name} 超时，请确认手机端 App 已打开`);
       }
-    }, 8000),
+    }, OUTBOUND_CONNECT_TIMEOUT_MS),
   );
 }
 
@@ -512,6 +585,20 @@ if (connection) {
     clearAllConnecting();
     const message = typeof payload === 'string' ? payload : payload?.message;
     toast(message ?? '连接服务异常');
+  });
+}
+
+if (connectionFlow) {
+  connectionFlow
+    .getState?.()
+    .then((flow) => {
+      if (flow) {
+        state.connectionFlow = flow;
+      }
+    })
+    .catch(() => {});
+  connectionFlow.onState?.((flow) => {
+    state.connectionFlow = flow ?? state.connectionFlow;
   });
 }
 
@@ -931,11 +1018,6 @@ function reconnect(item) {
     return;
   }
   const appIds = (item.apps ?? []).map((app) => app.id);
-  // 兼容历史版本中通过网页连接页（via=web）接入的最近投屏记录：网页已不再支持投屏，需改用手机端 App
-  if (item.via === 'web') {
-    toast(`网页已不再支持投屏，请在 ${item.name} 安装 Echo 手机端 App 后重新连接`);
-    return;
-  }
   // ADB 混合在线设备：Echo App 断开后由无线调试维持，需确认 adb 连接仍在
   if (item.via === 'adb') {
     toast(`请确认 ${item.name} 已开启无线调试并在电脑端保持 ADB 连接`);
@@ -966,6 +1048,93 @@ function reconnect(item) {
     });
 }
 
+// —— 统一手机连接流程（无线调试扫码 / 配对码 → 安装启动手机端 → App 通道连接） ——
+async function startConnectionFlow(options = {}) {
+  if (!connectionFlow?.start) {
+    return { status: 'error', error: '当前环境不支持连接手机' };
+  }
+  try {
+    const flow = await connectionFlow.start(options);
+    if (flow) {
+      state.connectionFlow = flow;
+    }
+    return flow;
+  } catch {
+    return { status: 'error', error: '启动连接失败，请重试' };
+  }
+}
+
+async function startCodeConnectionFlow() {
+  return startConnectionFlow({ mode: 'code' });
+}
+
+async function submitConnectionCode(address, code) {
+  if (!connectionFlow?.submitCode) {
+    return { status: 'error', error: '当前环境不支持无线调试配对' };
+  }
+  try {
+    const flow = await connectionFlow.submitCode(address, code);
+    if (flow) {
+      state.connectionFlow = flow;
+    }
+    return flow;
+  } catch {
+    return { status: 'error', error: '配对失败，请重试' };
+  }
+}
+
+async function retryConnectionFlow() {
+  if (!connectionFlow?.retry) {
+    return state.connectionFlow;
+  }
+  try {
+    const flow = await connectionFlow.retry();
+    if (flow) {
+      state.connectionFlow = flow;
+    }
+    return flow;
+  } catch {
+    return state.connectionFlow;
+  }
+}
+
+async function cancelConnectionFlow() {
+  if (!connectionFlow?.cancel) {
+    return;
+  }
+  try {
+    await connectionFlow.cancel();
+  } catch {
+    // 关闭弹窗时取消失败不影响界面
+  }
+}
+
+async function attachConnectionFlow() {
+  if (!connectionFlow?.attach) {
+    return state.connectionFlow;
+  }
+  try {
+    const flow = await connectionFlow.attach();
+    if (flow) {
+      state.connectionFlow = flow;
+    }
+    return flow;
+  } catch {
+    return state.connectionFlow;
+  }
+}
+
+async function listWirelessPairingDevices() {
+  if (!scrcpy?.listWirelessPairingDevices) {
+    return { ok: false, services: [] };
+  }
+  try {
+    return (await scrcpy.listWirelessPairingDevices()) ?? { ok: false, services: [] };
+  } catch {
+    return { ok: false, services: [] };
+  }
+}
+
 export function useDevices() {
   return {
     state,
@@ -978,6 +1147,14 @@ export function useDevices() {
     openWirelessGuide,
     closeWirelessGuide,
     recheckWirelessDebugging,
+    pairWirelessDebugging,
+    startConnectionFlow,
+    startCodeConnectionFlow,
+    submitConnectionCode,
+    retryConnectionFlow,
+    cancelConnectionFlow,
+    attachConnectionFlow,
+    listWirelessPairingDevices,
     selectDevice,
     manageApp,
     toggleApp,

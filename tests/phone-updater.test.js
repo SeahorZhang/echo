@@ -183,9 +183,7 @@ describe('phone-updater', () => {
 
   it('按手机端实际上报的包名选择对应变体 APK，而不是桌面端默认变体', async () => {
     const prodApk = { ...APK, path: '/tmp/EchoPhone-0.2.9.apk', flavor: 'prod' };
-    const getApkInfo = vi.fn((packageName) =>
-      packageName === 'com.echo.phone' ? prodApk : APK,
-    );
+    const getApkInfo = vi.fn((packageName) => (packageName === 'com.echo.phone' ? prodApk : APK));
     const getInstalledAppInfo = vi.fn().mockResolvedValue({
       version: '0.2.8',
       updatedAt: APK.mtimeMs - 1000,
@@ -201,30 +199,6 @@ describe('phone-updater', () => {
     expect(result.action).toBe('installed');
     expect(getApkInfo).toHaveBeenCalledWith('com.echo.phone');
     expect(getInstalledAppInfo).toHaveBeenCalledWith('serial-1', 'com.echo.phone');
-    expect(installApk).toHaveBeenCalledWith('serial-1', prodApk.path, 'com.echo.phone');
-  });
-
-  it('旧版手机端未上报包名时按正在运行的进程识别包名再更新', async () => {
-    const prodApk = { ...APK, path: '/tmp/EchoPhone-prod.apk', flavor: 'prod' };
-    const getApkInfo = vi.fn((packageName) =>
-      packageName === 'com.echo.phone' ? prodApk : APK,
-    );
-    const getRunningPackage = vi.fn().mockResolvedValue('com.echo.phone');
-    const getInstalledAppInfo = vi.fn().mockResolvedValue({
-      version: '0.2.8',
-      updatedAt: APK.mtimeMs - 1000,
-    });
-    const installApk = vi.fn().mockResolvedValue({ ok: true });
-    const updater = createPhoneUpdater({
-      getApkInfo,
-      getInstalledAppInfo,
-      getRunningPackage,
-      installApk,
-    });
-
-    const result = await updater.update(device(), 'serial-1');
-    expect(result.action).toBe('installed');
-    expect(getRunningPackage).toHaveBeenCalledWith('serial-1');
     expect(installApk).toHaveBeenCalledWith('serial-1', prodApk.path, 'com.echo.phone');
   });
 

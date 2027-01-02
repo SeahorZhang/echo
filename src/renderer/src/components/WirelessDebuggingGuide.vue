@@ -10,13 +10,27 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui';
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useDevices } from '../stores/devices';
 
-const { state, closeWirelessGuide, recheckWirelessDebugging } = useDevices();
+const {
+  state,
+  closeWirelessGuide,
+  recheckWirelessDebugging,
+  pairWirelessDebugging,
+} = useDevices();
 
 const visible = ref(false);
 const displayedGuide = ref({ ...state.wirelessGuide });
+const pairingCode = ref('');
+const unauthorized = computed(() => {
+  const auto = state.scrcpy?.adbAuto;
+  return Boolean(
+    auto?.status === 'unauthorized' &&
+    auto.host &&
+    auto.host === (displayedGuide.value.host || state.wirelessGuide.host),
+  );
+});
 
 watch(
   () => state.wirelessGuide,
@@ -26,10 +40,20 @@ watch(
       visible.value = true;
     } else {
       visible.value = false;
+      pairingCode.value = '';
     }
   },
   { immediate: true, flush: 'sync' },
 );
+
+const pairingCodeReady = computed(() => /^\d{6}$/.test(pairingCode.value.trim()));
+
+function submitPairingCode() {
+  if (!pairingCodeReady.value || displayedGuide.value.pairing) {
+    return;
+  }
+  pairWirelessDebugging(pairingCode.value.trim());
+}
 </script>
 
 <template>
@@ -72,10 +96,14 @@ watch(
                 </span>
                 <div class="min-w-0">
                   <DialogTitle class="text-base font-semibold tracking-tight">
-                    连接手机无线调试
+                    {{ unauthorized ? '重新授权无线调试' : '连接手机无线调试' }}
                   </DialogTitle>
                   <DialogDescription class="mt-0.5 text-xs leading-relaxed text-muted">
-                    手机已连接 Echo，但电脑尚未通过无线调试（ADB）连接手机
+                    {{
+                      unauthorized
+                        ? '手机已开启无线调试，这台电脑需要重新配对授权一次'
+                        : '手机已连接 Echo，但电脑尚未通过无线调试（ADB）连接手机'
+                    }}
                   </DialogDescription>
                 </div>
               </div>
@@ -87,7 +115,57 @@ watch(
             </div>
 
             <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-4">
-              <ol class="grid gap-2.5">
+              <p
+                v-if="unauthorized"
+                data-wireless-unauthorized
+                class="mb-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300"
+              >
+                手机已开启无线调试，但这台电脑之前的无线调试授权已失效。请在手机「无线调试 →
+                已配对的设备」中删除旧的 Echo / 电脑记录，再点击「使用配对码配对设备」，输入手机弹窗中显示的
+                6 位配对码即可重新授权（仅需这一次）。
+              </p>
+              <div
+                v-if="unauthorized"
+                data-wireless-pair-form
+                class="mb-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-3"
+              >
+                <p class="text-[11px] font-medium text-[#16181d] dark:text-[#e8ecf3]">
+                  重新授权这台电脑
+                </p>
+                <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
+                  保持手机上的配对弹窗打开，输入手机显示的 6 位配对码，配对地址会自动发现。
+                </p>
+                <div class="mt-2 flex items-center gap-2">
+                  <input
+                    v-model="pairingCode"
+                    data-wireless-pair-code
+                    type="text"
+                    inputmode="numeric"
+                    maxlength="6"
+                    autocomplete="one-time-code"
+                    placeholder="6 位配对码"
+                    class="h-8 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs tracking-[0.2em] outline-none placeholder:tracking-normal placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
+                    :disabled="displayedGuide.pairing"
+                    @input="pairingCode = pairingCode.replace(/\D/g, '').slice(0, 6)"
+                    @keydown.enter.prevent="submitPairingCode"
+                  />
+                  <button
+                    type="button"
+                    data-wireless-pair-submit
+                    class="btn-primary h-8 shrink-0 px-3 text-[11px]"
+                    :disabled="!pairingCodeReady || displayedGuide.pairing"
+                    @click="submitPairingCode"
+                  >
+                    <Icon
+                      v-if="displayedGuide.pairing"
+                      icon="lucide:loader-circle"
+                      class="h-3.5 w-3.5 animate-spin"
+                    />
+                    {{ displayedGuide.pairing ? '正在配对…' : '配对并连接' }}
+                  </button>
+                </div>
+              </div>
+              <ol v-if="!unauthorized" class="grid gap-2.5">
                 <li
                   class="flex items-start gap-2.5 rounded-xl border border-line bg-canvas/60 px-3.5 py-3"
                 >
@@ -128,6 +206,7 @@ watch(
               </ol>
 
               <p
+                v-if="!unauthorized"
                 class="mt-3 rounded-xl border border-line px-3.5 py-2.5 text-[11px] leading-relaxed text-muted"
               >
                 其他品牌手机：通常在「设置 → 关于手机 /

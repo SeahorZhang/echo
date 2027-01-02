@@ -74,6 +74,12 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).not.toContain('秒后重连');
     expect(java).toContain('连接电脑');
     expect(java).toContain('confirmDesktopConnection');
+    // 电脑端通过 ADB 自动拉起的深链带 auto=1：手机端不标记为手动重连，桌面端按已授权 ADB 自动信任；
+    // 电脑端撤销配对时带 revoke=true，手机端同步清除本地旧令牌
+    expect(java).toContain('uri.getQueryParameter("auto")');
+    expect(java).toContain('manualReconnect = !autoConnect');
+    expect(java).toContain('message.optBoolean("revoke", false)');
+    expect(java).toContain('clearSessionToken()');
     expect(java).not.toContain('pairingCode');
     expect(java).not.toContain('pairingInput');
     expect(java).not.toContain('手动输入');

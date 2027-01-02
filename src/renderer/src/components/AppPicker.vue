@@ -65,6 +65,18 @@ const visibleApps = computed(() => {
 
 const isCasting = (device, app) => device.casting?.includes(app.id);
 
+const adbHintText = computed(() => {
+  const auto = state.scrcpy?.adbAuto;
+  if (
+    auto?.status === 'unauthorized' &&
+    auto.host &&
+    auto.host === props.device?.address
+  ) {
+    return '手机已开启无线调试，但这台电脑尚未获得授权，请在手机「无线调试」中重新配对';
+  }
+  return '投屏与管理操作依赖无线调试（ADB），当前尚未检测到可用的无线调试连接';
+});
+
 function actionKey(app, action) {
   return `${props.device?.id ?? ''}::${app.id}::${action}`;
 }
@@ -209,7 +221,7 @@ const confirmButtonText = computed(() => {
     >
       <span class="flex min-w-0 items-center gap-2">
         <Icon icon="lucide:triangle-alert" class="h-3.5 w-3.5 shrink-0" />
-        投屏与管理操作依赖无线调试（ADB），当前尚未检测到可用的无线调试连接
+        {{ adbHintText }}
       </span>
       <button
         type="button"

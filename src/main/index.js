@@ -5,14 +5,20 @@ import path from 'node:path';
 import iconPath from '../../src/assets/img/icon.png?asset';
 import devIconPath from '../../src/assets/img/icon-dev.png?asset';
 import {
+  allowReconnectForHost,
   cancelDeviceCasting,
   castDeviceApp,
   connectToPhone,
   getIconsMap,
   getPhoneApkInfo,
+  getPhoneConnectUrl,
+  grantDeviceTrust,
+  isDeviceReconnectBlocked,
   listDevices,
+  revokeDeviceTrust,
   setAdbDisconnectHandler,
   setCastChangeHandler,
+  setDeviceDisconnectHandler,
   setDevicesChangeHandler,
   setDeviceOnlineHandler,
   setDevicePhoneAppUpdating,
@@ -21,6 +27,7 @@ import {
   stopConnection,
   syncAdbDevices,
 } from './connection/manager';
+import { createConnectionFlowController } from './connection/flow-controller';
 import {
   createScrcpyManager,
   getScrcpyFrameHeight,
@@ -672,23 +679,39 @@ const lastScrcpyFps = new Map();
 const activeScrcpySessions = new Map();
 // ADB 自动更新手机 App 的调度器在 scrcpy 管理器创建后初始化
 let phoneUpdater = null;
-function triggerPhoneUpdate(device, serial, options = {}) {
-  if (!phoneUpdater || !device?.id || !serial) {
-    return;
+let connectionFlow = null;
+
+function launchTrustedPhoneApp(device, serial, packageName) {
+  if (!serial || !packageName) {
+    return Promise.resolve({ ok: false, error: '缺少手机端包名' });
   }
-  phoneUpdater.update(device, serial, options).catch(() => {
-    // 更新调度内部已按 APK 指纹去重并在失败后冷却重试
-  });
+  const target = { address: device?.address ?? '', model: device?.model ?? '' };
+  grantDeviceTrust(target);
+  return scrcpy
+    .launchPhoneApp(serial, packageName, getPhoneConnectUrl(packageName))
+    .catch((error) => ({ ok: false, error: error?.message || String(error) }))
+    .then((result) => {
+      if (!result?.ok) {
+        revokeDeviceTrust(target);
+      }
+      return result;
+    });
 }
 
-// 自动通过 ADB 连上手机（例如手机端 App 被卸载但无线调试仍在）：检测并补装当前桌面端配套的手机 App
-function triggerAdbOnlyPhoneUpdates() {
-  for (const device of listDevices()) {
-    if (device?.via !== 'adb' || device.status !== 'connected' || !device.adbSerial) {
-      continue;
-    }
-    triggerPhoneUpdate(device, device.adbSerial, { installMissing: true });
+function triggerPhoneUpdate(device, serial, { autoLaunch = false, ...options } = {}) {
+  if (!phoneUpdater || !device?.id || !serial) {
+    return Promise.resolve({ action: 'skipped' });
   }
+  return phoneUpdater
+    .update(device, serial, options)
+    .catch(() => ({ action: 'failed' }))
+    .then(async (result) => {
+      // 手机端已装入新 APK 后旧进程会被系统结束：如需保持连接，由这里按可信拉住流程重新拉起
+      if (autoLaunch && result?.action === 'installed' && result.packageName) {
+        await launchTrustedPhoneApp(device, serial, result.packageName);
+      }
+      return result;
+    });
 }
 
 function syncClosedScrcpySessions(state) {
@@ -802,14 +825,17 @@ function broadcastScrcpyState(state) {
   }
   // 把当前 adb 无线调试设备列表同步给连接服务：Echo App 断开后由 ADB 维持设备在线
   try {
-    syncAdbDevices(state.adbDevices);
+    syncAdbDevices(state.adbDevices, {
+      host: state.adbAuto?.host ?? '',
+      serial: state.adbAuto?.address ?? '',
+    });
   } catch {
     // 同步失败不影响 scrcpy 状态推送
   }
   try {
-    triggerAdbOnlyPhoneUpdates();
+    connectionFlow?.handleScrcpyState(state);
   } catch {
-    // ADB 设备补装手机端 App 失败不影响 scrcpy 状态推送
+    // 连接流程同步失败不影响 scrcpy 状态推送
   }
   try {
     syncScrcpyFps(state);
@@ -847,10 +873,42 @@ const scrcpy = createScrcpyManager({
 phoneUpdater = createPhoneUpdater({
   getApkInfo: (packageName) => getPhoneApkInfo(packageName),
   getInstalledAppInfo: (serial, packageName) => scrcpy.getInstalledAppInfo(serial, packageName),
-  getRunningPackage: (serial) => scrcpy.getRunningPhonePackage(serial),
   installApk: (serial, apkPath, packageName) => scrcpy.installApk(serial, apkPath, packageName),
   onUpdating: (deviceId, updating) => setDevicePhoneAppUpdating(deviceId, updating),
 });
+
+connectionFlow = createConnectionFlowController({
+  scrcpy,
+  listDevices,
+  syncAdbDevices,
+  updatePhone: (device, serial, options) => triggerPhoneUpdate(device, serial, options),
+  launchPhoneApp: (serial, packageName, url) => scrcpy.launchPhoneApp(serial, packageName, url),
+  getConnectUrl: (packageName) => getPhoneConnectUrl(packageName),
+  grantDeviceTrust,
+  revokeDeviceTrust,
+  allowReconnectForHost,
+  isReconnectBlocked: isDeviceReconnectBlocked,
+  notify: (channel, payload) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    }
+  },
+});
+
+function registerConnectionFlowIpc() {
+  ipcMain.handle('connection-flow:get-state', () => connectionFlow?.getState() ?? null);
+  ipcMain.handle('connection-flow:start', (_event, options) =>
+    connectionFlow?.start(options ?? {}),
+  );
+  ipcMain.handle('connection-flow:submit-code', (_event, address, code) =>
+    connectionFlow?.submitCode(address, code),
+  );
+  ipcMain.handle('connection-flow:retry', () => connectionFlow?.retry());
+  ipcMain.handle('connection-flow:cancel', () => connectionFlow?.stop());
+  ipcMain.handle('connection-flow:attach', () => connectionFlow?.attach());
+}
 
 function registerScrcpyIpc() {
   ipcMain.handle('scrcpy:get-status', () => scrcpy.getStatus());
@@ -872,6 +930,24 @@ function registerScrcpyIpc() {
     }
     return { ok: false, error: result?.error || '未检测到无线调试' };
   });
+  ipcMain.handle('scrcpy:pair-wireless-debugging', (_event, device, code) => {
+    const deviceId = String(device?.id ?? '');
+    const current = listDevices().find((item) => item.id === deviceId);
+    const target = current ?? {
+      id: deviceId,
+      name: String(device?.name ?? ''),
+      address: String(device?.address ?? ''),
+    };
+    if (!target.address) {
+      return { ok: false, error: '缺少手机 IP' };
+    }
+    const result = scrcpy.pairWireless(target, code);
+    if (result?.ok && result.connected) {
+      triggerPhoneUpdate(target, result.address, { autoLaunch: true });
+    }
+    return result;
+  });
+  ipcMain.handle('scrcpy:list-wireless-pairing', () => scrcpy.listPairingServices());
   ipcMain.handle('scrcpy:start', (_event, device, appId, appName, appIcon) => {
     const safeDevice = {
       id: String(device?.id ?? ''),
@@ -1327,6 +1403,7 @@ if (!gotSingleInstanceLock) {
     createWindow();
     initAutoUpdater();
     registerScrcpyIpc();
+    registerConnectionFlowIpc();
     registerStorageIpc();
     ipcMain.handle('desktop:send-app', async (event, payload) => {
       const meta = normalizeShortcutMeta({
@@ -1395,12 +1472,15 @@ if (!gotSingleInstanceLock) {
     });
     setDevicesChangeHandler((devices) => flushPendingDesktopCasts(devices));
     setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
+    setDeviceDisconnectHandler((device) => connectionFlow?.cancelAutoBringUp(device));
     // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
     setDeviceOnlineHandler((device) => {
+      // 首次连接流程正在收尾时由流程控制器完成拉起；这里再触发一次更新会重复拉起手机端
+      const completedOnboarding = connectionFlow?.handleDeviceOnline(device) === true;
       const result = scrcpy.autoConnect(device);
-      if (result?.ok && result.address && device?.id) {
+      if (!completedOnboarding && result?.ok && result.address && device?.id) {
         // updater 按 APK 指纹去重：持续触发可在保持连接期间发现新构建的 APK 并自动安装
-        triggerPhoneUpdate(device, result.address);
+        triggerPhoneUpdate(device, result.address, { autoLaunch: true });
       }
       return result;
     });
@@ -1422,11 +1502,7 @@ if (!gotSingleInstanceLock) {
           // 轮询失败不影响后续重试
         })
         .finally(() => {
-          try {
-            triggerAdbOnlyPhoneUpdates();
-          } catch {
-            // ADB 设备补装手机端 App 失败不影响后续轮询
-          }
+          // 刷新推送会自动进入连接流程控制器，无需在此重复拉起
         });
     }, 10000);
     adbPollTimer.unref?.();
@@ -1452,7 +1528,9 @@ if (!gotSingleInstanceLock) {
     setCastChangeHandler(null);
     setDevicesChangeHandler(null);
     setAdbDisconnectHandler(null);
+    setDeviceDisconnectHandler(null);
     setDeviceOnlineHandler(null);
+    connectionFlow?.stop();
     scrcpy.stopAll();
     stopConnection();
   });

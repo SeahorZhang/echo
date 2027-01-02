@@ -18,9 +18,16 @@ import {
   parseFpsFromLine,
   isFirstFrameLine,
   parseMdnsServiceForHost,
+  parseMdnsPairingServiceForHost,
+  parseMdnsPairingServices,
+  parseAdbQrMatrix,
+  parsePairedHostFromOutput,
+  parseMdnsConnectServiceForSerial,
   parseScrcpyVersion,
   isAppWindowVisible,
   scrcpySessionKey,
+  isWirelessAdbSerial,
+  pickPreferredAdbDevice,
 } from '../src/main/scrcpy';
 
 const ADB_DEVICES_OUTPUT = `List of devices attached
@@ -123,6 +130,44 @@ describe('scrcpy 参数与 adb 解析', () => {
       { serial: '192.168.1.20:5555', model: 'Pixel_9' },
       { serial: 'emulator-5554', model: 'sdk_gphone64_arm64' },
     ]);
+  });
+
+  it('多 ADB 设备时优先无线调试设备，纯模拟器不作为连接目标', () => {
+    expect(isWirelessAdbSerial('192.168.1.20:5555')).toBe(true);
+    expect(isWirelessAdbSerial('adb-af3d7abd-Zvci5V._adb-tls-connect._tcp')).toBe(true);
+    expect(isWirelessAdbSerial('emulator-5554')).toBe(false);
+    expect(isWirelessAdbSerial('R58M12345')).toBe(false);
+
+    expect(
+      pickPreferredAdbDevice([
+        { serial: 'emulator-5554', model: 'sdk_gphone64_arm64' },
+        { serial: 'R58M12345', model: 'Pixel_9' },
+        { serial: '192.168.1.20:5555', model: 'Pixel_9' },
+      ]),
+    ).toEqual({ serial: '192.168.1.20:5555', model: 'Pixel_9' });
+    expect(
+      pickPreferredAdbDevice([
+        { serial: 'emulator-5554', model: 'sdk_gphone64_arm64' },
+        { serial: 'R58M12345', model: 'Pixel_9' },
+      ]),
+    ).toEqual({ serial: 'R58M12345', model: 'Pixel_9' });
+    expect(pickPreferredAdbDevice([{ serial: 'emulator-5554' }])).toBeNull();
+    expect(pickPreferredAdbDevice([])).toBeNull();
+  });
+
+  it('刷新时即使模拟器排在前面，也把无线调试设备作为当前连接目标', () => {
+    const { manager } = createManager({
+      adbOutput:
+        'List of devices attached\n' +
+        'emulator-5554 device product:sdk model:sdk_gphone64_arm64 device:emu64xa transport_id:1\n' +
+        '192.168.1.30:5555 device product:pixel model:Pixel_9 device:pixel transport_id:2\n',
+    });
+    const status = manager.refresh();
+    expect(status.adbAuto).toMatchObject({
+      status: 'connected',
+      host: '192.168.1.30',
+      address: '192.168.1.30:5555',
+    });
   });
 
   it('解析手机已安装 App 的 versionName 与更新时间', () => {
@@ -397,6 +442,19 @@ describe('scrcpy 管理器', () => {
     });
   });
 
+  it('扫码配对无法启动 adb 时进入错误状态，供弹窗展示原因和刷新重试', () => {
+    const { manager } = createManager({ env: { PATH: '' } });
+    manager.refresh();
+    const result = manager.startPairingQr();
+    expect(result.ok).toBe(false);
+    expect(result.error).toBeTruthy();
+    expect(manager.getStatus().pairQr).toMatchObject({
+      status: 'error',
+      matrix: [],
+    });
+    expect(manager.getStatus().pairQr.error).toBeTruthy();
+  });
+
   it('为每个投屏 App 创建独立虚拟屏幕窗口，取消投屏只关闭对应窗口', () => {
     const children = [makeFakeChild(), makeFakeChild()];
     const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
@@ -621,6 +679,9 @@ describe('scrcpy 管理器', () => {
       if (args[0] === '-s' && args[3] === 'monkey') {
         return makeCommandChild('Events injected: 1\n');
       }
+      if (args[0] === '-s' && args[2] === 'shell' && args[3] === 'am' && args.includes('VIEW')) {
+        return makeCommandChild('Starting: Intent { act=android.intent.action.VIEW }\n');
+      }
       return makeCommandChild('', 1);
     });
     const manager = createScrcpyManager({
@@ -650,6 +711,22 @@ describe('scrcpy 管理器', () => {
       ),
     ).toBe(true);
     expect(asyncCalls.some((args) => args.includes('com.echo.phone.MainActivity'))).toBe(false);
+
+    const deepOk = await manager.installApk('192.168.1.20:5555', apkPath, 'com.echo.phone.dev', {
+      launchUrl: 'echoconnect-dev://connect?host=192.168.1.10&port=53621',
+    });
+    expect(deepOk).toEqual({ ok: true });
+    // adb shell 会由手机端 shell 再次解析参数：URL 必须带单引号，否则 & 会把 port / auto 参数截断，
+    // 导致手机端误以为是手动连接并在电脑端再次弹出确认框
+    expect(
+      asyncCalls.some(
+        (args) =>
+          args.includes('am') &&
+          args.includes('android.intent.action.VIEW') &&
+          args.includes("'echoconnect-dev://connect?host=192.168.1.10&port=53621'") &&
+          args.includes('com.echo.phone.dev'),
+      ),
+    ).toBe(true);
 
     installOk = false;
     const failed = await manager.installApk('192.168.1.20:5555', apkPath, 'com.echo.phone.dev');
@@ -752,6 +829,9 @@ describe('scrcpy 管理器', () => {
         devicesOutput = 'List of devices attached\n';
         return { status: 0, stdout: `disconnected ${args[1]}`, stderr: '' };
       }
+      if (args[0] === 'kill-server' || args[0] === 'start-server') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
       if (args[0] === 'devices') {
         return { status: 0, stdout: devicesOutput, stderr: '' };
       }
@@ -792,6 +872,21 @@ describe('scrcpy 管理器', () => {
     const disconnected = manager.disconnect('192.168.1.20:37000');
     expect(disconnected.ok).toBe(true);
     expect(manager.getStatus().adbDevices).toEqual([]);
+    const restartCalls = spawnSync.mock.calls.filter((call) =>
+      ['kill-server', 'start-server'].includes(call[1]?.[0]),
+    );
+    const startOff = restartCalls.filter((call) => call[1][0] === 'start-server').at(-1);
+    expect(startOff?.[2]?.env).toMatchObject({
+      ADB_MDNS_AUTO_CONNECT: '0',
+      ANDROID_ADB_SERVER_PORT: '5038',
+    });
+
+    // 用户重新发起连接时恢复 mDNS 自动连接，否则 adb 无法自动发现已配对手机
+    expect(manager.connect('192.168.1.20:37000').ok).toBe(true);
+    const startOn = spawnSync.mock.calls.filter((call) => call[1]?.[0] === 'start-server').at(-1);
+    expect(startOn?.[2]?.env).toMatchObject({
+      ADB_MDNS_AUTO_CONNECT: 'adb-tls-connect',
+    });
 
     // 参数校验与失败提示
     expect(manager.pair('', '').ok).toBe(false);
@@ -854,7 +949,73 @@ describe('scrcpy 管理器', () => {
     expect(onChange).toHaveBeenCalled();
   });
 
-  it('自动连接在 mDNS 无结果时回退 5555 端口，失败时静默并节流重试', () => {
+  it('自动发现手机配对服务并用 6 位配对码完成一次性重新授权', () => {
+    expect(
+      parseMdnsPairingServiceForHost(
+        'List of discovered mdns services\nadb-abc._adb-tls-pairing._tcp\t192.168.1.30:37123\n',
+        '192.168.1.30',
+      ),
+    ).toBe('192.168.1.30:37123');
+
+    let devicesOutput = 'List of devices attached\n';
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'mdns') {
+        const isPaired = devicesOutput.includes('192.168.1.30:44399');
+        return {
+          status: 0,
+          stdout: `List of discovered mdns services\nadb-abc._adb-tls-pairing._tcp\t192.168.1.30:37123\nadb-abc._adb-tls-connect._tcp\t192.168.1.30:44399\n${isPaired ? '' : ''}`,
+          stderr: '',
+        };
+      }
+      if (args[0] === 'pair') {
+        expect(args[1]).toBe('192.168.1.30:37123');
+        expect(args[2]).toBe('654321');
+        return { status: 0, stdout: 'Successfully paired to 192.168.1.30:44399', stderr: '' };
+      }
+      if (args[0] === 'connect' && args[1] === '192.168.1.30:44399') {
+        devicesOutput =
+          'List of devices attached\n192.168.1.30:44399\tdevice product:pixel model:Xiaomi_17 device:pixel transport_id:1\n';
+        return { status: 0, stdout: 'connected to 192.168.1.30:44399', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: devicesOutput, stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+    const invalid = manager.pairWireless({ id: 'd4', address: '192.168.1.30' }, '123');
+    expect(invalid.ok).toBe(false);
+    expect(invalid.error).toContain('6 位配对码');
+
+    const result = manager.pairWireless({ id: 'd4', address: '192.168.1.30' }, '654321');
+    expect(result).toMatchObject({
+      ok: true,
+      connected: true,
+      address: '192.168.1.30:44399',
+    });
+    expect(manager.getStatus().adbAuto).toMatchObject({
+      status: 'connected',
+      host: '192.168.1.30',
+    });
+    expect(manager.getStatus().adbDevices).toEqual([
+      { serial: '192.168.1.30:44399', model: 'Xiaomi_17' },
+    ]);
+  });
+
+  it('自动连接在 mDNS 无结果时失败、静默并节流重试', () => {
     const spawnSync = vi.fn((_file, args) => {
       if (args.includes('--version')) {
         return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
@@ -885,11 +1046,7 @@ describe('scrcpy 管理器', () => {
 
     const first = manager.autoConnect(device);
     expect(first.ok).toBe(false);
-    expect(spawnSync).toHaveBeenCalledWith(
-      process.execPath,
-      ['connect', '192.168.1.21:5555'],
-      expect.anything(),
-    );
+    expect(spawnSync.mock.calls.some(([, args]) => args?.[0] === 'connect')).toBe(false);
     expect(manager.getStatus().adbAuto.status).toBe('failed');
 
     // 15 秒节流窗口内不重复尝试
@@ -902,6 +1059,316 @@ describe('scrcpy 管理器', () => {
     const forced = manager.autoConnect(device, { force: true });
     expect(forced.ok).toBe(false);
     expect(spawnSync.mock.calls.length).toBeGreaterThan(callsBefore);
+  });
+
+  it('解析所有待配对 mDNS 服务与 adb pair --qr 二维码矩阵', () => {
+    const services = parseMdnsPairingServices(
+      'List of discovered mdns services\n' +
+        'adb-abc._adb-tls-pairing._tcp\t192.168.1.30:37123\n' +
+        'adb-abc._adb-tls-pairing._tcp\t192.168.1.30:37123\n' +
+        'adb-def._adb-tls-connect._tcp\t192.168.1.31:44399\n',
+    );
+    expect(services).toEqual([
+      { name: 'adb-abc', host: '192.168.1.30', address: '192.168.1.30:37123' },
+    ]);
+    expect(
+      parsePairedHostFromOutput('Successfully paired to 192.168.1.30:44399 [guid=adb-abc]'),
+    ).toBe('192.168.1.30');
+    expect(parsePairedHostFromOutput('failed')).toBe('');
+
+    const qrOutput = [
+      'Waiting for device to scan QR code...',
+      '\x1b[30m█▀█ █\x1b[0m',
+      '\x1b[30m▄▀▄ ▄\x1b[0m',
+      '',
+    ].join('\n');
+    expect(parseAdbQrMatrix(qrOutput)).toEqual([
+      [0, 0, 0, 1, 0],
+      [0, 1, 0, 1, 0],
+      [1, 0, 1, 1, 1],
+      [0, 1, 0, 1, 0],
+    ]);
+  });
+
+  it('扫码配对成功后自动连接手机并更新配对状态', async () => {
+    let connected = false;
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'mdns') {
+        return {
+          status: 0,
+          stdout: `List of discovered mdns services\nadb-abc._adb-tls-connect._tcp\t192.168.1.30:44399\n`,
+          stderr: '',
+        };
+      }
+      if (args[0] === 'connect' && args[1] === '192.168.1.30:44399') {
+        connected = true;
+        return { status: 0, stdout: 'connected to 192.168.1.30:44399', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return {
+          status: 0,
+          stdout: connected
+            ? 'List of devices attached\n192.168.1.30:44399\tdevice product:pixel model:Xiaomi_17 device:pixel transport_id:1\n'
+            : 'List of devices attached\n',
+          stderr: '',
+        };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const qrChild = makeFakeChild();
+    const onChange = vi.fn();
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => qrChild),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange,
+    });
+    manager.refresh();
+    expect(manager.startPairingQr()).toEqual({ ok: true });
+    qrChild.stdout.write('Scan QR code to pair device:\n█▀█ █\n▄▀▄ ▄\n');
+    expect(manager.getStatus().pairQr).toMatchObject({ status: 'waiting' });
+    expect(manager.getStatus().pairQr.matrix.length).toBe(4);
+
+    qrChild.stdout.write('Successfully paired to 192.168.1.30:44399 [guid=adb-abc]\n');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(qrChild.kill).toHaveBeenCalled();
+    expect(manager.getStatus().pairQr).toMatchObject({
+      status: 'connected',
+      address: '192.168.1.30:44399',
+    });
+    expect(manager.getStatus().adbAuto).toMatchObject({
+      status: 'connected',
+      host: '192.168.1.30',
+    });
+  });
+
+  it('首次 6 位配对码直连：配对后自动连接手机，无需先连 Echo App', async () => {
+    let devicesOutput = 'List of devices attached\n';
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'mdns') {
+        return {
+          status: 0,
+          stdout:
+            'List of discovered mdns services\n' +
+            'adb-abc._adb-tls-pairing._tcp\t192.168.1.30:37123\n' +
+            'adb-abc._adb-tls-connect._tcp\t192.168.1.30:44399\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'pair') {
+        expect(args).toEqual(['pair', '192.168.1.30:37123', '654321']);
+        return { status: 0, stdout: 'Successfully paired to 192.168.1.30:44399', stderr: '' };
+      }
+      if (args[0] === 'connect' && args[1] === '192.168.1.30:44399') {
+        devicesOutput =
+          'List of devices attached\n192.168.1.30:44399\tdevice product:pixel model:Xiaomi_17 device:pixel transport_id:1\n';
+        return { status: 0, stdout: 'connected to 192.168.1.30:44399', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: devicesOutput, stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+    expect(manager.listPairingServices().services).toEqual([
+      { name: 'adb-abc', host: '192.168.1.30', address: '192.168.1.30:37123' },
+    ]);
+    const badCode = await manager.pairWirelessAddress('192.168.1.30:37123', '123');
+    expect(badCode.ok).toBe(false);
+    expect(badCode.error).toContain('6 位配对码');
+
+    const result = await manager.pairWirelessAddress('192.168.1.30:37123', '654321');
+    expect(result).toMatchObject({
+      ok: true,
+      connected: true,
+      host: '192.168.1.30',
+      address: '192.168.1.30:44399',
+    });
+  });
+
+  it('按 ADB mDNS 序列号解析手机 IP，并忽略移动数据网卡地址', () => {
+    expect(
+      parseMdnsConnectServiceForSerial(
+        'List of discovered mdns services\n' +
+          'adb-af3d7abd-Zvci5V _adb-tls-connect._tcp 192.168.100.91:44399\n',
+        'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp',
+      ),
+    ).toBe('192.168.100.91');
+    expect(
+      parseMdnsConnectServiceForSerial(
+        'adb-other _adb-tls-connect._tcp 192.168.100.92:44399\n',
+        'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp',
+      ),
+    ).toBe('');
+  });
+
+  it('打开扫码配对时即使无线调试已连接，也不自动采纳，仍展示二维码等待扫码', () => {
+    const qrChild = makeFakeChild();
+    const spawn = vi.fn(() => qrChild);
+    const spawnSync = vi.fn((_file, args) => {
+      if (args[0] === 'kill-server' || args[0] === 'start-server') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return {
+          status: 0,
+          stdout:
+            'List of devices attached\nadb-af3d7abd-Zvci5V._adb-tls-connect._tcp device product:popsicle model:2509FPN0BC device:popsicle transport_id:1\n',
+          stderr: '',
+        };
+      }
+      if (args.includes('ip') && args.includes('route')) {
+        return {
+          status: 0,
+          stdout:
+            '10.68.223.160/30 dev rmnet_data3 proto kernel scope link src 10.68.223.161\n' +
+            '192.168.100.0/24 dev wlan0 proto kernel scope link src 192.168.100.91\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'mdns') {
+        return { status: 0, stdout: 'List of discovered mdns services\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const manager = createScrcpyManager({
+      spawn,
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    const result = manager.startPairingQr();
+    expect(result).toEqual({ ok: true });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(manager.getStatus().pairQr.status).toBe('starting');
+    // 打开弹窗必须关闭 adb mDNS 自动连接，避免手机在后台自动连回无线调试
+    const startOff = spawnSync.mock.calls.filter((call) => call[1]?.[0] === 'start-server').at(-1);
+    expect(startOff?.[2]?.env).toMatchObject({ ADB_MDNS_AUTO_CONNECT: '0' });
+    qrChild.stdout.write('Scan QR code to pair device:\n█▀█ █\n▄▀▄ ▄\n');
+    expect(manager.getStatus().pairQr.status).toBe('waiting');
+    expect(manager.getStatus().pairQr.matrix.length).toBe(4);
+  });
+
+  it('扫码后手机先经 mDNS 建立 ADB 连接时轮询自动采纳，不等待 pair 进程输出成功文案', async () => {
+    let devicesOutput = 'List of devices attached\n';
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: devicesOutput, stderr: '' };
+      }
+      if (args.includes('ip') && args.includes('route')) {
+        return {
+          status: 0,
+          stdout: '192.168.100.0/24 dev wlan0 proto kernel scope link src 192.168.100.91\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'mdns') {
+        return { status: 0, stdout: 'List of discovered mdns services\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const qrChild = makeFakeChild();
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => qrChild),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+    expect(manager.startPairingQr()).toEqual({ ok: true });
+    expect(manager.getStatus().pairQr.status).toBe('starting');
+    devicesOutput =
+      'List of devices attached\nadb-af3d7abd-Zvci5V._adb-tls-connect._tcp device product:popsicle model:2509FPN0BC device:popsicle transport_id:1\n';
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(qrChild.kill).toHaveBeenCalled();
+    expect(manager.getStatus()).toMatchObject({
+      pairQr: {
+        status: 'connected',
+        address: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp',
+      },
+      adbAuto: {
+        status: 'connected',
+        host: '192.168.100.91',
+        address: 'adb-af3d7abd-Zvci5V._adb-tls-connect._tcp',
+      },
+    });
+  });
+
+  it('mDNS 发现无线调试服务但连接被拒绝时标记为未授权，提示重新配对', () => {
+    const spawnSync = vi.fn((_file, args) => {
+      if (args.includes('--version')) {
+        return { status: 0, stdout: 'scrcpy 4.0', stderr: '' };
+      }
+      if (args[0] === 'version') {
+        return { status: 0, stdout: 'Android Debug Bridge version 1.0.41', stderr: '' };
+      }
+      if (args[0] === 'mdns') {
+        return {
+          status: 0,
+          stdout:
+            'List of discovered mdns services\nadb-abc._adb-tls-connect._tcp\t192.168.1.22:44399\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'connect') {
+        return { status: 0, stdout: `failed to connect to ${args[1]}`, stderr: '' };
+      }
+      if (args[0] === 'devices') {
+        return { status: 0, stdout: 'List of devices attached\n', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: '' };
+    });
+    const manager = createScrcpyManager({
+      spawn: vi.fn(() => makeFakeChild()),
+      spawnSync,
+      env: FAKE_ENV,
+      platform: 'freebsd',
+      onChange: vi.fn(),
+    });
+    manager.refresh();
+    const result = manager.autoConnect({ id: 'd3', name: 'Xiaomi', address: '192.168.1.22' });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('尚未获得授权');
+    expect(result.error).toContain('重新配对');
+    expect(manager.getStatus().adbAuto).toMatchObject({
+      status: 'unauthorized',
+      host: '192.168.1.22',
+      message: '手机无线调试未授权这台电脑，需要重新配对一次',
+    });
   });
 
   it('已存在匹配的 adb 设备时自动连接直接标记已连接，不再执行 mdns / connect', () => {

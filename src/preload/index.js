@@ -93,6 +93,20 @@ contextBridge.exposeInMainWorld('echo', {
       return () => ipcRenderer.removeListener('connection:error', listener);
     },
   },
+  // 统一的手机连接流程：界面只订阅 connectionFlow 状态，不直接拼接触发器
+  connectionFlow: {
+    getState: () => ipcRenderer.invoke('connection-flow:get-state'),
+    start: (options) => ipcRenderer.invoke('connection-flow:start', options ?? {}),
+    submitCode: (address, code) => ipcRenderer.invoke('connection-flow:submit-code', address, code),
+    retry: () => ipcRenderer.invoke('connection-flow:retry'),
+    cancel: () => ipcRenderer.invoke('connection-flow:cancel'),
+    attach: () => ipcRenderer.invoke('connection-flow:attach'),
+    onState: (callback) => {
+      const listener = (_event, flow) => callback(flow);
+      ipcRenderer.on('connection:flow', listener);
+      return () => ipcRenderer.removeListener('connection:flow', listener);
+    },
+  },
   // 手机存储管理：浏览 / 文件操作 / 分块传输
   storage: {
     list: (deviceId, remotePath) => ipcRenderer.invoke('storage:list', deviceId, remotePath ?? ''),
@@ -123,6 +137,9 @@ contextBridge.exposeInMainWorld('echo', {
     refresh: () => ipcRenderer.invoke('scrcpy:refresh'),
     checkWirelessDebugging: (device) =>
       ipcRenderer.invoke('scrcpy:check-wireless-debugging', device),
+    pairWirelessDebugging: (device, code) =>
+      ipcRenderer.invoke('scrcpy:pair-wireless-debugging', device, code),
+    listWirelessPairingDevices: () => ipcRenderer.invoke('scrcpy:list-wireless-pairing'),
     start: (device, appId, appName, appIcon) =>
       ipcRenderer.invoke('scrcpy:start', device, appId, appName, appIcon),
     stop: (deviceId, appId) => ipcRenderer.invoke('scrcpy:stop', deviceId, appId),

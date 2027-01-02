@@ -360,10 +360,13 @@ public class MainActivity extends Activity {
         if (port <= 0 || port > 65535) {
             port = DESKTOP_TCP_PORT;
         }
-        // 扫码是用户主动连接：清除暂停重连标记，并把本次连接标记为手动重连
+        // auto=1 表示电脑端通过 ADB 安装 / 拉起手机端触发的自动连接：
+        // 桌面端会按已授权的无线调试设备自动信任，不需要再弹「允许这台手机连接？」确认框；
+        // 扫码 / 用户主动打开网页唤起 App 没有 auto 标记，仍算手动重连，电脑端必须确认。
+        boolean autoConnect = "1".equals(uri.getQueryParameter("auto"));
         pairRejected = false;
         desktopDisconnected = false;
-        manualReconnect = true;
+        manualReconnect = !autoConnect;
         connectTo(host.trim(), port, false);
     }
 
@@ -2366,6 +2369,10 @@ public class MainActivity extends Activity {
             });
         } else if ("disconnect".equals(type)) {
             // 电脑端用户主动断开：等待用户点击「连接电脑」或在电脑端重新连接
+            if (message.optBoolean("revoke", false)) {
+                // 电脑端已撤销配对：同步清除本地旧令牌，下次连接必须重新确认
+                clearSessionToken();
+            }
             desktopDisconnected = true;
             pairRejected = false;
             connected = false;
@@ -2759,16 +2766,28 @@ public class MainActivity extends Activity {
         pairRejected = false;
         manualReconnect = false;
         cancelPendingReconnect();
+        final JSONObject message = new JSONObject();
         try {
-            JSONObject message = new JSONObject();
             message.put("type", "disconnect");
             message.put("source", "phone");
             message.put("message", "手机端已断开连接");
-            send(message);
         } catch (Exception ignored) {
         }
-        closeSocket();
-        postStatus("已断开连接，点击「连接电脑」可重新连接");
+        // 按钮回调运行在主线程：Android 禁止在主线程做网络读写，直接 send 会抛
+        // NetworkOnMainThreadException 被吞掉，导致电脑端收不到断开消息、仍显示已连接。
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                send(message);
+                // 确保断开消息已写入并刷新后再关闭连接，让电脑端先处理 disconnect 消息
+                try {
+                    Thread.sleep(30);
+                } catch (InterruptedException ignored) {
+                }
+                closeSocket();
+                postStatus("已断开连接，点击「连接电脑」可重新连接");
+            }
+        }).start();
     }
 
     /** 状态圆点：已连接为绿色，需要用户处理为琥珀色，搜索 / 等待中为灰色 */
