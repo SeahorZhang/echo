@@ -515,6 +515,7 @@ describe('AppPicker 应用管理', () => {
     await nextTick();
     expect(document.querySelector('[data-confirm-manage]')).not.toBeNull();
 
+    expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull();
     const cancelButton = [...document.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === '取消',
     );

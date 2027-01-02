@@ -428,13 +428,10 @@ const confirmButtonText = computed(() => {
           </DialogOverlay>
         </AnimatePresence>
         <AnimatePresence :on-exit-complete="clearConfirm">
-          <DialogContent
-            v-if="confirmVisible"
-            key="confirm-dialog"
-            force-mount
-            class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none"
-          >
+          <DialogContent v-if="confirmVisible" key="confirm-dialog" force-mount as-child>
             <motion.div
+              data-confirm-dialog
+              class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none"
               :initial="{ opacity: 0, scale: 0.96, y: 10 }"
               :animate="{ opacity: 1, scale: 1, y: 0 }"
               :exit="{ opacity: 0, scale: 0.96, y: 8 }"
