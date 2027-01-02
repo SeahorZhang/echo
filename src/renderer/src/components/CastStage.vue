@@ -51,9 +51,6 @@ const runningSessions = computed(() =>
 const startingSessions = computed(() =>
   deviceSessions.value.filter((session) => session.status === 'starting'),
 );
-const errorSession = computed(
-  () => deviceSessions.value.find((session) => session.status === 'error') ?? null,
-);
 const scrcpyActive = computed(
   () => startingSessions.value.length > 0 || runningSessions.value.length > 0,
 );
@@ -197,13 +194,6 @@ const castingApps = computed(() =>
         >
           <Icon icon="lucide:loader-circle" class="h-3 w-3 animate-spin" />
           打开中…
-        </span>
-        <span
-          v-else-if="errorSession"
-          class="max-w-44 truncate text-amber-600 dark:text-amber-400"
-          :title="errorSession.error || 'scrcpy 启动失败'"
-        >
-          {{ errorSession.error || 'scrcpy 启动失败' }}
         </span>
         <span
           v-else-if="state.scrcpy?.available === false"

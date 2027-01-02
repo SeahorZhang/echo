@@ -3,7 +3,7 @@ import { reactive } from 'vue';
 const toasts = reactive([]);
 let seed = 0;
 
-export function toast(message) {
+export function toast(message, duration = 2400) {
   seed += 1;
   const id = seed;
   toasts.push({ id, message });
@@ -12,7 +12,7 @@ export function toast(message) {
     if (index >= 0) {
       toasts.splice(index, 1);
     }
-  }, 2400);
+  }, duration);
 }
 
 export function useToast() {

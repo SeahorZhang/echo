@@ -106,6 +106,23 @@ const reconnectTimers = new Map();
 // 主动连接超时定时器：host -> timer
 const connectingTimers = new Map();
 
+// 已提示过的 scrcpy 会话错误签名，避免同一次错误随状态刷新重复弹出
+const announcedScrcpyErrors = new Set();
+
+function notifyScrcpyErrors(sessions) {
+  for (const [key, session] of Object.entries(sessions ?? {})) {
+    if (session?.status !== 'error' || !session.error) {
+      continue;
+    }
+    const signature = `${key}|${session.startedAt ?? ''}|${session.error}`;
+    if (announcedScrcpyErrors.has(signature)) {
+      continue;
+    }
+    announcedScrcpyErrors.add(signature);
+    toast(session.error, 5000);
+  }
+}
+
 function clearReconnecting(key) {
   if (!key || !(key in state.reconnecting)) {
     return;
@@ -359,6 +376,7 @@ if (scrcpy) {
   scrcpy.onState?.((status) => {
     if (status) {
       state.scrcpy = { ...state.scrcpy, ...status };
+      notifyScrcpyErrors(status.sessions);
     }
   });
 }
