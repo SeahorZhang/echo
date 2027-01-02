@@ -16,6 +16,7 @@ import {
   parseInstalledAppVersion,
   parseAdbVersion,
   parseFpsFromLine,
+  isFirstFrameLine,
   parseMdnsServiceForHost,
   parseScrcpyVersion,
   isAppWindowVisible,
@@ -239,6 +240,8 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(parseFpsFromLine('INFO: [fps_counter] 60 fps')).toBe(60);
     expect(parseFpsFromLine('45 fps (+3 frames skipped)')).toBe(45);
     expect(parseFpsFromLine('no fps info')).toBeNull();
+    expect(isFirstFrameLine('INFO: ECHO_FIRST_FRAME')).toBe(true);
+    expect(isFirstFrameLine('INFO: Starting app')).toBe(false);
     expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
     // 默认不置顶：不传 --always-on-top；开启置顶后才传
     expect(
@@ -897,5 +900,19 @@ describe('scrcpy 真实编码帧率解析', () => {
     // 跳过帧时同样解析真实帧率
     children[0].stderr.write('INFO: 48 fps (+2 frames skipped)\n');
     expect(manager.getStatus().sessions['d1::com.a'].fps).toBe(48);
+  });
+
+  it('从服务端 ECHO_FIRST_FRAME 日志标记首帧到达', () => {
+    const child = makeFakeChild();
+    const spawn = vi.fn(() => child);
+    const { manager } = createManager({ spawn });
+    manager.refresh();
+    manager.syncDevice(DEVICE);
+    child.emit('spawn');
+    expect(manager.getStatus().sessions['d1::com.a'].firstFrame).toBe(false);
+
+    child.stderr.write('INFO: ECHO_FIR');
+    child.stderr.write('ST_FRAME\n');
+    expect(manager.getStatus().sessions['d1::com.a'].firstFrame).toBe(true);
   });
 });

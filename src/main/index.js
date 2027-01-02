@@ -414,7 +414,7 @@ function createCastSplash(key, session) {
     pollTries: 0,
     shownAt: Date.now(),
     fallbackAt: Date.now() + CAST_SPLASH_MAX_VISIBLE_MS,
-    firstFrame: session.fps != null,
+    firstFrame: session.firstFrame === true || session.fps != null,
     appReady: !session.appId,
     pollStarted: false,
     closeScheduled: false,
@@ -633,7 +633,7 @@ function syncCastSplashes(state) {
       closeCastSplash(key, true);
       continue;
     }
-    if (session.fps != null) {
+    if (session.firstFrame === true || session.fps != null) {
       entry.firstFrame = true;
       startCastSplashReadiness(key, entry, session);
       maybeFinishCastSplash(key, entry);
@@ -647,7 +647,7 @@ function syncCastSplashes(state) {
     if (!entry) {
       entry = createCastSplash(key, session);
     }
-    if (entry && session.fps != null) {
+    if (entry && (session.firstFrame === true || session.fps != null)) {
       entry.firstFrame = true;
       startCastSplashReadiness(key, entry, session);
       maybeFinishCastSplash(key, entry);

@@ -64,6 +64,11 @@ export function parseFpsFromLine(line) {
   return match ? Number(match[1]) : null;
 }
 
+/** 服务端首帧已编码日志（用于尽快开始等待目标 App 窗口可见） */
+export function isFirstFrameLine(line) {
+  return /\bECHO_FIRST_FRAME\b/.test(String(line ?? ''));
+}
+
 /** 解析 `adb shell dumpsys battery; wm size` 输出中的电量与分辨率 */
 export function parseAdbMetrics(output) {
   const text = String(output ?? '');
@@ -761,6 +766,8 @@ export function createScrcpyManager({
       alwaysOnTop: layoutDevice?.alwaysOnTop === true,
       // 实际编码帧率：从 scrcpy --print-fps 输出解析，未输出前为 null
       fps: null,
+      // 服务端首个视频帧已编码（ECHO_FIRST_FRAME）
+      firstFrame: false,
     };
     if (!state.scrcpyPath || !state.adbPath) {
       refresh();
@@ -856,6 +863,13 @@ export function createScrcpyManager({
       const lines = logBuffer.split(/\r?\n/);
       logBuffer = lines.pop() ?? '';
       for (const line of lines) {
+        if (isFirstFrameLine(line)) {
+          const current = state.sessions[key];
+          if (current && !current.firstFrame) {
+            updateSession(key, { firstFrame: true });
+          }
+          continue;
+        }
         const fps = parseFpsFromLine(line);
         if (fps == null) {
           continue;
