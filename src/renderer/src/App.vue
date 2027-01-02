@@ -10,17 +10,24 @@ import AddDeviceModal from './components/AddDeviceModal.vue';
 import PairRequestModal from './components/PairRequestModal.vue';
 import AboutWindow from './components/AboutWindow.vue';
 import ToastHost from './components/ToastHost.vue';
+import { toast } from './composables/useToast';
 
 const isAboutWindow = new URLSearchParams(window.location.search).get('window') === 'about';
 const view = ref('devices');
 const modalOpen = ref(false);
 const appVersion = ref('');
 let unsubscribeOpenSettings = null;
+let unsubscribeToast = null;
 
 onMounted(async () => {
   if (!isAboutWindow) {
     unsubscribeOpenSettings = window.echo?.app?.onOpenSettings?.(() => {
       view.value = 'settings';
+    });
+    unsubscribeToast = window.echo?.app?.onToast?.((message) => {
+      if (message) {
+        toast(message, 5000);
+      }
     });
   }
   try {
@@ -32,6 +39,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unsubscribeOpenSettings?.();
+  unsubscribeToast?.();
 });
 </script>
 

@@ -11,7 +11,7 @@ defineProps({
   },
 });
 
-const { state, filteredApps, isPinned, togglePin, toggleApp } = useDevices();
+const { state, filteredApps, isPinned, togglePin, toggleApp, sendAppToDesktop } = useDevices();
 
 const isCasting = (device, app) => device.casting?.includes(app.id);
 </script>
@@ -95,6 +95,30 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
           </button>
           <button
             type="button"
+            data-desktop-button
+            class="absolute top-1.5 left-1.5 grid h-5 w-5 place-items-center rounded-md border border-line/70 bg-surface/95 shadow-sm transition hover:border-accent/50 hover:text-accent focus-visible:opacity-100 disabled:pointer-events-none"
+            :class="
+              state.sendingDesktop[`${device.id}::${app.id}`]
+                ? 'text-accent opacity-100'
+                : 'text-muted opacity-0 group-hover:opacity-100'
+            "
+            :disabled="Boolean(state.sendingDesktop[`${device.id}::${app.id}`])"
+            :aria-label="`发送「${app.name}」到桌面`"
+            title="发送到桌面（点击桌面图标自动打开投屏）"
+            @click.stop="sendAppToDesktop(app)"
+          >
+            <Icon
+              :icon="
+                state.sendingDesktop[`${device.id}::${app.id}`]
+                  ? 'lucide:loader-circle'
+                  : 'lucide:monitor-up'
+              "
+              class="h-3 w-3"
+              :class="state.sendingDesktop[`${device.id}::${app.id}`] ? 'animate-spin' : ''"
+            />
+          </button>
+          <button
+            type="button"
             data-pin-button
             class="absolute top-1.5 right-1.5 grid h-5 w-5 place-items-center rounded-md border border-line/70 bg-surface/95 shadow-sm transition hover:border-accent/50 hover:text-accent focus-visible:opacity-100"
             :class="
@@ -102,7 +126,9 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
                 ? 'text-accent opacity-100'
                 : 'text-muted opacity-0 group-hover:opacity-100'
             "
-            :aria-label="isPinned(app.id, device.id) ? `取消置顶「${app.name}」` : `置顶「${app.name}」`"
+            :aria-label="
+              isPinned(app.id, device.id) ? `取消置顶「${app.name}」` : `置顶「${app.name}」`
+            "
             :aria-pressed="isPinned(app.id, device.id)"
             :title="isPinned(app.id, device.id) ? '取消置顶' : '置顶'"
             @click.stop="togglePin(app)"

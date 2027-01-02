@@ -12,6 +12,11 @@ contextBridge.exposeInMainWorld('echo', {
     getVersion: () => ipcRenderer.invoke('app:get-version'),
     openAbout: () => ipcRenderer.invoke('app:open-about'),
     closeWindow: () => ipcRenderer.invoke('app:close-window'),
+    onToast: (callback) => {
+      const listener = (_event, message) => callback(message);
+      ipcRenderer.on('app:toast', listener);
+      return () => ipcRenderer.removeListener('app:toast', listener);
+    },
     onOpenSettings: (callback) => {
       const listener = () => callback();
       ipcRenderer.on('app:open-settings', listener);
@@ -29,6 +34,10 @@ contextBridge.exposeInMainWorld('echo', {
       ipcRenderer.on('updater:status', listener);
       return () => ipcRenderer.removeListener('updater:status', listener);
     },
+  },
+  // 手机 App 发送到桌面：生成带图标与深链的桌面快捷方式
+  desktop: {
+    sendAppToDesktop: (payload) => ipcRenderer.invoke('desktop:send-app', payload),
   },
   // 手机连接与投屏控制
   connection: {
@@ -90,8 +99,7 @@ contextBridge.exposeInMainWorld('echo', {
       ipcRenderer.invoke('scrcpy:start', device, appId, appName, appIcon),
     stop: (deviceId, appId) => ipcRenderer.invoke('scrcpy:stop', deviceId, appId),
     getAlwaysOnTop: () => ipcRenderer.invoke('scrcpy:get-always-on-top'),
-    setAlwaysOnTop: (enabled) =>
-      ipcRenderer.invoke('scrcpy:set-always-on-top', Boolean(enabled)),
+    setAlwaysOnTop: (enabled) => ipcRenderer.invoke('scrcpy:set-always-on-top', Boolean(enabled)),
     onState: (callback) => {
       const listener = (_event, status) => callback(status);
       ipcRenderer.on('scrcpy:state', listener);

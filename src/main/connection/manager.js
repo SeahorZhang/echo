@@ -69,8 +69,15 @@ const state = {
 // 投屏状态变化回调（由主进程注入 scrcpy 管理器：开始投屏 App 时启动画面，停止时关闭）
 let castChangeHandler = null;
 
+// 设备列表变化回调（由主进程注入：桌面快捷方式等待手机上线后自动开始投屏）
+let devicesChangeHandler = null;
+
 export function setCastChangeHandler(handler) {
   castChangeHandler = typeof handler === 'function' ? handler : null;
+}
+
+export function setDevicesChangeHandler(handler) {
+  devicesChangeHandler = typeof handler === 'function' ? handler : null;
 }
 
 export function setAdbDisconnectHandler(handler) {
@@ -115,14 +122,22 @@ function notify(channel, payload) {
 }
 
 function pushDevices() {
-  notify('connection:devices', listDevices());
+  const devices = listDevices();
+  notify('connection:devices', devices);
+  if (devicesChangeHandler) {
+    try {
+      devicesChangeHandler(devices);
+    } catch {
+      // 主进程回调异常不影响设备列表推送
+    }
+  }
 }
 
 function pushDiscovered() {
   notify('connection:discovered', listDiscovered());
 }
 
-function listDevices() {
+export function listDevices() {
   const devices = [];
   const seen = new Set();
   for (const session of state.sessions.values()) {
@@ -1599,7 +1614,7 @@ function probePhoneApp(host, port, timeout = APP_PROBE_TIMEOUT_MS) {
 }
 
 /** 主动连接手机（局域网发现列表 / 最近投屏重连；手机端需在 PHONE_PORT 监听 TLS） */
-async function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
+export async function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT) {
   const host = String(ip ?? '').trim();
   if (!host) {
     return { ok: false, code: 'INVALID_ADDRESS', error: '手机地址无效' };
@@ -1664,6 +1679,41 @@ function buildConnectUrl() {
   return `${getConnectScheme()}://connect?host=${encodeURIComponent(state.info.host)}&port=${state.info.tcpPort}`;
 }
 
+/** 设置某台手机某个 App 的投屏状态（渲染层 IPC 与桌面快捷方式共用） */
+export function castDeviceApp(deviceId, appId, active) {
+  const id = String(deviceId ?? '');
+  const targetAppId = appId ? String(appId) : '';
+  if (!id || !targetAppId) {
+    return false;
+  }
+  const session = state.sessions.get(id);
+  if (session?.device) {
+    const index = session.device.casting.indexOf(targetAppId);
+    const nextActive = Boolean(active);
+    if ((nextActive && index < 0) || (!nextActive && index >= 0)) {
+      setCasting(session, targetAppId, nextActive);
+    }
+    sendToSession(session, { type: 'cast-request', appId: targetAppId, active: nextActive });
+    return true;
+  }
+  // ADB 混合模式：Echo App 不在线时仍可在桌面端投屏，由 scrcpy 虚拟屏幕显示
+  const adbDevice = state.adbDevices.get(id);
+  if (!adbDevice) {
+    return false;
+  }
+  const index = adbDevice.casting.indexOf(targetAppId);
+  if (active && index < 0) {
+    adbDevice.casting.push(targetAppId);
+  } else if (!active && index >= 0) {
+    adbDevice.casting.splice(index, 1);
+  } else {
+    return true;
+  }
+  pushDevices();
+  notifyCastChange(adbDevice);
+  return true;
+}
+
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
@@ -1715,29 +1765,7 @@ function registerIpc() {
     }
   });
   ipcMain.handle('devices:cast', (_event, deviceId, appId, active) => {
-    const session = state.sessions.get(deviceId);
-    if (session?.device) {
-      setCasting(session, appId, Boolean(active));
-      // 下发给手机端执行（手机端投屏能力接入后生效）
-      sendToSession(session, { type: 'cast-request', appId, active: Boolean(active) });
-      return;
-    }
-    // ADB 混合模式：Echo App 不在线时仍可在桌面端投屏，由 scrcpy 虚拟屏幕显示
-    const adbDevice = state.adbDevices.get(deviceId);
-    if (!adbDevice || !appId) {
-      return;
-    }
-    const appIdText = String(appId);
-    const index = adbDevice.casting.indexOf(appIdText);
-    if (active && index < 0) {
-      adbDevice.casting.push(appIdText);
-    } else if (!active && index >= 0) {
-      adbDevice.casting.splice(index, 1);
-    } else {
-      return;
-    }
-    pushDevices();
-    notifyCastChange(adbDevice);
+    castDeviceApp(deviceId, appId, active);
   });
 }
 

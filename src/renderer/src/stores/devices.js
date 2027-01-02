@@ -74,6 +74,8 @@ const state = reactive({
   icons: {},
   // 正在由桌面端重新连接的最近投屏记录：key -> true（界面显示「重连中…」）
   reconnecting: {},
+  // 正在发送到桌面的 App：deviceId::appId -> true
+  sendingDesktop: {},
   // 电脑端主动发起连接、正在探测 / 握手中的手机：host -> true（弹窗按钮显示「连接中…」）
   connecting: {},
   // 等待桌面端确认的首次配对请求
@@ -415,6 +417,50 @@ function isPinned(appId, deviceId = selectedDevice.value?.id) {
   return Boolean(state.pinnedApps[deviceId]?.includes(appId));
 }
 
+// 把当前手机的某个 App 发送到桌面：生成带 App 图标与 Echo 角标的快捷方式，点击后可自动唤起投屏
+async function sendAppToDesktop(app) {
+  const device = selectedDevice.value;
+  const appId = typeof app === 'string' ? app : app?.id;
+  const appName = typeof app === 'string' ? app : app?.name;
+  const targetApp = device?.apps?.find((item) => item.id === appId);
+  if (!device || !appId) {
+    toast('请先选择要发送到桌面的 App');
+    return;
+  }
+  const desktop = window.echo?.desktop;
+  if (!desktop?.sendAppToDesktop) {
+    toast('当前环境不支持发送到桌面');
+    return;
+  }
+  const key = `${device.id}::${appId}`;
+  if (state.sendingDesktop[key]) {
+    return;
+  }
+  state.sendingDesktop = { ...state.sendingDesktop, [key]: true };
+  try {
+    const result = await desktop.sendAppToDesktop({
+      deviceId: device.id,
+      deviceName: device.name,
+      deviceAddress: device.address ?? '',
+      devicePort: device.port,
+      appId,
+      appName: targetApp?.name ?? appName ?? appId,
+      appIcon: targetApp?.icon ?? null,
+    });
+    if (result?.ok === false) {
+      toast(result.error || '发送到桌面失败');
+      return;
+    }
+    toast(`已将「${targetApp?.name ?? appName}」发送到桌面`);
+  } catch {
+    toast('发送到桌面失败');
+  } finally {
+    const rest = { ...state.sendingDesktop };
+    delete rest[key];
+    state.sendingDesktop = rest;
+  }
+}
+
 /** 切换当前手机某个 App 的置顶状态 */
 function togglePin(app) {
   const deviceId = selectedDevice.value?.id;
@@ -423,9 +469,7 @@ function togglePin(app) {
     return;
   }
   const current = state.pinnedApps[deviceId] ?? [];
-  const next = current.includes(appId)
-    ? current.filter((id) => id !== appId)
-    : [...current, appId];
+  const next = current.includes(appId) ? current.filter((id) => id !== appId) : [...current, appId];
   if (next.length) {
     state.pinnedApps = { ...state.pinnedApps, [deviceId]: next };
   } else {
@@ -628,9 +672,7 @@ function setScrcpyAlwaysOnTop(enabled) {
         state.scrcpy.alwaysOnTop = saved;
       }
       toast(
-        value
-          ? '投屏窗口已默认置顶，重新打开投屏后生效'
-          : '投屏窗口已取消置顶，重新打开投屏后生效',
+        value ? '投屏窗口已默认置顶，重新打开投屏后生效' : '投屏窗口已取消置顶，重新打开投屏后生效',
       );
     })
     .catch(() => {
@@ -719,6 +761,7 @@ export function useDevices() {
     filteredApps,
     isPinned,
     togglePin,
+    sendAppToDesktop,
     selectDevice,
     toggleApp,
     runAction,

@@ -6,10 +6,14 @@ import iconPath from '../../src/assets/img/icon.png?asset';
 import devIconPath from '../../src/assets/img/icon-dev.png?asset';
 import {
   cancelDeviceCasting,
+  castDeviceApp,
+  connectToPhone,
   getIconsMap,
   getPhoneApkInfo,
+  listDevices,
   setAdbDisconnectHandler,
   setCastChangeHandler,
+  setDevicesChangeHandler,
   setDeviceOnlineHandler,
   setDevicePhoneAppUpdating,
   setScrcpyFps,
@@ -24,6 +28,12 @@ import {
   scrcpySessionKey,
 } from './scrcpy';
 import { composeCastIconPng } from './cast-icon';
+import {
+  createDesktopShortcut,
+  getCastScheme,
+  normalizeShortcutMeta,
+  parseCastUrl,
+} from './desktop-shortcut';
 import { createPhoneUpdater } from './phone-updater';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
@@ -53,6 +63,19 @@ function prepareCastIconDir(sessionKey, appIconDataUrl) {
     }
     fs.writeFileSync(target, png);
     return dir;
+  } catch {
+    return null;
+  }
+}
+
+// 缩放 PNG 图标（Windows .ico 使用 256px 条目，避免嵌入超过 ICO 规范的尺寸）
+function resizeIconPng(png, size) {
+  try {
+    const image = nativeImage.createFromBuffer(png);
+    if (image.isEmpty()) {
+      return null;
+    }
+    return image.resize({ width: size, height: size, quality: 'best' }).toPNG();
   } catch {
     return null;
   }
@@ -121,8 +144,7 @@ function loadCastPersistentState() {
     const savedPrefs = JSON.parse(fs.readFileSync(castDataFile(CAST_PREFS_FILE), 'utf8'));
     if (savedPrefs && typeof savedPrefs === 'object') {
       castPrefs = {
-        alwaysOnTop:
-          typeof savedPrefs.alwaysOnTop === 'boolean' ? savedPrefs.alwaysOnTop : false,
+        alwaysOnTop: typeof savedPrefs.alwaysOnTop === 'boolean' ? savedPrefs.alwaysOnTop : false,
       };
     }
   } catch {
@@ -279,10 +301,7 @@ function getValidRememberedBounds(key, area) {
   const display = displays.find((item) => {
     const a = item.workArea;
     return (
-      centerX >= a.x &&
-      centerX <= a.x + a.width &&
-      centerY >= a.y &&
-      centerY <= a.y + a.height
+      centerX >= a.x && centerX <= a.x + a.width && centerY >= a.y && centerY <= a.y + a.height
     );
   });
   if (!display) {
@@ -439,10 +458,7 @@ function createCastSplash(key, session) {
   win
     .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildCastSplashHtml(session))}`)
     .catch(() => {});
-  entry.fallbackTimer = setTimeout(
-    () => closeCastSplash(key, false),
-    CAST_SPLASH_MAX_VISIBLE_MS,
-  );
+  entry.fallbackTimer = setTimeout(() => closeCastSplash(key, false), CAST_SPLASH_MAX_VISIBLE_MS);
   entry.fallbackTimer.unref?.();
   if (entry.firstFrame) {
     startCastSplashReadiness(key, entry, session);
@@ -494,11 +510,7 @@ function startCastSplashReadiness(key, entry, session) {
     } catch {
       visible = null;
     }
-    if (
-      entry.closing ||
-      entry.closeScheduled ||
-      castSplashes.get(key) !== entry
-    ) {
+    if (entry.closing || entry.closeScheduled || castSplashes.get(key) !== entry) {
       return;
     }
     if (visible === true) {
@@ -582,11 +594,7 @@ function withCastWindowBounds(device, onlyAppId) {
     const area = display.workArea;
     const frameHeight = getScrcpyFrameHeight(process.platform);
     const appIds =
-      onlyAppId !== undefined
-        ? [onlyAppId]
-        : Array.isArray(device.casting)
-          ? device.casting
-          : [];
+      onlyAppId !== undefined ? [onlyAppId] : Array.isArray(device.casting) ? device.casting : [];
     const boundsByApp = {};
     appIds.forEach((appId, index) => {
       const key = scrcpySessionKey(device.id, appId);
@@ -894,6 +902,174 @@ function openSettings() {
   mainWindow.webContents.send('app:open-settings');
 }
 
+const DESKTOP_CAST_WAIT_MS = 15000;
+const CAST_BUNDLE_ID = 'com.echo.desktop';
+let castLaunchReady = false;
+const pendingCastUrls = [];
+// 桌面快捷方式触发的待投屏请求：key -> { meta, timer, notifiedError }
+const pendingDesktopCasts = new Map();
+
+function isCastUrl(value) {
+  return typeof value === 'string' && /^echo(?:-dev)?:\/\/cast(?:[/?#]|$)/i.test(value.trim());
+}
+
+function notifyAppToast(message) {
+  if (!message) {
+    return;
+  }
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) {
+      continue;
+    }
+    const send = () => {
+      if (!win.isDestroyed()) {
+        win.webContents.send('app:toast', message);
+      }
+    };
+    if (win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', send);
+    } else {
+      send();
+    }
+  }
+}
+
+function findDeviceForShortcutCast(meta, devices = listDevices()) {
+  if (!Array.isArray(devices)) {
+    return null;
+  }
+  const byId = meta.deviceId
+    ? devices.find((device) => device.id === meta.deviceId && device.status === 'connected')
+    : null;
+  if (byId) {
+    return byId;
+  }
+  if (!meta.host) {
+    return null;
+  }
+  return (
+    devices.find((device) => device.status === 'connected' && device.address === meta.host) ?? null
+  );
+}
+
+function startShortcutCast(device, meta) {
+  const started = castDeviceApp(device.id, meta.appId, true);
+  if (!started) {
+    notifyAppToast(`无法打开「${meta.appName}」投屏，请先连接手机`);
+  }
+  return started;
+}
+
+function clearPendingDesktopCast(key) {
+  const entry = pendingDesktopCasts.get(key);
+  if (!entry) {
+    return;
+  }
+  clearTimeout(entry.timer);
+  pendingDesktopCasts.delete(key);
+}
+
+function queueDesktopCast(meta) {
+  const key = `${meta.deviceId}::${meta.appId}`;
+  clearPendingDesktopCast(key);
+  const timer = setTimeout(() => {
+    const entry = pendingDesktopCasts.get(key);
+    if (!entry) {
+      return;
+    }
+    pendingDesktopCasts.delete(key);
+    if (!entry.notifiedError) {
+      notifyAppToast(`无法自动连接 ${meta.deviceName || '手机'}，请确认手机端 Echo App 已打开`);
+    }
+  }, DESKTOP_CAST_WAIT_MS);
+  timer.unref?.();
+  const entry = { meta, timer, notifiedError: false };
+  pendingDesktopCasts.set(key, entry);
+  return entry;
+}
+
+function flushPendingDesktopCasts(devices) {
+  if (!pendingDesktopCasts.size) {
+    return;
+  }
+  for (const [key, entry] of [...pendingDesktopCasts.entries()]) {
+    const device = findDeviceForShortcutCast(entry.meta, devices);
+    if (!device) {
+      continue;
+    }
+    clearPendingDesktopCast(key);
+    // 设备刚上线时连接管理器还会同步尝试自动连接无线调试（ADB），等这一步完成后再启动 scrcpy
+    const timer = setTimeout(() => {
+      const latest = findDeviceForShortcutCast(entry.meta);
+      if (latest) {
+        startShortcutCast(latest, entry.meta);
+      } else {
+        queueDesktopCast(entry.meta);
+      }
+    }, 120);
+    timer.unref?.();
+  }
+}
+
+function handleCastUrl(rawUrl) {
+  const meta = parseCastUrl(rawUrl);
+  if (!meta) {
+    return;
+  }
+  const device = findDeviceForShortcutCast(meta);
+  if (device) {
+    startShortcutCast(device, meta);
+    return;
+  }
+  const entry = queueDesktopCast(meta);
+  if (!meta.host) {
+    entry.notifiedError = true;
+    notifyAppToast(`未找到 ${meta.deviceName || '手机'}，请先在 Echo 中连接手机`);
+    return;
+  }
+  connectToPhone(meta.host, meta.port)
+    .then((result) => {
+      if (result?.ok === false) {
+        const pending = pendingDesktopCasts.get(`${meta.deviceId}::${meta.appId}`);
+        if (pending) {
+          pending.notifiedError = true;
+        }
+        notifyAppToast(result.error || `无法连接到 ${meta.host}，请确认手机端 Echo App 已打开`);
+      }
+    })
+    .catch(() => {
+      const pending = pendingDesktopCasts.get(`${meta.deviceId}::${meta.appId}`);
+      if (pending) {
+        pending.notifiedError = true;
+      }
+      notifyAppToast(`无法连接到 ${meta.host}，请确认手机端 Echo App 已打开`);
+    });
+}
+
+function handleProtocolUrl(rawUrl) {
+  if (!isCastUrl(rawUrl)) {
+    return;
+  }
+  if (!castLaunchReady) {
+    pendingCastUrls.push(rawUrl);
+    return;
+  }
+  handleCastUrl(rawUrl);
+}
+
+function registerCastProtocol() {
+  const scheme = getCastScheme(app.isPackaged);
+  try {
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient(scheme, process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+      app.setAsDefaultProtocolClient(scheme);
+    }
+  } catch {
+    // 协议注册失败时，已打包应用仍可通过 Info.plist 与 launch arguments 唤起
+  }
+}
+
 /** 中文应用菜单；开发模式额外提供「开发者」菜单与快捷键 */
 function installApplicationMenu() {
   const isMac = process.platform === 'darwin';
@@ -1034,77 +1210,154 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(() => {
-  loadCastPersistentState();
-  if (process.platform === 'darwin' && app.dock) {
-    const icon = nativeImage.createFromPath(APP_ICON);
-    if (!icon.isEmpty()) {
-      app.dock.setIcon(icon);
-    }
-  }
-
-  installApplicationMenu();
-  ipcMain.handle('app:get-version', () => app.getVersion());
-  ipcMain.handle('app:open-about', () => createAboutWindow());
-  ipcMain.handle('app:close-window', (event) => {
-    BrowserWindow.fromWebContents(event.sender)?.close();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  // 点击桌面快捷方式时：macOS 通过 open-url，Windows / Linux 通过第二实例命令行传入 echo://cast 深链
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    handleProtocolUrl(url);
   });
-  createWindow();
-  initAutoUpdater();
-  registerScrcpyIpc();
-  setCastChangeHandler((device) =>
-    scrcpy.syncDevice(withCastWindowBounds(withDeviceAppIcons(device))),
-  );
-  setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
-  // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
-  setDeviceOnlineHandler((device, meta = {}) => {
-    const result = scrcpy.autoConnect(device);
-    if (result?.ok && result.address && device?.id) {
-      const firstOnline = !autoAdbOnlineDevices.has(device.id);
-      autoAdbOnlineDevices.add(device.id);
-      if (meta.fresh || firstOnline || phoneUpdatePending.has(device.id)) {
-        triggerPhoneUpdate(device, result.address);
+  app.on('second-instance', (_event, commandLine) => {
+    const urls = (commandLine ?? []).filter(isCastUrl);
+    if (urls.length) {
+      for (const url of urls) {
+        handleProtocolUrl(url);
       }
-    } else {
-      autoAdbOnlineDevices.delete(device?.id);
+      return;
     }
-    return result;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
-  startConnection();
-  // 连接服务加载完设备档案后再刷新 adb 设备，便于立即恢复 ADB 混合在线设备
-  scrcpy.refresh();
-  // 定期刷新 adb 设备与电量 / 分辨率，ADB 保活期间持续展示设备信息
-  adbPollTimer = setInterval(() => {
-    scrcpy.refreshAdbDevices().catch(() => {
-      // 轮询失败不影响后续重试
+
+  app.whenReady().then(() => {
+    loadCastPersistentState();
+    if (process.platform === 'darwin' && app.dock) {
+      const icon = nativeImage.createFromPath(APP_ICON);
+      if (!icon.isEmpty()) {
+        app.dock.setIcon(icon);
+      }
+    }
+
+    installApplicationMenu();
+    ipcMain.handle('app:get-version', () => app.getVersion());
+    ipcMain.handle('app:open-about', () => createAboutWindow());
+    ipcMain.handle('app:close-window', (event) => {
+      BrowserWindow.fromWebContents(event.sender)?.close();
     });
-  }, 10000);
-  adbPollTimer.unref?.();
+    createWindow();
+    initAutoUpdater();
+    registerScrcpyIpc();
+    ipcMain.handle('desktop:send-app', (_event, payload) => {
+      const meta = normalizeShortcutMeta({
+        deviceId: payload?.deviceId,
+        deviceName: payload?.deviceName,
+        appId: payload?.appId,
+        appName: payload?.appName,
+        address: payload?.deviceAddress ?? payload?.address,
+        port: payload?.devicePort ?? payload?.port,
+      });
+      if (!meta) {
+        return { ok: false, error: '缺少应用或设备信息' };
+      }
+      let desktopDir = '';
+      try {
+        desktopDir = app.getPath('desktop');
+      } catch {
+        desktopDir = path.join(app.getPath('home'), 'Desktop');
+      }
+      const iconPng = composeCastIconPng(payload?.appIcon ?? null, iconPath);
+      const iconIcoPng = iconPng ? resizeIconPng(iconPng, 256) : null;
+      const execPath =
+        process.platform === 'linux' ? process.env.APPIMAGE || process.execPath : process.execPath;
+      return createDesktopShortcut({
+        platform: process.platform,
+        desktopDir,
+        dataDir: app.getPath('userData'),
+        meta,
+        iconPng,
+        iconIcoPng,
+        scheme: getCastScheme(app.isPackaged),
+        execPath,
+        appPath: app.getAppPath(),
+        bundleId: process.platform === 'darwin' ? CAST_BUNDLE_ID : '',
+        isPackaged: app.isPackaged,
+      });
+    });
+    registerCastProtocol();
+    setCastChangeHandler((device) =>
+      scrcpy.syncDevice(withCastWindowBounds(withDeviceAppIcons(device))),
+    );
+    setDevicesChangeHandler((devices) => flushPendingDesktopCasts(devices));
+    setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
+    // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
+    setDeviceOnlineHandler((device, meta = {}) => {
+      const result = scrcpy.autoConnect(device);
+      if (result?.ok && result.address && device?.id) {
+        const firstOnline = !autoAdbOnlineDevices.has(device.id);
+        autoAdbOnlineDevices.add(device.id);
+        if (meta.fresh || firstOnline || phoneUpdatePending.has(device.id)) {
+          triggerPhoneUpdate(device, result.address);
+        }
+      } else {
+        autoAdbOnlineDevices.delete(device?.id);
+      }
+      return result;
+    });
+    startConnection();
+    // 连接服务加载完设备档案后再刷新 adb 设备，便于立即恢复 ADB 混合在线设备
+    scrcpy.refresh();
+    // 启动时携带或排队等待的桌面快捷方式深链，在连接服务与 ADB 列表就绪后统一处理
+    castLaunchReady = true;
+    const initialUrls = [...new Set([...pendingCastUrls, ...process.argv.filter(isCastUrl)])];
+    pendingCastUrls.length = 0;
+    for (const url of initialUrls) {
+      handleCastUrl(url);
+    }
+    // 定期刷新 adb 设备与电量 / 分辨率，ADB 保活期间持续展示设备信息
+    adbPollTimer = setInterval(() => {
+      scrcpy.refreshAdbDevices().catch(() => {
+        // 轮询失败不影响后续重试
+      });
+    }, 10000);
+    adbPollTimer.unref?.();
 
-  // macOS: re-create a window when the dock icon is clicked and no windows are open.
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+    // macOS: re-create a window when the dock icon is clicked and no windows are open.
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on('before-quit', () => {
+    castLaunchReady = false;
+    for (const key of [...pendingDesktopCasts.keys()]) {
+      clearPendingDesktopCast(key);
+    }
+    if (adbPollTimer) {
+      clearInterval(adbPollTimer);
+      adbPollTimer = null;
+    }
+    disposeAutoUpdater();
+    setCastChangeHandler(null);
+    setDevicesChangeHandler(null);
+    setAdbDisconnectHandler(null);
+    setDeviceOnlineHandler(null);
+    scrcpy.stopAll();
+    stopConnection();
+  });
+
+  app.on('window-all-closed', () => {
+    // macOS apps conventionally stay active until the user quits explicitly.
+    if (process.platform !== 'darwin') {
+      app.quit();
     }
   });
-});
-
-app.on('before-quit', () => {
-  if (adbPollTimer) {
-    clearInterval(adbPollTimer);
-    adbPollTimer = null;
-  }
-  disposeAutoUpdater();
-  setCastChangeHandler(null);
-  setAdbDisconnectHandler(null);
-  setDeviceOnlineHandler(null);
-  scrcpy.stopAll();
-  stopConnection();
-});
-
-app.on('window-all-closed', () => {
-  // macOS apps conventionally stay active until the user quits explicitly.
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+}

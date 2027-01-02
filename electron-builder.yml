@@ -6,6 +6,12 @@ directories:
   buildResources: src/assets/img
   output: dist
 
+# 桌面快捷方式深链：桌面图标点击后唤起 Echo 并自动打开投屏
+protocols:
+  - name: Echo Cast
+    schemes:
+      - echo
+
 files:
   # electron-vite 构建产物（main / preload / renderer）
   - out/**/*

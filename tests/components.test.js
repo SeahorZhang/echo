@@ -56,14 +56,17 @@ async function setup(device) {
     stop: vi.fn().mockResolvedValue({ ok: true }),
     refresh: vi.fn().mockResolvedValue(undefined),
   };
-  window.echo = { connection: api, scrcpy: scrcpyApi };
+  const desktopApi = {
+    sendAppToDesktop: vi.fn().mockResolvedValue({ ok: true, path: '/Users/x/Desktop/相机.app' }),
+  };
+  window.echo = { connection: api, scrcpy: scrcpyApi, desktop: desktopApi };
   const storeModule = await import('../src/renderer/src/stores/devices');
   const store = storeModule.useDevices();
   const CastStage = (await import('../src/renderer/src/components/CastStage.vue')).default;
   const AppPicker = (await import('../src/renderer/src/components/AppPicker.vue')).default;
   const RecentView = (await import('../src/renderer/src/components/RecentView.vue')).default;
   await flushPromises();
-  return { store, CastStage, AppPicker, RecentView, api, scrcpyApi, listeners };
+  return { store, CastStage, AppPicker, RecentView, api, scrcpyApi, desktopApi, listeners };
 }
 
 function mountStage(CastStage, device, extraProps = {}) {
@@ -264,6 +267,47 @@ describe('AppPicker 应用网格', () => {
     await reloadedWrapper.findAll('[data-pin-button]')[0].trigger('click');
     expect(reloadedWrapper.findAll('[data-app-button]')[0].text()).toContain('相机');
     expect(JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1'))).toEqual({});
+  });
+});
+
+describe('AppPicker 发送到桌面', () => {
+  it('卡片提供发送到桌面按钮，点击后携带 App 图标与设备信息，不切换投屏', async () => {
+    const { store, AppPicker, api, desktopApi } = await setup(makeDevice());
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    const desktopButtons = wrapper.findAll('[data-desktop-button]');
+    expect(desktopButtons).toHaveLength(2);
+    expect(desktopButtons[0].attributes('aria-label')).toBe('发送「相机」到桌面');
+    expect(desktopButtons[0].attributes('title')).toContain('点击桌面图标自动打开投屏');
+
+    await desktopButtons[0].trigger('click');
+    await flushPromises();
+    expect(desktopApi.sendAppToDesktop).toHaveBeenCalledWith({
+      deviceId: 'd1',
+      deviceName: '小米 15',
+      deviceAddress: '192.168.1.20',
+      devicePort: 53620,
+      appId: 'com.a',
+      appName: '相机',
+      appIcon: ICON,
+    });
+    expect(api.cast).not.toHaveBeenCalled();
+    expect(store.state.sendingDesktop['d1::com.a']).toBeUndefined();
+
+    // 没有图标的 App 也能发送，图标字段为空由主进程回退 Echo Logo
+    await desktopButtons[1].trigger('click');
+    await flushPromises();
+    expect(desktopApi.sendAppToDesktop).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appId: 'com.b', appName: '设置', appIcon: null }),
+    );
+  });
+
+  it('主进程返回失败时提示错误且不影响使用', async () => {
+    const { store, AppPicker, desktopApi } = await setup(makeDevice());
+    desktopApi.sendAppToDesktop.mockResolvedValueOnce({ ok: false, error: '未找到桌面目录' });
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    await wrapper.findAll('[data-desktop-button]')[0].trigger('click');
+    await flushPromises();
+    expect(store.state.sendingDesktop).toEqual({});
   });
 });
 
