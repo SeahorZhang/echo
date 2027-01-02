@@ -146,16 +146,18 @@ const confirmButtonText = computed(() => {
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
-        <div class="flex items-center gap-1 rounded-lg border border-line bg-canvas/60 p-0.5">
+        <div
+          class="flex items-center gap-0.5 rounded-[10px] bg-black/[0.06] p-[2px] ring-1 ring-black/[0.04] ring-inset dark:bg-white/[0.1] dark:ring-white/[0.06]"
+        >
           <button
             v-for="item in FILTERS"
             :key="item.id"
             type="button"
-            class="h-7 rounded-md px-2 text-[11px] font-medium transition"
+            class="h-7 rounded-[7px] px-2.5 text-[11px] font-medium transition-colors duration-150"
             :class="
               filter === item.id
-                ? 'bg-surface text-accent shadow-sm'
-                : 'text-muted hover:text-[#16181d] dark:hover:text-[#e8ecf3]'
+                ? 'bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.12),0_0_0_0.5px_rgba(0,0,0,0.06)] dark:bg-[#636366] dark:text-white'
+                : 'text-muted hover:bg-black/[0.04] hover:text-[#16181d] dark:hover:bg-white/[0.06] dark:hover:text-[#e8ecf3]'
             "
             @click="filter = item.id"
           >
