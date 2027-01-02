@@ -72,6 +72,7 @@ async function setup(device) {
     stop: vi.fn().mockResolvedValue({ ok: true }),
     refresh: vi.fn().mockResolvedValue(undefined),
     checkWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, address: '192.168.1.20:37123' }),
+    pairWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, connected: true }),
   };
   const desktopApi = {
     sendAppToDesktop: vi.fn().mockResolvedValue({ ok: true, path: '/Users/x/Desktop/相机.app' }),
@@ -271,6 +272,60 @@ describe('CastStage 顶行信息', () => {
     );
     expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
     expect(store.state.wirelessGuide.open).toBe(false);
+    picker.unmount();
+    guide.unmount();
+  });
+
+  it('无线调试配对入口校验地址与配对码，配对成功后连接并继续投屏', async () => {
+    const { store, AppPicker, WirelessDebuggingGuide, scrcpyApi } = await setup(
+      makeDevice({ casting: [] }),
+    );
+    store.state.scrcpy = {
+      ...store.state.scrcpy,
+      adbAuto: {
+        status: 'failed',
+        host: '192.168.1.20',
+        address: '',
+        message: '未发现无线调试服务',
+      },
+    };
+    await nextTick();
+    const picker = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    await picker.findAll('[data-app-button]')[0].trigger('click');
+    const guide = mount(WirelessDebuggingGuide, {
+      attachTo: document.body,
+      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
+    });
+    await nextTick();
+    await flushPromises();
+
+    const inputs = [...document.querySelectorAll('input')];
+    const addressInput = inputs.find((input) => input.placeholder.includes('配对地址'));
+    const codeInput = inputs.find((input) => input.placeholder.includes('6 位配对码'));
+    expect(addressInput).toBeTruthy();
+    expect(codeInput).toBeTruthy();
+    const pairButton = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent.includes('配对并连接'),
+    );
+    expect(pairButton.disabled).toBe(true);
+
+    addressInput.value = '192.168.1.20:41234';
+    addressInput.dispatchEvent(new Event('input'));
+    codeInput.value = '123456';
+    codeInput.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(pairButton.disabled).toBe(false);
+    pairButton.click();
+    await flushPromises();
+    await nextTick();
+
+    expect(scrcpyApi.pairWirelessDebugging).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1', address: '192.168.1.20' }),
+      '192.168.1.20:41234',
+      '123456',
+    );
+    expect(store.state.wirelessGuide.open).toBe(false);
+    expect(window.echo.connection.cast).toHaveBeenCalledWith('d1', 'com.a', true);
     picker.unmount();
     guide.unmount();
   });

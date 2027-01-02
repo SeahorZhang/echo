@@ -123,6 +123,8 @@ contextBridge.exposeInMainWorld('echo', {
     refresh: () => ipcRenderer.invoke('scrcpy:refresh'),
     checkWirelessDebugging: (device) =>
       ipcRenderer.invoke('scrcpy:check-wireless-debugging', device),
+    pairWirelessDebugging: (device, address, code) =>
+      ipcRenderer.invoke('scrcpy:pair-wireless-debugging', device, address, code),
     start: (device, appId, appName, appIcon) =>
       ipcRenderer.invoke('scrcpy:start', device, appId, appName, appIcon),
     stop: (deviceId, appId) => ipcRenderer.invoke('scrcpy:stop', deviceId, appId),

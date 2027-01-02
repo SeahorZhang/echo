@@ -793,7 +793,25 @@ describe('scrcpy 管理器', () => {
     expect(disconnected.ok).toBe(true);
     expect(manager.getStatus().adbDevices).toEqual([]);
 
-    // 参数校验与失败提示
+    // 参数校验与失败提示：手机配对弹窗关闭或配对码错误时给出可操作的提示
+    spawnSync.mockImplementation((_file, args) => {
+      if (args?.[0] === 'pair') {
+        return { status: 1, stdout: '', stderr: 'Failed: Wrong password' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    });
+    const wrongCode = manager.pair('192.168.1.20:37123', '000000');
+    expect(wrongCode.ok).toBe(false);
+    expect(wrongCode.error).toBe('配对码不正确，请查看手机上最新的 6 位配对码');
+    spawnSync.mockImplementation((_file, args) => {
+      if (args?.[0] === 'pair') {
+        return { status: 1, stdout: '', stderr: 'error: protocol fault (couldn\'t read status message)' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    });
+    const stalePort = manager.pair('192.168.1.20:37123', '123456');
+    expect(stalePort.ok).toBe(false);
+    expect(stalePort.error).toBe('无法连接到配对地址，请确认手机与电脑在同一 Wi-Fi，并保持配对弹窗打开');
     expect(manager.pair('', '').ok).toBe(false);
     expect(manager.connect('').ok).toBe(false);
     expect(manager.disconnect('').ok).toBe(false);

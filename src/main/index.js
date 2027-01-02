@@ -872,6 +872,37 @@ function registerScrcpyIpc() {
     }
     return { ok: false, error: result?.error || '未检测到无线调试' };
   });
+  ipcMain.handle('scrcpy:pair-wireless-debugging', (_event, device, address, code) => {
+    const targetAddress = String(address ?? '').trim();
+    const pairingCode = String(code ?? '').trim().replace(/\s+/g, '');
+    if (!/^[^\s:]+:\d{1,5}$/.test(targetAddress)) {
+      return { ok: false, error: '请输入正确的配对地址（IP:端口）' };
+    }
+    if (!/^\d{6}$/.test(pairingCode)) {
+      return { ok: false, error: '请输入手机显示的 6 位配对码' };
+    }
+    const result = scrcpy.pair(targetAddress, pairingCode);
+    if (!result?.ok) {
+      return { ok: false, error: result?.error || '配对失败，请检查配对地址与配对码' };
+    }
+    const deviceId = String(device?.id ?? '');
+    const current = listDevices().find((item) => item.id === deviceId);
+    const target = current ?? {
+      id: deviceId,
+      name: String(device?.name ?? ''),
+      address: String(device?.address ?? ''),
+    };
+    if (!target.address) {
+      return { ok: true, connected: false };
+    }
+    // 配对成功后立即尝试无线调试连接；若尚未连上，后台心跳会继续重试并自动收起引导
+    const connected = scrcpy.autoConnect(target, { force: true });
+    if (connected?.ok) {
+      triggerPhoneUpdate(current ?? device, connected.address ?? '');
+      return { ok: true, connected: true, address: connected.address ?? '' };
+    }
+    return { ok: true, connected: false, error: connected?.error || '' };
+  });
   ipcMain.handle('scrcpy:start', (_event, device, appId, appName, appIcon) => {
     const safeDevice = {
       id: String(device?.id ?? ''),

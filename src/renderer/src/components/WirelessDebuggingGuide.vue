@@ -10,18 +10,28 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui';
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useDevices } from '../stores/devices';
 
-const { state, closeWirelessGuide, recheckWirelessDebugging } = useDevices();
+const { state, closeWirelessGuide, recheckWirelessDebugging, pairWirelessDebugging } =
+  useDevices();
 
 const visible = ref(false);
 const displayedGuide = ref({ ...state.wirelessGuide });
+const pairAddress = ref('');
+const pairCode = ref('');
+const canPair = computed(
+  () => /^[^\s:]+:\d{1,5}$/.test(pairAddress.value.trim()) && /^\d{6}$/.test(pairCode.value.trim()),
+);
 
 watch(
   () => state.wirelessGuide,
   (guide) => {
     if (guide.open) {
+      if (!visible.value) {
+        pairAddress.value = '';
+        pairCode.value = '';
+      }
       displayedGuide.value = { ...guide };
       visible.value = true;
     } else {
@@ -134,6 +144,58 @@ watch(
                 关于本机」连续点击「版本号」即可开启开发者模式，再进入「开发者选项」打开「无线调试」。
               </p>
 
+              <div class="mt-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-3">
+                <p class="text-[11px] font-medium text-[#16181d] dark:text-[#e8ecf3]">
+                  已开启无线调试仍连不上？重新配对
+                </p>
+                <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
+                  在手机「无线调试 → 使用配对码配对设备」中查看 IP 地址和端口及 6 位配对码，配对期间保持该弹窗打开。
+                </p>
+                <div class="mt-2.5 grid gap-2">
+                  <input
+                    v-model="pairAddress"
+                    type="text"
+                    inputmode="decimal"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="配对地址，例如 192.168.1.20:41234"
+                    class="h-8 w-full rounded-lg border border-line bg-surface px-2.5 text-[11px] transition outline-none placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
+                  />
+                  <div class="flex items-center gap-2">
+                    <input
+                      v-model="pairCode"
+                      type="text"
+                      inputmode="numeric"
+                      maxlength="6"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="6 位配对码"
+                      class="h-8 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-[11px] tracking-[0.2em] transition outline-none placeholder:tracking-normal placeholder:text-muted focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
+                    />
+                    <button
+                      type="button"
+                      class="btn-secondary h-8 shrink-0 px-3 text-[11px]"
+                      :disabled="displayedGuide.pairing || !canPair"
+                      @click="pairWirelessDebugging(pairAddress.trim(), pairCode.trim())"
+                    >
+                      <Icon
+                        v-if="displayedGuide.pairing"
+                        icon="lucide:loader-circle"
+                        class="h-3.5 w-3.5 animate-spin"
+                      />
+                      {{ displayedGuide.pairing ? '正在配对…' : '配对并连接' }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <p
+                v-if="displayedGuide.notice"
+                class="mt-2.5 rounded-xl border border-accent/30 bg-accent/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-accent"
+              >
+                {{ displayedGuide.notice }}
+              </p>
+
               <p
                 v-if="displayedGuide.error"
                 class="mt-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-red-600 dark:text-red-400"
@@ -151,7 +213,7 @@ watch(
               <button
                 type="button"
                 class="btn-primary"
-                :disabled="displayedGuide.checking"
+                :disabled="displayedGuide.checking || displayedGuide.pairing"
                 @click="recheckWirelessDebugging()"
               >
                 <Icon

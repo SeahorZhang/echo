@@ -1165,10 +1165,18 @@ export function createScrcpyManager({
     const result = run(adbPath, ['pair', target, pairingCode], 15000);
     const output = `${result.stdout}\n${result.stderr}`.trim();
     const ok = result.ok && /Successfully paired/i.test(output);
+    let error = output || '配对失败，请确认配对地址与配对码';
+    if (!ok) {
+      if (/wrong password|incorrect/i.test(output)) {
+        error = '配对码不正确，请查看手机上最新的 6 位配对码';
+      } else if (/protocol fault|timed out|timeout|refused|failed to connect|cannot connect|no route|unreachable/i.test(output)) {
+        error = '无法连接到配对地址，请确认手机与电脑在同一 Wi-Fi，并保持配对弹窗打开';
+      }
+    }
     return {
       ok,
       message: output,
-      error: ok ? '' : output || '配对失败，请确认配对地址与配对码',
+      error: ok ? '' : error,
     };
   }
 
