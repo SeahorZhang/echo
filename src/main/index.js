@@ -6,6 +6,7 @@ import iconPath from '../../src/assets/img/icon.png?asset';
 import devIconPath from '../../src/assets/img/icon-dev.png?asset';
 import {
   cancelDeviceCasting,
+  getIconsMap,
   getPhoneApkInfo,
   setAdbDisconnectHandler,
   setCastChangeHandler,
@@ -22,6 +23,7 @@ import {
   getScrcpyWindowSize,
   scrcpySessionKey,
 } from './scrcpy';
+import { composeCastIconPng } from './cast-icon';
 import { createPhoneUpdater } from './phone-updater';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
@@ -29,6 +31,50 @@ import { initAutoUpdater, disposeAutoUpdater } from './updater';
 // 打包后 macOS 由 Info.plist 中的 icon.icns 决定，此处同时兼容 Windows / Linux 窗口图标。
 // 开发版（未打包运行）使用带 DEV 标记的图标，与正式版区分，避免同时打开时混淆。
 const APP_ICON = app.isPackaged ? iconPath : devIconPath;
+
+// 投屏窗口（scrcpy 进程）在 macOS Dock / 应用切换器中的图标：
+// 使用「正在投屏的 App 图标 + Echo Logo 角标」合成图，写入独立目录后通过 SCRCPY_ICON_DIR 交给 scrcpy。
+function prepareCastIconDir(sessionKey, appIconDataUrl) {
+  try {
+    const png = composeCastIconPng(appIconDataUrl, iconPath);
+    if (!png) {
+      return null;
+    }
+    const safeKey = String(sessionKey ?? 'cast').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const dir = path.join(app.getPath('userData'), 'cast-icons', safeKey);
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, 'scrcpy.png');
+    try {
+      if (fs.existsSync(target) && fs.readFileSync(target).equals(png)) {
+        return dir;
+      }
+    } catch {
+      // 缓存读取失败时直接覆盖写入
+    }
+    fs.writeFileSync(target, png);
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+// 将主进程缓存的 App 图标合并到设备信息，供 scrcpy 会话合成投屏窗口图标
+function withDeviceAppIcons(device) {
+  if (!device?.id || !Array.isArray(device.apps)) {
+    return device;
+  }
+  const icons = getIconsMap()[device.id];
+  if (!icons) {
+    return device;
+  }
+  return {
+    ...device,
+    apps: device.apps.map((app) => ({
+      ...app,
+      icon: app.icon ?? icons[app.id] ?? null,
+    })),
+  };
+}
 
 // 开发模式下 Electron 默认应用名也是 Electron，统一改为 Echo，避免菜单栏显示 Electron
 app.setName('Echo');
@@ -743,6 +789,7 @@ scrcpyBundleDirs.push(
   path.join(app.getAppPath(), 'vendor', 'scrcpy', `${process.platform}-${process.arch}`),
 );
 const scrcpy = createScrcpyManager({
+  createIconDir: prepareCastIconDir,
   onChange: broadcastScrcpyState,
   bundleDirs: scrcpyBundleDirs,
 });
@@ -757,7 +804,7 @@ phoneUpdater = createPhoneUpdater({
 function registerScrcpyIpc() {
   ipcMain.handle('scrcpy:get-status', () => scrcpy.getStatus());
   ipcMain.handle('scrcpy:refresh', () => scrcpy.refresh());
-  ipcMain.handle('scrcpy:start', (_event, device, appId, appName) => {
+  ipcMain.handle('scrcpy:start', (_event, device, appId, appName, appIcon) => {
     const safeDevice = {
       id: String(device?.id ?? ''),
       name: String(device?.name ?? ''),
@@ -768,6 +815,7 @@ function registerScrcpyIpc() {
       withCastWindowBounds(safeDevice, normalizedAppId),
       normalizedAppId,
       appName ? String(appName) : '',
+      typeof appIcon === 'string' && appIcon.startsWith('data:image/') ? appIcon : null,
     );
   });
   ipcMain.handle('scrcpy:stop', (_event, deviceId, appId) =>
@@ -1004,7 +1052,9 @@ app.whenReady().then(() => {
   createWindow();
   initAutoUpdater();
   registerScrcpyIpc();
-  setCastChangeHandler((device) => scrcpy.syncDevice(withCastWindowBounds(device)));
+  setCastChangeHandler((device) =>
+    scrcpy.syncDevice(withCastWindowBounds(withDeviceAppIcons(device))),
+  );
   setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
   // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
   setDeviceOnlineHandler((device, meta = {}) => {

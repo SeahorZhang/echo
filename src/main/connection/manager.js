@@ -877,7 +877,7 @@ function scheduleIconCacheSave() {
   state.iconSaveTimer.unref?.();
 }
 
-function getIconsMap() {
+export function getIconsMap() {
   const result = {};
   for (const device of listDevices()) {
     const cache = state.iconCache.get(device.id);

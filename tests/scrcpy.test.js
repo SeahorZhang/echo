@@ -96,6 +96,7 @@ function createManager(overrides = {}) {
     spawnSync,
     env: overrides.env ?? FAKE_ENV,
     platform: 'freebsd',
+    createIconDir: overrides.createIconDir ?? null,
     onChange,
   });
   return { manager, child, spawn, spawnSync, onChange };
@@ -336,6 +337,32 @@ describe('scrcpy 管理器', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('启动投屏会话时传入合成图标目录（投屏 App 图标 + Echo Logo）', () => {
+    const createIconDir = vi.fn(
+      (key, icon) => (icon ? `/tmp/echo-cast-icons/${key.replace(/[^a-z0-9]/gi, '_')}` : null),
+    );
+    const { manager, spawn } = createManager({ createIconDir });
+    manager.refresh();
+
+    manager.start(
+      { ...DEVICE, apps: [{ id: 'com.a', name: '应用 A' }] },
+      'com.a',
+      '应用 A',
+      'data:image/png;base64,AAAA',
+    );
+    expect(createIconDir).toHaveBeenCalledWith(
+      'd1::com.a',
+      'data:image/png;base64,AAAA',
+    );
+    expect(spawn.mock.calls[0][2].env.SCRCPY_ICON_DIR).toBe(
+      '/tmp/echo-cast-icons/d1__com_a',
+    );
+
+    manager.start(DEVICE, 'com.b', '应用 B');
+    expect(createIconDir).toHaveBeenLastCalledWith('d1::com.b', null);
+    expect(spawn.mock.calls[1][2].env.SCRCPY_ICON_DIR).toBeUndefined();
   });
 
   it('未找到内置 scrcpy 时返回不可用状态，启动会话记录错误但不抛异常', () => {

@@ -86,7 +86,8 @@ contextBridge.exposeInMainWorld('echo', {
   scrcpy: {
     getStatus: () => ipcRenderer.invoke('scrcpy:get-status'),
     refresh: () => ipcRenderer.invoke('scrcpy:refresh'),
-    start: (device, appId, appName) => ipcRenderer.invoke('scrcpy:start', device, appId, appName),
+    start: (device, appId, appName, appIcon) =>
+      ipcRenderer.invoke('scrcpy:start', device, appId, appName, appIcon),
     stop: (deviceId, appId) => ipcRenderer.invoke('scrcpy:stop', deviceId, appId),
     getAlwaysOnTop: () => ipcRenderer.invoke('scrcpy:get-always-on-top'),
     setAlwaysOnTop: (enabled) =>

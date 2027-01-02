@@ -311,6 +311,7 @@ export function createScrcpyManager({
   env = process.env,
   platform = process.platform,
   bundleDirs = [],
+  createIconDir = null,
   onChange = () => {},
 } = {}) {
   const state = {
@@ -732,7 +733,7 @@ export function createScrcpyManager({
     }
   }
 
-  function start(device, appId, appName) {
+  function start(device, appId, appName, appIcon) {
     const deviceId = device?.id ? String(device.id) : '';
     if (!deviceId) {
       return { ok: false, error: '缺少设备 ID' };
@@ -804,6 +805,16 @@ export function createScrcpyManager({
     const args = buildScrcpyArgs(layoutDevice, serial, id, appName, {
       alwaysOnTop: layoutDevice?.alwaysOnTop === true,
     });
+    const app = (device.apps ?? []).find((item) => item.id === id);
+    const appIconDataUrl = appIcon ?? app?.icon ?? null;
+    let iconDir = null;
+    if (createIconDir) {
+      try {
+        iconDir = createIconDir(key, appIconDataUrl);
+      } catch {
+        iconDir = null;
+      }
+    }
     let child;
     try {
       child = spawn(state.scrcpyPath, args, {
@@ -811,6 +822,7 @@ export function createScrcpyManager({
           ...env,
           ADB: state.adbPath,
           ...(state.scrcpyServerPath ? { SCRCPY_SERVER_PATH: state.scrcpyServerPath } : {}),
+          ...(iconDir ? { SCRCPY_ICON_DIR: iconDir } : {}),
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

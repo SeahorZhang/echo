@@ -588,12 +588,15 @@ function startScrcpy(device, appId) {
     return;
   }
   const targetAppId = appId ?? device.casting?.[0] ?? null;
-  const appName =
-    device.apps?.find((app) => app.id === targetAppId)?.name ??
-    device.apps?.find((app) => app.id === targetAppId)?.label ??
-    '';
+  const targetApp = device.apps?.find((app) => app.id === targetAppId);
+  const appName = targetApp?.name ?? targetApp?.label ?? '';
   scrcpy
-    .start({ id: device.id, name: device.name, address: device.address }, targetAppId, appName)
+    .start(
+      { id: device.id, name: device.name, address: device.address },
+      targetAppId,
+      appName,
+      targetApp?.icon ?? null,
+    )
     .then((result) => {
       if (result && result.ok === false) {
         toast(result.error ?? 'scrcpy 启动失败');
