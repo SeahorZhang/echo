@@ -139,6 +139,11 @@ describe('CastStage 顶行信息', () => {
       .find((item) => item.find('[data-network-status]').exists());
     expect(networkStub.attributes('text')).toBe('Wi-Fi · 192.168.1.20:53620');
     expect(text).not.toContain('192.168.1.20');
+    // 连接方式只保留文字标签，不带左侧图标，并带圆角背景
+    const networkTag = wrapper.find('[data-network-status]');
+    expect(networkTag.find('svg').exists()).toBe(false);
+    expect(networkTag.classes()).toContain('rounded-md');
+    expect(networkTag.classes()).toContain('bg-accent/10');
 
     const icon = wrapper.find('img');
     expect(icon.exists()).toBe(true);
@@ -166,12 +171,16 @@ describe('CastStage 顶行信息', () => {
   it('充电时电量前使用充电图标，未充电时显示普通电量图标', async () => {
     const { store, CastStage } = await setup(makeDevice({ charging: true }));
     const chargingWrapper = mountStage(CastStage, store.selectedDevice.value);
-    expect(chargingWrapper.find('[data-battery]').attributes('title')).toBe('正在充电');
-    expect(chargingWrapper.text()).toContain('80%');
+    const chargingBattery = chargingWrapper.find('[data-battery]');
+    expect(chargingBattery.attributes('title')).toBe('正在充电');
+    expect(chargingBattery.text()).toContain('80%');
+    // 充电时图标与电量文字使用同一个强调色
+    expect(chargingBattery.classes()).toContain('text-accent');
 
     store.state.devices[0].charging = false;
     await nextTick();
     expect(chargingWrapper.find('[data-battery]').attributes('title')).toBe('电池电量');
+    expect(chargingWrapper.find('[data-battery]').classes()).not.toContain('text-accent');
   });
 
   it('投屏时显示实时帧率与延迟，空闲时不占顶行空间', async () => {

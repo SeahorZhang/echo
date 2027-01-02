@@ -115,11 +115,10 @@ const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.de
         <span v-if="device.os" class="h-1 w-1 rounded-full bg-muted/60"></span>
 
         <AppTooltip :text="networkTooltip">
-          <span data-network-status class="inline-flex items-center gap-1 font-medium text-accent">
-            <Icon
-              :icon="device.connection === 'usb' ? 'lucide:usb' : 'lucide:wifi'"
-              class="h-3 w-3"
-            />
+          <span
+            data-network-status
+            class="inline-flex items-center rounded-md bg-accent/10 px-1.5 py-0.5 font-medium text-accent"
+          >
             {{ device.connection === 'usb' ? 'USB 连接' : 'Wi-Fi 连接' }}
           </span>
         </AppTooltip>
@@ -152,12 +151,12 @@ const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.de
         <span
           data-battery
           class="inline-flex items-center gap-1"
+          :class="device.charging ? 'text-accent' : ''"
           :title="device.charging ? '正在充电' : '电池电量'"
         >
           <Icon
             :icon="device.charging ? 'lucide:battery-charging' : 'lucide:battery-medium'"
             class="h-3 w-3"
-            :class="device.charging ? 'text-accent' : ''"
           />
           {{ orDash(device.battery != null ? `${device.battery}%` : null) }}
         </span>
