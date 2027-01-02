@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(root, 'scripts', 'version.mjs');
+const notesScript = path.join(root, 'scripts', 'release-notes.mjs');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const manifest = fs.readFileSync(path.join(root, 'android', 'AndroidManifest.xml'), 'utf8');
 
@@ -84,6 +85,47 @@ describe('版本号脚本', () => {
       expect(JSON.parse(readTmp('package.json')).version).toBe('1.1.0');
       expect(readTmp('android/AndroidManifest.xml')).toContain('versionName="1.0.0"');
       expect(readTmp('android/AndroidManifest.xml')).toContain('versionCode="10"');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('release-notes 按相邻 tag 生成完整更新说明并跳过版本号提交', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-release-notes-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'scripts'));
+      fs.copyFileSync(notesScript, path.join(tmp, 'scripts', 'release-notes.mjs'));
+      const git = (...args) =>
+        spawnSync('git', args, { cwd: tmp, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } });
+      const commit = (message) => {
+        fs.appendFileSync(path.join(tmp, 'changes.txt'), `${message}\n`);
+        git('add', '.');
+        const result = git('commit', '-m', message);
+        expect(result.status).toBe(0);
+      };
+      git('init');
+      commit('feat: 初始功能');
+      git('tag', 'v0.1.0');
+      commit('feat: 新增投屏窗口');
+      fs.appendFileSync(path.join(tmp, 'changes.txt'), 'body\n');
+      git('add', '.');
+      git('commit', '-m', 'fix: 修复全屏按钮消失', '-m', '- 保持系统原生全屏\n- 退出全屏后恢复窗口');
+      commit('chore(release): 版本号升至 0.2.0');
+      git('tag', 'v0.2.0');
+
+      const result = spawnSync(
+        process.execPath,
+        [path.join(tmp, 'scripts', 'release-notes.mjs'), '--tag', 'v0.2.0', '--repo', 'SeahorZhang/echo'],
+        { cwd: tmp, encoding: 'utf8' },
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('## 更新内容');
+      expect(result.stdout).toContain('- feat: 新增投屏窗口');
+      expect(result.stdout).toContain('- fix: 修复全屏按钮消失');
+      expect(result.stdout).toContain('  - 保持系统原生全屏');
+      expect(result.stdout).toContain('  - 退出全屏后恢复窗口');
+      expect(result.stdout).not.toContain('chore(release)');
+      expect(result.stdout).toContain('[v0.1.0...v0.2.0](https://github.com/SeahorZhang/echo/compare/v0.1.0...v0.2.0)');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
