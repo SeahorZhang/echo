@@ -321,6 +321,24 @@ export function buildScrcpyArgs(device, serial, appId, appName, options = {}) {
   return args;
 }
 
+const ECHO_ADB_PAIRING_NAME = 'Echo';
+// 独立 adb server 端口：确保由 Echo 以自身环境变量启动，配对名称不受其他工具已启动的 adb server 影响
+const ECHO_ADB_SERVER_PORT = '5038';
+
+/**
+ * adb 生成配对公钥时会拼接 `${LOGNAME}@${HOSTNAME}`（Windows 为 `USERNAME@COMPUTERNAME`），
+ * Android 无线调试页按空白切分公钥字符串并取第二段作为“已配对的设备”名称。
+ * 在 LOGNAME 末尾追加空格，使第二段正好是产品名 Echo，而不是系统用户名@主机名。
+ */
+export function buildAdbEnv(baseEnv = process.env) {
+  return {
+    ...baseEnv,
+    LOGNAME: `${ECHO_ADB_PAIRING_NAME} `,
+    USERNAME: `${ECHO_ADB_PAIRING_NAME} `,
+    ANDROID_ADB_SERVER_PORT: ECHO_ADB_SERVER_PORT,
+  };
+}
+
 export function createScrcpyManager({
   spawn = nodeSpawn,
   spawnSync = nodeSpawnSync,
@@ -349,6 +367,7 @@ export function createScrcpyManager({
   // host -> 上次自动尝试时间（避免高频重试）
   const autoAttempts = new Map();
   const AUTO_ADB_RETRY_MS = 15000;
+  const adbEnv = buildAdbEnv(env);
 
   function snapshot() {
     const sessions = {};
@@ -395,7 +414,7 @@ export function createScrcpyManager({
       const result = spawnSync(file, args, {
         encoding: 'utf8',
         timeout,
-        env: { ...env, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
+        env: { ...adbEnv, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
       });
       return {
         ok: result?.status === 0,
@@ -428,7 +447,7 @@ export function createScrcpyManager({
       try {
         child = spawn(file, args, {
           stdio: ['ignore', 'pipe', 'pipe'],
-          env: { ...env, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
+          env: { ...adbEnv, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
         });
       } catch (error) {
         finish({ ok: false, stdout: '', stderr: String(error?.message ?? error) });
@@ -673,6 +692,7 @@ export function createScrcpyManager({
       let child;
       try {
         child = spawn(adbPath, ['-s', serial, 'install', '-r', apkPath], {
+          env: adbEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (error) {
@@ -847,7 +867,7 @@ export function createScrcpyManager({
     try {
       child = spawn(state.scrcpyPath, args, {
         env: {
-          ...env,
+          ...adbEnv,
           ADB: state.adbPath,
           ...(state.scrcpyServerPath ? { SCRCPY_SERVER_PATH: state.scrcpyServerPath } : {}),
           ...(iconDir ? { SCRCPY_ICON_DIR: iconDir } : {}),

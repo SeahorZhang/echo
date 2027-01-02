@@ -703,6 +703,15 @@ describe('scrcpy 管理器', () => {
       ['pair', '192.168.1.20:37123', '123456'],
       expect.objectContaining({ timeout: 15000 }),
     );
+    const pairCall = spawnSync.mock.calls.find((call) => call[1]?.[0] === 'pair');
+    expect(pairCall?.[2]?.env).toMatchObject({
+      LOGNAME: 'Echo ',
+      USERNAME: 'Echo ',
+      ANDROID_ADB_SERVER_PORT: '5038',
+    });
+    // Android 无线调试页取公钥字符串按空白切分后的第二段作为配对设备名
+    const publicKey = `PUBKEY ${pairCall[2].env.LOGNAME}@Mac`;
+    expect(publicKey.split(/\s+/)[1]).toBe('Echo');
 
     const connected = manager.connect('192.168.1.20:37000');
     expect(connected.ok).toBe(true);
