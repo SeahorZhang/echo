@@ -2,9 +2,7 @@
 
 把 Android 手机上的 App 投屏到电脑的桌面软件，支持 macOS / Windows / Linux。
 
-- 同一 Wi-Fi 自动发现并连接，首次在电脑端确认
-- 每个 App 独立窗口投屏，可同时投屏多个 App，声音从电脑播放
-- 内置 scrcpy / adb，手机退到后台或息屏也能保持连接
+![Echo 软件截图](docs/screenshot.png)
 
 > 后续规划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
