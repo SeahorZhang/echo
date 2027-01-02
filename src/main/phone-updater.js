@@ -5,6 +5,11 @@ export function phonePackageForApk(apk) {
   return apk?.flavor === 'dev' ? 'com.echo.phone.dev' : 'com.echo.phone';
 }
 
+function normalizePhonePackage(value) {
+  const pkg = String(value ?? '').trim();
+  return pkg === 'com.echo.phone' || pkg === 'com.echo.phone.dev' ? pkg : '';
+}
+
 /**
  * 判断手机端是否需要覆盖安装：
  * - 未安装对应包：missing
@@ -32,6 +37,7 @@ export function evaluatePhoneUpdate(installed, apk) {
 export function createPhoneUpdater({
   getApkInfo,
   getInstalledAppInfo,
+  getRunningPackage = null,
   installApk,
   onUpdating = () => {},
   now = () => Date.now(),
@@ -39,6 +45,31 @@ export function createPhoneUpdater({
   log = console,
 } = {}) {
   const checks = new Map();
+  // 旧版手机端未上报 packageName 时，按正在运行的包名识别一次
+  const detectedPackages = new Map();
+
+  async function resolveConnectedPackage(device, serial) {
+    const reported = normalizePhonePackage(device?.packageName);
+    if (reported) {
+      return reported;
+    }
+    if (detectedPackages.has(serial)) {
+      return detectedPackages.get(serial);
+    }
+    if (typeof getRunningPackage !== 'function') {
+      return '';
+    }
+    let detected = '';
+    try {
+      detected = normalizePhonePackage(await getRunningPackage(serial));
+    } catch {
+      detected = '';
+    }
+    if (detected) {
+      detectedPackages.set(serial, detected);
+    }
+    return detected;
+  }
 
   async function update(device, serial, options = {}) {
     if (!device?.id || !serial) {
@@ -46,11 +77,15 @@ export function createPhoneUpdater({
     }
     // 自动通过 ADB 连上手机时（手机端 App 可能已卸载），允许直接安装缺失的手机端 App
     const installMissing = options?.installMissing === true;
-    const apk = getApkInfo();
+    const connectedPackage = await resolveConnectedPackage(device, serial);
+    const apk = getApkInfo(connectedPackage || undefined);
     if (!apk?.path || !apk.version) {
+      if (connectedPackage) {
+        log.warn?.(`[echo] 未找到与手机端 ${{connectedPackage}} 匹配的 APK，跳过更新`);
+      }
       return { action: 'skipped' };
     }
-    const packageName = phonePackageForApk(apk);
+    const packageName = connectedPackage || phonePackageForApk(apk);
     const key = `${device.id}|${packageName}|${apk.version}|${Math.round(apk.mtimeMs ?? 0)}|${apk.size ?? 0}`;
     const record = checks.get(key);
     const timestamp = now();
@@ -94,6 +129,7 @@ export function createPhoneUpdater({
       const result = await installApk(serial, apk.path, packageName);
       if (result?.ok) {
         checks.set(key, { state: 'updated', at: now() });
+        detectedPackages.delete(serial);
         return { action: 'installed' };
       }
       checks.set(key, { state: 'failed', at: now() });

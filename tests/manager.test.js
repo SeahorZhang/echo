@@ -41,6 +41,7 @@ vi.mock('electron', () => ({
 
 import {
   cancelDeviceCasting,
+  getPhoneApkInfo,
   setDeviceOnlineHandler,
   startConnection,
   stopConnection,
@@ -1281,6 +1282,37 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     expect(ws.status).toBe(404);
     const missing = await httpRequest(ports.web, '/not-exist');
     expect(missing.status).toBe(404);
+  });
+
+  it('按手机端包名返回对应变体的 APK', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'echo-apk-package-'));
+    try {
+      const devDir = path.join(tmp, 'android', 'dev');
+      fs.mkdirSync(devDir, { recursive: true });
+      fs.writeFileSync(path.join(devDir, `EchoPhone-dev-${androidVersion}.apk`), 'dev-apk');
+      fs.writeFileSync(path.join(tmp, 'android', `EchoPhone-${androidVersion}.apk`), 'prod-apk');
+
+      harness.appPath = tmp;
+      harness.isPackaged = false;
+      expect(getPhoneApkInfo('com.echo.phone.dev')).toMatchObject({
+        flavor: 'dev',
+        name: `EchoPhone-dev-${androidVersion}.apk`,
+      });
+      expect(getPhoneApkInfo('com.echo.phone')).toMatchObject({
+        flavor: 'prod',
+        name: `EchoPhone-${androidVersion}.apk`,
+      });
+      expect(getPhoneApkInfo()).toMatchObject({ flavor: 'dev' });
+
+      // 打包后的正式版只提供正式版，不能把开发版 APK 装到正式包上
+      harness.isPackaged = true;
+      expect(getPhoneApkInfo('com.echo.phone.dev')).toBeNull();
+      expect(getPhoneApkInfo('com.echo.phone')).toMatchObject({ flavor: 'prod' });
+    } finally {
+      harness.appPath = '';
+      harness.isPackaged = true;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('开发环境优先提供开发版 APK，打包后的正式版不会提供开发版', async () => {

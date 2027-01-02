@@ -1468,6 +1468,7 @@ public class MainActivity extends Activity {
             device.put("model", deviceModel);
             device.put("os", deviceOs);
             device.put("platform", "android");
+            device.put("packageName", getPackageName());
             device.put("connection", "wifi");
             hello.put("device", device);
             // 仅上报 App 元数据与图标版本；图标由电脑端按需发起 icon-request 后再传输

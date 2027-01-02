@@ -666,6 +666,21 @@ export function createScrcpyManager({
     return (await getInstalledAppInfo(serial, packageName)).version;
   }
 
+  /** 查询手机上当前正在运行的 Echo 包名：com.echo.phone.dev / com.echo.phone */
+  async function getRunningPhonePackage(serial) {
+    const adbPath = ensureAdb();
+    if (!adbPath || !serial) {
+      return '';
+    }
+    for (const packageName of ['com.echo.phone.dev', 'com.echo.phone']) {
+      const result = await runAsync(adbPath, ['-s', serial, 'shell', 'pidof', packageName], 2500);
+      if (result.ok && /\d+/.test(result.stdout)) {
+        return packageName;
+      }
+    }
+    return '';
+  }
+
   /** 管理手机已安装应用：在手机打开 / 强制停止 / 清除数据 / 卸载（依赖已连接的 ADB 设备） */
   async function manageApp(device, action, packageName) {
     const adbPath = ensureAdb();
@@ -1306,6 +1321,7 @@ export function createScrcpyManager({
     refreshAdbDevices,
     getInstalledAppInfo,
     getInstalledAppVersion,
+    getRunningPhonePackage,
     manageApp,
     installApk,
     getStatus,

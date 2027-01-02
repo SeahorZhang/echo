@@ -672,27 +672,13 @@ const lastScrcpyFps = new Map();
 const activeScrcpySessions = new Map();
 // ADB 自动更新手机 App 的调度器在 scrcpy 管理器创建后初始化
 let phoneUpdater = null;
-// 已经成功连上 ADB 的设备：只在首次连接 / 新 Echo 会话 / 有待重试任务时检查更新
-const autoAdbOnlineDevices = new Set();
-// 需要继续重试更新的设备（投屏中延后、安装失败待冷却后重试）
-const phoneUpdatePending = new Set();
-
 function triggerPhoneUpdate(device, serial, options = {}) {
   if (!phoneUpdater || !device?.id || !serial) {
     return;
   }
-  phoneUpdater
-    .update(device, serial, options)
-    .then((result) => {
-      if (['deferred', 'failed', 'cooldown'].includes(result?.action)) {
-        phoneUpdatePending.add(device.id);
-      } else {
-        phoneUpdatePending.delete(device.id);
-      }
-    })
-    .catch(() => {
-      phoneUpdatePending.add(device.id);
-    });
+  phoneUpdater.update(device, serial, options).catch(() => {
+    // 更新调度内部已按 APK 指纹去重并在失败后冷却重试
+  });
 }
 
 // 自动通过 ADB 连上手机（例如手机端 App 被卸载但无线调试仍在）：检测并补装当前桌面端配套的手机 App
@@ -859,8 +845,9 @@ const scrcpy = createScrcpyManager({
 });
 
 phoneUpdater = createPhoneUpdater({
-  getApkInfo: getPhoneApkInfo,
+  getApkInfo: (packageName) => getPhoneApkInfo(packageName),
   getInstalledAppInfo: (serial, packageName) => scrcpy.getInstalledAppInfo(serial, packageName),
+  getRunningPackage: (serial) => scrcpy.getRunningPhonePackage(serial),
   installApk: (serial, apkPath, packageName) => scrcpy.installApk(serial, apkPath, packageName),
   onUpdating: (deviceId, updating) => setDevicePhoneAppUpdating(deviceId, updating),
 });
@@ -1409,16 +1396,11 @@ if (!gotSingleInstanceLock) {
     setDevicesChangeHandler((devices) => flushPendingDesktopCasts(devices));
     setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
     // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式
-    setDeviceOnlineHandler((device, meta = {}) => {
+    setDeviceOnlineHandler((device) => {
       const result = scrcpy.autoConnect(device);
       if (result?.ok && result.address && device?.id) {
-        const firstOnline = !autoAdbOnlineDevices.has(device.id);
-        autoAdbOnlineDevices.add(device.id);
-        if (meta.fresh || firstOnline || phoneUpdatePending.has(device.id)) {
-          triggerPhoneUpdate(device, result.address);
-        }
-      } else {
-        autoAdbOnlineDevices.delete(device?.id);
+        // updater 按 APK 指纹去重：持续触发可在保持连接期间发现新构建的 APK 并自动安装
+        triggerPhoneUpdate(device, result.address);
       }
       return result;
     });

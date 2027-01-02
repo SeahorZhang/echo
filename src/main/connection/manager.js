@@ -370,6 +370,9 @@ function rememberProfile(device) {
     model: device.model ?? '',
     os: device.os ?? '',
     platform: device.platform ?? 'android',
+    packageName:
+      normalizePhonePackage(device.packageName) ||
+      normalizePhonePackage(state.profiles.get(device.id)?.packageName),
     address: device.address ?? '',
     apps: (device.apps ?? []).map((app) => ({ ...app })),
     battery: Number.isFinite(device.battery) ? device.battery : null,
@@ -663,6 +666,7 @@ export function syncAdbDevices(adbDevices) {
       name: profile.name || 'Android 手机',
       os: profile.os ?? '',
       platform: profile.platform ?? 'android',
+      packageName: normalizePhonePackage(profile.packageName),
       connection: 'wifi',
       via: 'adb',
       address: host || profile.address || '',
@@ -1106,6 +1110,7 @@ function acceptHello(session, message, id) {
       .slice(0, 64),
     os: info.os ?? '',
     platform: info.platform ?? '',
+    packageName: normalizePhonePackage(info.packageName),
     connection: info.connection === 'usb' ? 'usb' : 'wifi',
     via: 'app',
     address: session.address,
@@ -1460,19 +1465,31 @@ function setupSocket(socket, direction) {
  *  - 开发版位于项目 android/dev/ 下，文件名 EchoPhone-dev-<version>.apk；
  *  - 未打包的开发环境优先提供开发版 APK（没有时回退正式版），打包后的正式版只提供正式版 APK。
  */
-export function getPhoneApkInfo() {
-  return resolvePhoneApk();
+export function getPhoneApkInfo(packageName = '') {
+  return resolvePhoneApk(packageName);
 }
 
-function resolvePhoneApk() {
+const PHONE_PACKAGES = new Set(['com.echo.phone', 'com.echo.phone.dev']);
+
+function normalizePhonePackage(value) {
+  const pkg = String(value ?? '').trim();
+  return PHONE_PACKAGES.has(pkg) ? pkg : '';
+}
+
+function resolvePhoneApk(packageName = '') {
+  const targetPackage = normalizePhonePackage(packageName);
+  const wantsDev = targetPackage === 'com.echo.phone.dev';
+  const wantsProd = targetPackage === 'com.echo.phone';
   const candidates = [];
-  if (!app.isPackaged) {
+  if (!app.isPackaged && !wantsProd) {
     candidates.push({ dir: path.join(app.getAppPath(), 'android', 'dev'), flavor: 'dev' });
   }
-  if (process.resourcesPath) {
-    candidates.push({ dir: path.join(process.resourcesPath, 'android'), flavor: 'prod' });
+  if (!wantsDev) {
+    if (process.resourcesPath) {
+      candidates.push({ dir: path.join(process.resourcesPath, 'android'), flavor: 'prod' });
+    }
+    candidates.push({ dir: path.join(app.getAppPath(), 'android'), flavor: 'prod' });
   }
-  candidates.push({ dir: path.join(app.getAppPath(), 'android'), flavor: 'prod' });
   for (const { dir, flavor } of candidates) {
     try {
       const matcher =

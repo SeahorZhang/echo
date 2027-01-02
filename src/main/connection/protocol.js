@@ -10,10 +10,12 @@
  * 字段后带 `?` 表示可选。
  *
  * 握手与鉴权（TLS 建立后，无论连接方向，均由手机端先发 hello）：
- *   手机 → 电脑  { type: 'hello', device: { id, name, model?, os, platform, connection: 'wifi' | 'usb' },
+ *   手机 → 电脑  { type: 'hello', device: { id, name, model?, os, platform, packageName?, connection: 'wifi' | 'usb' },
  *                  apps: [{ id, name, iconVersion?, icon?, category?, uninstallable? }], token?, manual?,
  *                  battery?, charging?, resolution? }
  *                 - device.id 为稳定设备标识，同一 id 重新握手会替换旧会话
+ *                 - device.packageName 为手机端 Echo 自身的包名（com.echo.phone / com.echo.phone.dev），
+ *                   桌面端据此选择对应变体的 APK 覆盖更新正在连接的 App
  *                 - device.name 为展示名称（可能是中文市场名，如「小米17 Pro Max」），
  *                   device.model 为原始机型代码（如 2509FPN0BC），用于与 adb 设备 model 字段匹配
  *                 - apps[].id 为应用包名；apps[].iconVersion 为应用图标版本（如 lastUpdateTime），

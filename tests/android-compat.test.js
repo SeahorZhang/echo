@@ -123,6 +123,8 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('请确认手机无线调试已开启');
     expect(java).toContain('查看开发者选项');
     expect(java).toContain('ContentObserver');
+    // 上报自身包名，桌面端据此选择开发版 / 正式版 APK 更新当前连接的手机端
+    expect(java).toContain('device.put("packageName", getPackageName())');
     // 无 ADB 连接时也根据电脑端 welcome.apkVersion 提示手机 App 有新版本
     expect(java).toContain('availableApkVersion');
     expect(java).toContain('apkVersion');

@@ -110,6 +110,7 @@ const helloPayload = () => ({
     name: NAME,
     os: 'Android 14 (mock)',
     platform: 'android',
+    packageName: 'com.echo.phone.dev',
     connection: 'wifi',
   },
   apps: APPS.map(({ id, name, iconVersion }) => ({ id, name, iconVersion })),
