@@ -72,9 +72,6 @@ async function setup(device) {
     stop: vi.fn().mockResolvedValue({ ok: true }),
     refresh: vi.fn().mockResolvedValue(undefined),
     checkWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, address: '192.168.1.20:37123' }),
-    pairWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, connected: true }),
-    startWirelessPairing: vi.fn().mockResolvedValue({ ok: true }),
-    stopWirelessPairing: vi.fn().mockResolvedValue({ ok: true }),
   };
   const desktopApi = {
     sendAppToDesktop: vi.fn().mockResolvedValue({ ok: true, path: '/Users/x/Desktop/相机.app' }),
@@ -274,85 +271,6 @@ describe('CastStage 顶行信息', () => {
     );
     expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
     expect(store.state.wirelessGuide.open).toBe(false);
-    picker.unmount();
-    guide.unmount();
-  });
-
-  it('无线调试配对入口校验地址与配对码，配对成功后连接并继续投屏', async () => {
-    const { store, AppPicker, WirelessDebuggingGuide, scrcpyApi, listeners } = await setup(
-      makeDevice({ casting: [] }),
-    );
-    store.state.scrcpy = {
-      ...store.state.scrcpy,
-      adbAuto: {
-        status: 'failed',
-        host: '192.168.1.20',
-        address: '',
-        message: '未发现无线调试服务',
-      },
-    };
-    await nextTick();
-    const picker = mount(AppPicker, { props: { device: store.selectedDevice.value } });
-    await picker.findAll('[data-app-button]')[0].trigger('click');
-    const guide = mount(WirelessDebuggingGuide, {
-      attachTo: document.body,
-      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
-    });
-    await nextTick();
-    await flushPromises();
-
-    // 打开引导即自动生成扫码配对二维码
-    expect(scrcpyApi.startWirelessPairing).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'd1', address: '192.168.1.20' }),
-    );
-    listeners.scrcpyState({
-      available: true,
-      adbDevices: [],
-      adbAuto: { status: 'failed', host: '192.168.1.20', address: '', message: '' },
-      pairQr: {
-        status: 'waiting',
-        matrix: [
-          [1, 0, 1],
-          [0, 1, 0],
-          [1, 0, 1],
-        ],
-        error: '',
-        address: '',
-      },
-      sessions: {},
-    });
-    await nextTick();
-    expect(document.querySelector('svg[aria-label="无线调试配对二维码"] path')).toBeTruthy();
-    expect(document.body.textContent).toContain('等待手机扫码');
-
-    const inputs = [...document.querySelectorAll('input')];
-    const addressInput = inputs.find((input) => input.placeholder.includes('配对地址'));
-    const codeInput = inputs.find((input) => input.placeholder.includes('6 位配对码'));
-    expect(addressInput).toBeTruthy();
-    expect(codeInput).toBeTruthy();
-    const pairButton = [...document.querySelectorAll('button')].find((button) =>
-      button.textContent.includes('配对并连接'),
-    );
-    expect(pairButton.disabled).toBe(true);
-
-    addressInput.value = '192.168.1.20:41234';
-    addressInput.dispatchEvent(new Event('input'));
-    codeInput.value = '123456';
-    codeInput.dispatchEvent(new Event('input'));
-    await nextTick();
-    expect(pairButton.disabled).toBe(false);
-    pairButton.click();
-    await flushPromises();
-    await nextTick();
-
-    expect(scrcpyApi.pairWirelessDebugging).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'd1', address: '192.168.1.20' }),
-      '192.168.1.20:41234',
-      '123456',
-    );
-    expect(store.state.wirelessGuide.open).toBe(false);
-    expect(scrcpyApi.stopWirelessPairing).toHaveBeenCalled();
-    expect(window.echo.connection.cast).toHaveBeenCalledWith('d1', 'com.a', true);
     picker.unmount();
     guide.unmount();
   });
@@ -780,7 +698,7 @@ describe('连接手机与配对确认弹窗', () => {
     const text = document.body.textContent;
 
     expect(text).toContain('连接手机');
-    expect(text).toContain('手机扫码打开 Echo 手机端');
+    expect(text).toContain('手机扫码连接电脑');
     expect(text).toContain('http://192.168.1.10:53623/');
     expect(text).toContain('附近的手机');
     expect(text).toContain('正在搜索同一 Wi-Fi 下的手机');
@@ -795,7 +713,7 @@ describe('连接手机与配对确认弹窗', () => {
     await nextTick();
     expect(document.body.textContent).toContain('小米 15');
     expect(document.body.textContent).toContain('首次需确认');
-    expect(document.body.textContent).toContain('手机扫码打开 Echo 手机端');
+    expect(document.body.textContent).toContain('手机扫码连接电脑');
     expect(document.body.querySelector('svg')).toBeTruthy();
     const connectButton = [...document.body.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === '连接',
@@ -804,10 +722,10 @@ describe('连接手机与配对确认弹窗', () => {
     connectButton.click();
     await nextTick();
     expect(api.connect).toHaveBeenCalledWith('192.168.1.20', 53620);
-    // 点击后先展示「连接中…」，不立即关闭弹窗；失败时仍可留在弹窗重试
+    // 点击后先展示「等待确认…」，不立即关闭弹窗；失败时仍可留在弹窗重试
     expect(wrapper.emitted('close')).toBeFalsy();
     const connectingButton = [...document.body.querySelectorAll('button')].find((button) =>
-      button.textContent.includes('连接中…'),
+      button.textContent.includes('等待确认…'),
     );
     expect(connectingButton).toBeTruthy();
     expect(connectingButton.disabled).toBe(true);

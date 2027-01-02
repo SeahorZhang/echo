@@ -26,7 +26,7 @@ const emit = defineEmits(['close']);
 
 const { state, connectDiscovered } = useDevices();
 
-// 用 uqr 生成连接二维码：内容为 echoconnect:// 深链，扫码直接打开 Echo 手机端
+// 用 uqr 生成连接二维码：内容为桌面端本地连接页，手机扫码后自动唤起 App 或回退下载页
 const qrSvg = computed(() => {
   const qrText = state.info?.qrText;
   if (!qrText) {
@@ -37,7 +37,7 @@ const qrSvg = computed(() => {
     .replace('fill="black"', 'fill="currentColor"');
 });
 
-// 手机端下载页地址（二维码走 Echo 私有协议，下载页地址在弹窗中以文本给出）
+// 手机端下载页地址（二维码指向本地连接页，页面内同样展示下载地址）
 const downloadUrl = computed(() => {
   const info = state.info;
   if (!info) {
@@ -90,6 +90,8 @@ watch(
   },
 );
 
+const anyConnecting = computed(() => nearbyPhones.value.some((item) => isConnecting(item)));
+
 async function connect(item) {
   if (isConnecting(item)) {
     return;
@@ -137,7 +139,7 @@ async function connect(item) {
               <div>
                 <DialogTitle class="text-base font-semibold tracking-tight">连接手机</DialogTitle>
                 <DialogDescription class="mt-0.5 text-xs text-muted">
-                  手机打开 Echo App 会自动连接；也可以从下方附近的手机中主动连接
+                  用手机扫描二维码，或从附近手机中主动发起连接，连接前需在接收端确认
                 </DialogDescription>
               </div>
               <DialogClose as-child>
@@ -195,7 +197,7 @@ async function connect(item) {
                           icon="lucide:loader-circle"
                           class="h-3 w-3 animate-spin"
                         />
-                        {{ isConnecting(item) ? '连接中…' : '连接' }}
+                        {{ isConnecting(item) ? '等待确认…' : '连接' }}
                       </button>
                     </li>
                   </ul>
@@ -204,7 +206,7 @@ async function connect(item) {
                     class="mt-2 rounded-xl border border-dashed border-line px-3 py-4 text-center text-[11px] leading-relaxed text-muted"
                   >
                     正在搜索同一 Wi-Fi 下的手机…<br />
-                    请在手机上打开 Echo App；若搜索不到，请确认手机与电脑连接同一个 Wi-Fi
+                    请在手机上打开 Echo App 并点击「连接电脑」；若搜索不到，请确认手机与电脑连接同一个 Wi-Fi
                   </p>
                   <p
                     v-if="connectError"
@@ -213,7 +215,8 @@ async function connect(item) {
                     {{ connectError }}
                   </p>
                   <p v-if="nearbyPhones.length" class="mt-2 text-[11px] leading-relaxed text-muted">
-                    也可以在手机上直接打开 Echo App，会自动连接这台电脑。
+                    <template v-if="anyConnecting">请在手机上点击「允许连接」完成确认。</template>
+                    <template v-else>点击「连接」后，需要在手机上确认是否允许连接。</template>
                   </p>
                 </section>
 
@@ -239,12 +242,12 @@ async function connect(item) {
                         正在获取本机网络信息…
                       </div>
                       <div class="min-w-0">
-                        <p class="text-xs font-semibold">手机扫码打开 Echo 手机端</p>
+                        <p class="text-xs font-semibold">手机扫码连接电脑</p>
                         <p class="mt-1 text-[11px] leading-relaxed text-muted">
-                          已安装 Echo 手机端 App 时，用手机相机扫码即可直接打开 App 并连接这台电脑。
+                          已安装 Echo 手机端 App 时，扫码会自动打开 App 并连接电脑，在电脑端确认是否允许连接。
                         </p>
                         <p v-if="downloadUrl" class="mt-1 text-[11px] leading-relaxed text-muted">
-                          未安装 App？在手机浏览器输入下方地址下载安装：
+                          未安装 App 时会自动跳转下载页提示安装；也可以直接在手机浏览器输入下方地址：
                           <span class="mt-0.5 block font-mono text-[10px] break-all text-muted/80">
                             {{ downloadUrl }}
                           </span>
@@ -258,13 +261,13 @@ async function connect(item) {
                       <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
                         <span class="step-num">1</span>
                         <span
-                          >已安装 Echo 手机端 App：用手机相机扫码，直接打开 App 并连接这台电脑</span
+                          >已安装 Echo 手机端 App：用手机相机扫码，自动打开 App 并在电脑端确认连接</span
                         >
                       </li>
                       <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
                         <span class="step-num">2</span>
                         <span
-                          >未安装：在手机浏览器输入上方地址下载并安装 App，确保与电脑连接同一个
+                          >未安装：扫码后自动跳转下载页，按提示下载安装 App，确保与电脑连接同一个
                           Wi-Fi</span
                         >
                       </li>

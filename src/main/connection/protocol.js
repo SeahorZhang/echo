@@ -21,7 +21,7 @@
  *                 - apps[].id 为应用包名；apps[].iconVersion 为应用图标版本（如 lastUpdateTime），
  *                   桌面端据此判断本地图标缓存是否仍有效
  *                 - token 为首次配对成功后桌面端签发的会话令牌（手机本地保存，后续连接免确认）
- *                 - manual 为 true 表示用户在手机上手动点击「重新连接」，电脑端会弹出确认框询问是否允许连接
+ *                 - manual 为 true 表示用户在手机上点击「连接电脑」或扫码主动连接，电脑端会弹出确认框询问是否允许连接
  *                 - 无有效 token 时桌面端不立即建立会话，而是推送待确认请求给界面用户；用户允许后签发 token 并回复 welcome
  *                 - apps[].icon 为 data:image/ 前缀的图标 data URL（兼容旧版客户端全量上报），
  *                   单图标不超过 256KB，非法或超限的图标会被忽略
@@ -29,6 +29,7 @@
  *   电脑 → 手机  { type: 'pair-rejected', message? }   电脑端拒绝 / 确认超时，随后断开连接
  *   电脑 → 手机  { type: 'disconnect', message? }      电脑端用户主动断开连接，手机暂停自动重连（点击「重新连接」或在电脑端重新连接后恢复）
  *   手机 → 电脑  { type: 'disconnect', source: 'phone', message? } 手机端用户主动断开连接；电脑端清理会话 / ADB 保活 / 投屏并抑制自动重连
+ *   - 电脑端主动连接手机时，手机端先弹框确认是否允许，允许后才发送 hello；该方向握手不再重复弹出电脑端确认框
  *   电脑 → 手机  { type: 'welcome', desktop: { name, version }, apkVersion, token }
  *                 - apkVersion 为桌面端携带的手机端 APK 版本，供桌面端通过 ADB 判断是否需要更新手机 App
  *                 - token 为本次会话令牌（首次配对时签发，手机应持久化）

@@ -89,9 +89,7 @@ const state = reactive({
     appName: '',
     castingStarted: false,
     checking: false,
-    pairing: false,
     error: '',
-    notice: '',
   },
   // 已配对设备（本机保存的会话令牌）
   pairedDevices: [],
@@ -108,7 +106,6 @@ const state = reactive({
     adbVersion: '',
     adbDevices: [],
     adbAuto: { status: 'idle', host: '', address: '', message: '' },
-    pairQr: { status: 'idle', matrix: [], error: '', address: '' },
     sessions: {},
   },
 });
@@ -178,9 +175,7 @@ function openWirelessGuide(device, app = null, options = {}) {
     appName: app?.name ?? options.appName ?? '',
     castingStarted: Boolean(options.castingStarted),
     checking: false,
-    pairing: false,
     error: '',
-    notice: '',
   };
 }
 
@@ -194,9 +189,7 @@ function closeWirelessGuide() {
     appName: '',
     castingStarted: false,
     checking: false,
-    pairing: false,
     error: '',
-    notice: '',
   };
   // 引导打开前已下发投屏（如桌面快捷方式 / 启动失败的会话）：取消未成功的投屏，避免界面残留「正在投屏」
   if (guide.open && guide.castingStarted && guide.appId && connection) {
@@ -228,9 +221,7 @@ function finishWirelessGuide() {
     appName: '',
     castingStarted: false,
     checking: false,
-    pairing: false,
     error: '',
-    notice: '',
   };
   if (device && guide.appId && connection && !device.casting?.includes(guide.appId)) {
     connection.cast(device.id, guide.appId, true).catch(() => toast('发送投屏指令失败'));
@@ -249,7 +240,7 @@ function finishWirelessGuide() {
 // 无线调试由后台心跳自动连上时，引导弹窗自动收起并继续投屏
 function syncWirelessGuideWithAdb(auto) {
   const guide = state.wirelessGuide;
-  if (!guide.open || guide.checking || guide.pairing) {
+  if (!guide.open || guide.checking) {
     return;
   }
   if (auto?.status === 'connected' && auto.host && auto.host === guide.host) {
@@ -259,11 +250,11 @@ function syncWirelessGuideWithAdb(auto) {
 
 async function recheckWirelessDebugging() {
   const guide = state.wirelessGuide;
-  if (!guide.open || guide.checking || guide.pairing || !scrcpy?.checkWirelessDebugging) {
+  if (!guide.open || guide.checking || !scrcpy?.checkWirelessDebugging) {
     return;
   }
   const guideKey = `${guide.deviceId}::${guide.host}`;
-  state.wirelessGuide = { ...guide, checking: true, error: '', notice: '' };
+  state.wirelessGuide = { ...guide, checking: true, error: '' };
   try {
     const device = state.devices.find((item) => item.id === guide.deviceId) ?? {
       id: guide.deviceId,
@@ -289,69 +280,6 @@ async function recheckWirelessDebugging() {
       state.wirelessGuide = { ...current, checking: false, error: '检测无线调试失败，请重试' };
     }
   }
-}
-
-async function pairWirelessDebugging(address, code) {
-  const guide = state.wirelessGuide;
-  if (!guide.open || guide.pairing || !scrcpy?.pairWirelessDebugging) {
-    return;
-  }
-  const guideKey = `${guide.deviceId}::${guide.host}`;
-  state.wirelessGuide = { ...guide, pairing: true, error: '', notice: '' };
-  try {
-    const device = state.devices.find((item) => item.id === guide.deviceId) ?? {
-      id: guide.deviceId,
-      address: guide.host,
-    };
-    const result = await scrcpy.pairWirelessDebugging(device, address, code);
-    const current = state.wirelessGuide;
-    if (!current.open || `${current.deviceId}::${current.host}` !== guideKey) {
-      return;
-    }
-    if (result?.ok && result.connected) {
-      finishWirelessGuide();
-      return;
-    }
-    if (result?.ok) {
-      state.wirelessGuide = {
-        ...current,
-        pairing: false,
-        error: '',
-        notice: '配对成功，正在等待无线调试连接；保持手机无线调试页面打开，稍等几秒即可自动连上',
-      };
-      return;
-    }
-    state.wirelessGuide = {
-      ...current,
-      pairing: false,
-      error: result?.error || '配对失败，请检查配对地址与 6 位配对码',
-    };
-  } catch {
-    const current = state.wirelessGuide;
-    if (current.open && `${current.deviceId}::${current.host}` === guideKey) {
-      state.wirelessGuide = { ...current, pairing: false, error: '配对失败，请重试' };
-    }
-  }
-}
-
-async function startWirelessPairing() {
-  const guide = state.wirelessGuide;
-  if (!guide.open || !scrcpy?.startWirelessPairing) {
-    return;
-  }
-  const device = state.devices.find((item) => item.id === guide.deviceId) ?? {
-    id: guide.deviceId,
-    address: guide.host,
-  };
-  try {
-    await scrcpy.startWirelessPairing(device);
-  } catch {
-    // 拉起扫码配对失败时保留界面，用户可点击刷新重试
-  }
-}
-
-function stopWirelessPairing() {
-  scrcpy?.stopWirelessPairing?.()?.catch?.(() => {});
 }
 
 function clearReconnecting(key) {
@@ -1050,9 +978,6 @@ export function useDevices() {
     openWirelessGuide,
     closeWirelessGuide,
     recheckWirelessDebugging,
-    pairWirelessDebugging,
-    startWirelessPairing,
-    stopWirelessPairing,
     selectDevice,
     manageApp,
     toggleApp,

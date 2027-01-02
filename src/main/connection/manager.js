@@ -21,7 +21,8 @@ const HEARTBEAT_INTERVAL_MS = 10 * 1000;
 const SESSION_TIMEOUT_MS = 30 * 1000;
 const DISCOVERY_INTERVAL_MS = 3 * 1000;
 const DISCOVERY_TTL_MS = 30 * 1000;
-const CONNECT_TIMEOUT_MS = 5 * 1000;
+// 电脑主动连接手机时，手机端会弹框请用户确认，预留足够的确认时间
+const CONNECT_TIMEOUT_MS = 60 * 1000;
 const APP_PROBE_TIMEOUT_MS = 1500;
 const PAIR_TIMEOUT_MS = 60 * 1000;
 const ICON_REQUEST_LIMIT = 500;
@@ -1205,7 +1206,22 @@ function handleDeviceMessage(session, message) {
     case 'hello': {
       const info = message.device ?? {};
       const id = info.id || `${session.address}:${session.port}`;
-      // 用户在手机上手动点击「重新连接」：解除电脑端主动断开抑制，并弹出电脑端确认框
+      // 电脑端主动发起的连接：手机端已弹框确认允许，电脑端直接完成握手并保存令牌
+      if (session.direction === 'outbound') {
+        let issued = state.paired.get(id);
+        const isNew = !issued;
+        if (!issued) {
+          issued = crypto.randomBytes(24).toString('hex');
+          state.paired.set(id, issued);
+          savePairedDevices();
+          pushPairedDevices();
+        }
+        session.token = issued;
+        state.manuallyDisconnected.delete(id);
+        acceptHello(session, message, id);
+        break;
+      }
+      // 用户在手机上手动点击「连接电脑」：解除电脑端主动断开抑制，并弹出电脑端确认框
       if (message.manual === true) {
         state.manuallyDisconnected.delete(id);
         requestPairing(session, message, id);
@@ -1355,6 +1371,15 @@ function handleDeviceMessage(session, message) {
 function handleSocketClose(session) {
   state.pendingSockets.delete(session);
   clearPendingPairing(session);
+  if (!session.device && session.direction === 'outbound') {
+    clearTimeout(session.connectTimer);
+    session.connectTimer = null;
+    if (!session.closed && !session.timedOut && !session.failureNotified) {
+      session.failureNotified = true;
+      notify('connection:error', '手机端未允许本次连接或连接已取消');
+    }
+    session.closed = true;
+  }
   if (session.device) {
     const closedEvent = { type: '' };
     closedEvent.type = 'storage' + '-session-closed';
@@ -1585,6 +1610,7 @@ function handleHttpRequest(req, res) {
         host: state.info?.host ?? '',
         tcpPort: state.info?.tcpPort ?? null,
         connectScheme: getConnectScheme(),
+        connectPackage: getConnectPackage(),
         apkName: apk?.name ?? null,
         apkVersion: apk?.version ?? '',
         apkSize: apk?.size ?? 0,
@@ -1728,14 +1754,18 @@ export async function connectToPhone(ip, port = state.ports?.phone ?? PHONE_PORT
   socket.once('error', () => {
     if (!errorNotified && !session.device) {
       errorNotified = true;
+      session.failureNotified = true;
+      clearTimeout(session.connectTimer);
       notify('connection:error', `无法连接到 ${host}:${port}`);
     }
   });
 
   session.connectTimer = setTimeout(() => {
     if (!session.device) {
+      session.timedOut = true;
+      clearTimeout(session.connectTimer);
+      notify('connection:error', `连接手机超时，请在手机上确认允许连接`);
       destroySession(session);
-      notify('connection:error', `无法连接到 ${host}:${port}`);
     }
   }, CONNECT_TIMEOUT_MS);
   return { ok: true, connecting: true };
@@ -1750,8 +1780,16 @@ function getConnectScheme() {
   return app.isPackaged ? 'echoconnect' : 'echoconnect-dev';
 }
 
+function getConnectPackage() {
+  return app.isPackaged ? 'com.echo.phone' : 'com.echo.phone.dev';
+}
+
+/**
+ * 电脑端二维码指向本地连接页：手机扫码后由网页尝试自动打开对应版本的 Echo App；
+ * 已安装 App 时自动打开并连接电脑，未安装则停留在网页提示下载安装。
+ */
 function buildConnectUrl() {
-  return `${getConnectScheme()}://connect?host=${encodeURIComponent(state.info.host)}&port=${state.info.tcpPort}`;
+  return `http://${state.info.host}:${state.info.webPort}/connect`;
 }
 
 /** 设置某台手机某个 App 的投屏状态（渲染层 IPC 与桌面快捷方式共用） */
@@ -1792,7 +1830,7 @@ export function castDeviceApp(deviceId, appId, active) {
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
-    // 二维码使用 Echo 自有协议直接打开对应版本的手机端 App，避免被系统默认浏览器 / 第三方 http 处理器截走
+    // 二维码指向桌面端本地连接页：自动唤起已安装的 Echo App，未安装则提示下载安装
     qrText: buildConnectUrl(),
     webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));

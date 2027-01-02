@@ -72,7 +72,8 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('pairRejected');
     expect(java).toContain('desktopDisconnected');
     expect(java).not.toContain('秒后重连');
-    expect(java).toContain('正在等待重新连接');
+    expect(java).toContain('连接电脑');
+    expect(java).toContain('confirmDesktopConnection');
     expect(java).not.toContain('pairingCode');
     expect(java).not.toContain('pairingInput');
     expect(java).not.toContain('手动输入');

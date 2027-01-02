@@ -2,6 +2,7 @@ package com.echo.phone;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -81,6 +82,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -169,6 +172,9 @@ public class MainActivity extends Activity {
     // 最近一次连接目标与重连退避状态
     private volatile String lastHost = "";
     private volatile int lastPort = DESKTOP_TCP_PORT;
+    // 局域网发现的电脑地址（等待用户点击「连接电脑」后才发起连接）
+    private volatile String discoveredHost = "";
+    private volatile int discoveredPort = DESKTOP_TCP_PORT;
     private volatile int reconnectAttempt = 0;
     private volatile Runnable pendingReconnect;
     // 是否已完成握手（已连接时隐藏手机端「重新连接」按钮，避免误触断开正常连接）
@@ -624,9 +630,9 @@ public class MainActivity extends Activity {
         castingBox.addView(castingText);
         statusCard.addView(castingBox, castingBoxParams);
 
-        // 重新连接：断开 / 等待确认时显示，作为状态卡片内的次要操作
+        // 连接电脑：断开 / 等待确认时显示，由用户主动发起连接
         retryButton = new Button(this);
-        retryButton.setText("重新连接");
+        retryButton.setText("连接电脑");
         retryButton.setTextColor(ACCENT);
         retryButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         retryButton.setAllCaps(false);
@@ -644,12 +650,13 @@ public class MainActivity extends Activity {
                 manualReconnect = true;
                 reconnectAttempt = 0;
                 cancelPendingReconnect();
-                String host = lastHost;
+                String host = !TextUtils.isEmpty(discoveredHost) ? discoveredHost : lastHost;
+                int port = !TextUtils.isEmpty(discoveredHost) ? discoveredPort : lastPort;
                 if (TextUtils.isEmpty(host)) {
                     postStatus("正在搜索电脑…");
                     return;
                 }
-                connectTo(host, lastPort, false);
+                connectTo(host, port, false);
             }
         });
         LinearLayout.LayoutParams retryParams = new LinearLayout.LayoutParams(
@@ -1115,7 +1122,12 @@ public class MainActivity extends Activity {
                                         String host = message.optString("host");
                                         int port = message.optInt("port", DESKTOP_TCP_PORT);
                                         if (!TextUtils.isEmpty(host)) {
-                                            connectTo(host, port, true);
+                                            discoveredHost = host.trim();
+                                            discoveredPort = port;
+                                            // 只记录发现的电脑，由用户点击「连接电脑」主动发起连接
+                                            if (!connected && socketRef == null) {
+                                                postStatus("发现电脑，请点击「连接电脑」");
+                                            }
                                         }
                                     }
                                 } catch (Exception ignored) {
@@ -1225,6 +1237,14 @@ public class MainActivity extends Activity {
                                     }
                                     return;
                                 }
+                                // 电脑主动连入：手机端弹框确认是否允许连接
+                                if (!confirmDesktopConnection(remote)) {
+                                    try {
+                                        socket.close();
+                                    } catch (Exception ignored) {
+                                    }
+                                    return;
+                                }
                                 synchronized (MainActivity.this) {
                                     // 电脑主动连入时替换旧会话，保证手动连接 / 重新投屏始终生效
                                     closeSocket();
@@ -1257,7 +1277,68 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** 电脑端拒绝 / 主动断开后暂停自动重连，等待用户手动点击「重新连接」 */
+    /**
+     * 电脑端主动连接手机时，在手机端弹出确认框询问是否允许连接。
+     * 用户允许后返回 true；拒绝、取消、超时或界面不可用时返回 false。
+     */
+    private boolean confirmDesktopConnection(final String remote) {
+        if (!running || isFinishing()) {
+            return false;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] allowed = new boolean[] { false };
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!running || isFinishing()) {
+                    latch.countDown();
+                    return;
+                }
+                try {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("电脑请求连接")
+                            .setMessage("电脑" + (TextUtils.isEmpty(remote) ? "" : "（" + remote + "）")
+                                    + "请求连接这台手机，是否允许？")
+                            .setPositiveButton("允许连接", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface dialog, int which) {
+                                    allowed[0] = true;
+                                    latch.countDown();
+                                }
+                            })
+                            .setNegativeButton("拒绝", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface dialog, int which) {
+                                    allowed[0] = false;
+                                    latch.countDown();
+                                }
+                            })
+                            .setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                                @Override
+                                public void onCancel(android.content.DialogInterface dialog) {
+                                    allowed[0] = false;
+                                    latch.countDown();
+                                }
+                            })
+                            .show();
+                } catch (Exception e) {
+                    allowed[0] = false;
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            if (!latch.await(60, TimeUnit.SECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return allowed[0];
+    }
+
+    /** 电脑端拒绝 / 主动断开后暂停自动重连，等待用户手动点击「连接电脑」 */
     private boolean isReconnectPaused() {
         return pairRejected || desktopDisconnected;
     }
@@ -1320,9 +1401,9 @@ public class MainActivity extends Activity {
                         } catch (Exception ignored) {
                         }
                     }
-                    // 连接失败或握手失败：按指数退避安排下一次重连
-                    if (running && !isReconnectPaused()) {
-                        scheduleReconnect();
+                    // 连接失败或握手失败：不自动重试，等待用户再次点击「连接电脑」或重新扫码
+                    if (running) {
+                        postStatus("无法连接电脑，请点击「连接电脑」重试");
                     }
                     return;
                 }
@@ -1360,7 +1441,7 @@ public class MainActivity extends Activity {
         }
         final long delayMs = delay;
         // 不展示倒计时 / 重试次数，避免电脑端断开后手机状态栏一直闪烁「几秒后重试」
-        postStatus(hasConnected ? "电脑端已断开，正在等待重新连接…" : "正在搜索电脑…");
+        postStatus("正在搜索电脑…");
         final Runnable task = new Runnable() {
             @Override
             public void run() {
@@ -1410,11 +1491,11 @@ public class MainActivity extends Activity {
                         }
                     });
                     if (desktopDisconnected) {
-                        postStatus("电脑端已断开连接，请点击「重新连接」");
+                        postStatus("电脑端已断开连接，请点击「连接电脑」");
                     } else if (pairRejected) {
-                        postStatus("电脑端已拒绝连接，请点击「重新连接」重试");
+                        postStatus("电脑端已拒绝连接，请点击「连接电脑」重试");
                     } else {
-                        scheduleReconnect();
+                        postStatus("与电脑的连接已断开，请点击「连接电脑」重新连接");
                     }
                 }
             }
@@ -2273,10 +2354,10 @@ public class MainActivity extends Activity {
             pairRejected = true;
             connected = false;
             updateRetryButton();
-            // 电脑端拒绝或超时：清除旧令牌，等待用户点击「重新连接」重试
+            // 电脑端拒绝或超时：清除旧令牌，等待用户点击「连接电脑」重试
             clearSessionToken();
-            final String text = "电脑端已拒绝连接或确认超时，请点击「重新连接」重试";
-            postStatus("电脑端已拒绝连接，请点击「重新连接」重试");
+            final String text = "电脑端已拒绝连接或确认超时，请点击「连接电脑」重试";
+            postStatus("电脑端已拒绝连接，请点击「连接电脑」重试");
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -2284,14 +2365,14 @@ public class MainActivity extends Activity {
                 }
             });
         } else if ("disconnect".equals(type)) {
-            // 电脑端用户主动断开：暂停自动重连，等待用户点击「重新连接」或在电脑端重新连接
+            // 电脑端用户主动断开：等待用户点击「连接电脑」或在电脑端重新连接
             desktopDisconnected = true;
             pairRejected = false;
             connected = false;
             updateRetryButton();
             cancelPendingReconnect();
-            final String text = "电脑端已断开连接，点击「重新连接」可重新连接";
-            postStatus("电脑端已断开连接，请点击「重新连接」");
+            final String text = "电脑端已断开连接，点击「连接电脑」可重新连接";
+            postStatus("电脑端已断开连接，请点击「连接电脑」");
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -2650,7 +2731,7 @@ public class MainActivity extends Activity {
         refreshWirelessDebuggingState();
     }
 
-    /** 已连接时显示「断开连接」、隐藏「重新连接」；断开 / 等待确认时相反 */
+    /** 已连接时显示「断开连接」、隐藏「连接电脑」；断开 / 等待确认时相反 */
     private void updateRetryButton() {
         final boolean showRetry = !connected;
         final boolean showDisconnect = connected;
@@ -2687,7 +2768,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         closeSocket();
-        postStatus("已断开连接，点击「重新连接」可重新连接");
+        postStatus("已断开连接，点击「连接电脑」可重新连接");
     }
 
     /** 状态圆点：已连接为绿色，需要用户处理为琥珀色，搜索 / 等待中为灰色 */

@@ -1219,6 +1219,8 @@ describe('HTTP 手机端网页与 APK 下载', () => {
   it('托管手机端网页、/api/info 与带版本号的 /app.apk', async () => {
     const page = await httpRequest(ports.web, '/');
     expect(page.status).toBe(200);
+    expect((await httpRequest(ports.web, '/connect')).status).toBe(200);
+    expect((await httpRequest(ports.web, '/connect?fallback=1')).status).toBe(200);
     expect(page.headers['content-type']).toContain('text/html');
     const pageHtml = page.body.toString('utf8');
     expect(pageHtml).toContain('Echo');
@@ -1230,7 +1232,11 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     expect(pageHtml).toContain('id="downloadBtn"');
     expect(pageHtml).toContain('id="openAppBtn"');
     expect(pageHtml).toContain('connectScheme');
-    expect(pageHtml).toContain('://connect?host=');
+    expect(pageHtml).toContain('connectPackage');
+    expect(pageHtml).toContain('intent://connect?host=');
+    expect(pageHtml).toContain('browser_fallback_url');
+    expect(pageHtml).toContain('/connect?fallback=1');
+    expect(pageHtml).toContain('id="installTip"');
     expect(pageHtml).toContain('id="desktopVersion"');
     expect(pageHtml).toContain('id="apkSize"');
     expect(pageHtml).toContain('id="tcpAddress"');
@@ -1262,6 +1268,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       host: '127.0.0.1',
       tcpPort: ports.tcp,
       connectScheme: 'echoconnect',
+      connectPackage: 'com.echo.phone',
       apkName: `EchoPhone-${androidVersion}.apk`,
       apkVersion: androidVersion,
     });
@@ -1327,6 +1334,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       const info = JSON.parse((await httpRequest(ports.web, '/api/info')).body.toString('utf8'));
       expect(info).toMatchObject({
         connectScheme: 'echoconnect-dev',
+        connectPackage: 'com.echo.phone.dev',
         apkName: `EchoPhone-dev-${androidVersion}.apk`,
         apkVersion: androidVersion,
       });
@@ -1352,7 +1360,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     }
   });
 
-  it('connection:get-info 返回带端口的连接地址，正式版与开发版使用不同扫码协议', () => {
+  it('connection:get-info 的二维码指向本地连接页，正式版与开发版使用不同唤起协议', () => {
     try {
       harness.isPackaged = true;
       const info = invoke('connection:get-info');
@@ -1362,14 +1370,13 @@ describe('HTTP 手机端网页与 APK 下载', () => {
         phonePort: ports.phone,
         udpPort: ports.udp,
         webPort: ports.web,
-        qrText: `echoconnect://connect?host=127.0.0.1&port=${ports.tcp}`,
+        qrText: `http://127.0.0.1:${ports.web}/connect`,
         webUrl: `http://127.0.0.1:${ports.web}/`,
       });
 
-      // 开发版不占用正式版协议，避免手机上同时安装开发版时抢走正式版扫码
       harness.isPackaged = false;
       const devInfo = invoke('connection:get-info');
-      expect(devInfo.qrText).toBe(`echoconnect-dev://connect?host=127.0.0.1&port=${ports.tcp}`);
+      expect(devInfo.qrText).toBe(`http://127.0.0.1:${ports.web}/connect`);
     } finally {
       harness.isPackaged = true;
     }
@@ -1431,7 +1438,9 @@ describe('主动连接手机（devices:connect）', () => {
     ).toBe(false);
   });
 
-  it('连入手机监听端口并完成握手，设备 port 为手机监听端口', async () => {
+  it('电脑主动连入手机监听端口，手机已确认后直接完成握手且不再弹电脑端确认框', async () => {
+    harness.autoApprovePairings = false;
+    const before = harness.sent.length;
     let serverSocket = null;
     const server = tls.createServer(
       { key: tlsKey, cert: tlsCert, minVersion: 'TLSv1.2' },
@@ -1459,6 +1468,18 @@ describe('主动连接手机（devices:connect）', () => {
       port: phonePort,
       status: 'connected',
     });
+    expect(invoke('pairing:list')).toEqual([]);
+    expect(
+      harness.sent
+        .slice(before)
+        .some(
+          (item) =>
+            item.channel === 'connection:pair-requests' &&
+            item.payload?.some((request) => request.deviceId === 'outbound-1'),
+        ),
+    ).toBe(false);
+    expect(invoke('paired:list').some((item) => item.deviceId === 'outbound-1')).toBe(true);
+    harness.autoApprovePairings = true;
 
     serverSocket?.destroy();
     server.close();

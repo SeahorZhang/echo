@@ -1,8 +1,9 @@
 /**
  * 手机端网页：桌面端通过内置 HTTP 服务托管，在手机浏览器中输入电脑端显示的地址打开。
  *
- * 页面用于下载 Android 手机端 App 与展示信息（电脑端 / App 版本、下载大小、连接地址、使用步骤），
- * 已安装 App 时可通过对应版本的 echoconnect(-dev):// 深链直接打开 App 连接电脑；不通过 WebSocket 接入投屏会话。
+ * 页面用于下载 Android 手机端 App 与展示信息（电脑端 / App 版本、下载大小、连接地址、使用步骤）。
+ * 扫码打开本页时：已安装 App 会通过 intent:// 自动打开对应版本 App 并连接电脑；
+ * 未安装 App 时回退到本页提示下载安装；不通过 WebSocket 接入投屏会话。
  * 页面数据来自 GET /api/info（见 manager.js），下载走 GET /app.apk。
  */
 export const MOBILE_PAGE_HTML = `<!doctype html>
@@ -121,6 +122,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     <p class="tip">本页面仅用于下载 Android 手机端 App 与展示信息，不提供网页投屏。安装 App 后会自动读取手机上真实已安装的应用并同步到电脑。</p>
     <a class="btn" id="downloadBtn" href="/app.apk" download="EchoPhone.apk">下载 Echo 手机端 App（Android）</a>
     <a class="btn secondary" id="openAppBtn" href="#" hidden>已安装 Echo？打开 App 连接电脑</a>
+    <p class="tip" id="installTip" hidden>未检测到 Echo 手机端 App，请下载安装后再重新扫描电脑端二维码连接。</p>
     <p class="tip">下载后需允许浏览器安装未知来源应用；安装包签名一致时可直接覆盖升级。</p>
   </section>
 
@@ -141,7 +143,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
   <section class="card">
     <div class="row-head"><h2>使用步骤</h2></div>
     <ol class="steps">
-      <li><span class="num">1</span><span>在手机浏览器输入电脑端「连接手机」里显示的下载地址打开本页，点击上方按钮<strong>下载并安装 App</strong>；已安装可直接点「打开 App 连接电脑」或扫描电脑端二维码。</span></li>
+      <li><span class="num">1</span><span>扫描电脑端二维码会自动打开本页：已安装 App 时自动跳转 App 并在电脑端确认连接；未安装时点击上方按钮<strong>下载并安装 App</strong>。</span></li>
       <li><span class="num">2</span><span>确保手机与电脑连接<strong>同一个 Wi-Fi</strong>。</span></li>
       <li><span class="num">3</span><span>打开「Echo 手机端」，App 会自动发现并连接电脑；首次连接时在电脑端点击「允许并连接」即可。</span></li>
       <li><span class="num">4</span><span>在电脑端选择要投屏的 App，可同时投屏多个 App，并在「最近投屏」中快速恢复。</span></li>
@@ -206,6 +208,28 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     els.statusText.textContent = text;
   }
 
+  var isFallback = new URLSearchParams(location.search).get('fallback') === '1';
+  var installTip = document.getElementById('installTip');
+  if (isFallback && installTip) {
+    installTip.hidden = false;
+  }
+
+  var connectInfo = null;
+  function openEchoApp(info) {
+    if (!info || !info.host || !info.tcpPort) return false;
+    var scheme = info.connectScheme || 'echoconnect';
+    var pkg = info.connectPackage || 'com.echo.phone';
+    var fallbackUrl = location.origin + '/connect?fallback=1';
+    var intentUrl = 'intent://connect?host=' + encodeURIComponent(info.host) +
+      '&port=' + encodeURIComponent(info.tcpPort) +
+      '#Intent;scheme=' + scheme +
+      ';package=' + pkg +
+      ';S.browser_fallback_url=' + encodeURIComponent(fallbackUrl) +
+      ';end';
+    window.location.href = intentUrl;
+    return true;
+  }
+
   // 展示电脑端与安装包信息（版本、大小、地址）；页面不建立投屏连接
   fetch('/api/info')
     .then(function (response) { return response.json(); })
@@ -217,15 +241,21 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
         els.desktopVersion.textContent = 'Echo v' + info.version;
       }
       if (info.host && info.tcpPort) {
+        connectInfo = info;
         els.tcpAddress.textContent = info.host + ':' + info.tcpPort;
         if (els.openAppBtn && detected.platform === 'android') {
           els.openAppBtn.hidden = false;
           els.openAppBtn.onclick = function (event) {
             event.preventDefault();
-            var scheme = info.connectScheme || 'echoconnect';
-            window.location.href = scheme + '://connect?host=' +
-              encodeURIComponent(info.host) + '&port=' + encodeURIComponent(info.tcpPort);
+            openEchoApp(info);
           };
+        }
+        // 手机扫码打开本页：已安装 App 自动唤起并连接电脑（随后由电脑端确认连接）
+        if (detected.platform === 'android' && !isFallback) {
+          setStatus('online', '正在打开 Echo App…');
+          openEchoApp(info);
+        } else if (isFallback) {
+          setStatus('offline', '未安装 Echo App');
         }
       }
       if (info.apkVersion) {

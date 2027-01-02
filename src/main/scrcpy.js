@@ -195,50 +195,6 @@ export function parseMdnsServiceForHost(output, host) {
   return fallback;
 }
 
-/**
- * 解析 `adb pair --qr` 输出的终端二维码（ANSI 上下半块字符）为 0/1 矩阵。
- * 每个字符编码上下两个二维码模块：█ 全黑、▀ 上半黑、▄ 下半黑、空格全白。
- */
-export function parseAdbQrMatrix(output) {
-  const ansi = /\x1b\[[0-9;]*m/g;
-  const lines = String(output ?? '')
-    .replace(ansi, '')
-    .split(/\r?\n/)
-    .filter((line) => /[█▀▄]/.test(line) && /^[█▀▄ ]+$/.test(line));
-  if (!lines.length) {
-    return [];
-  }
-  const matrix = [];
-  for (const line of lines) {
-    const top = [];
-    const bottom = [];
-    for (const ch of [...line]) {
-      // adb 使用白色前景块在黑色终端背景上绘制二维码：块区域代表白色（浅色）模块，空隙代表黑色模块
-      if (ch === '█') {
-        top.push(0);
-        bottom.push(0);
-      } else if (ch === '▀') {
-        top.push(0);
-        bottom.push(1);
-      } else if (ch === '▄') {
-        top.push(1);
-        bottom.push(0);
-      } else {
-        top.push(1);
-        bottom.push(1);
-      }
-    }
-    matrix.push(top);
-    matrix.push(bottom);
-  }
-  const columns = [...lines[0]].length;
-  // 二维码高度为奇数时，终端最后一行下半块是终端黑色背景，不属于二维码
-  while (matrix.length > columns && matrix[matrix.length - 1].every(Boolean)) {
-    matrix.pop();
-  }
-  return matrix;
-}
-
 /** 会话 key：每个投屏 App 一个独立窗口 / 虚拟屏幕；无 appId 时为整机镜像会话 */
 export function scrcpySessionKey(deviceId, appId) {
   return appId ? `${deviceId}::${appId}` : String(deviceId ?? '');
@@ -403,17 +359,11 @@ export function createScrcpyManager({
     adbDevices: [],
     // 自动无线调试连接状态（Echo App 连接后在后台自动尝试 adb 连接，无需用户选择）
     adbAuto: { status: 'idle', host: '', address: '', message: '' },
-    // 扫码配对无线调试状态：starting / waiting / paired / connected / error
-    pairQr: { status: 'idle', matrix: [], error: '', address: '' },
     // sessionKey -> session（每个投屏 App 一个窗口；无 appId 时为整机镜像）
     sessions: {},
   };
   // sessionKey -> ChildProcess
   const children = new Map();
-  // adb pair --qr 进程（连接引导弹窗打开期间保持运行，扫码配对后退出）
-  let pairQrChild = null;
-  let pairQrDevice = null;
-  let pairQrOnPaired = null;
   // host -> 上次自动尝试时间（避免高频重试）
   const autoAttempts = new Map();
   const AUTO_ADB_RETRY_MS = 15000;
@@ -424,15 +374,7 @@ export function createScrcpyManager({
     for (const [key, value] of Object.entries(state.sessions)) {
       sessions[key] = { ...value };
     }
-    return {
-      ...state,
-      adbDevices: state.adbDevices.map((item) => ({ ...item })),
-      pairQr: {
-        ...state.pairQr,
-        matrix: state.pairQr.matrix.map((row) => [...row]),
-      },
-      sessions,
-    };
+    return { ...state, adbDevices: state.adbDevices.map((item) => ({ ...item })), sessions };
   }
 
   function emit() {
@@ -1209,141 +1151,6 @@ export function createScrcpyManager({
     return state.adbPath;
   }
 
-  function setPairQr(patch) {
-    state.pairQr = { ...state.pairQr, ...patch };
-    emit();
-  }
-
-  function stopPairingQr() {
-    if (pairQrChild) {
-      const child = pairQrChild;
-      pairQrChild = null;
-      pairQrDevice = null;
-      pairQrOnPaired = null;
-      try {
-        child.kill();
-      } catch {
-        // 进程可能已退出
-      }
-    }
-    if (state.pairQr.status !== 'idle' || state.pairQr.matrix.length) {
-      setPairQr({ status: 'idle', matrix: [], error: '', address: '' });
-    }
-    return { ok: true };
-  }
-
-  /**
-   * 启动 Android 17+ 扫码配对：运行 `adb pair --qr`，解析其终端二维码供界面展示，
-   * 手机扫描二维码后 adb 自动完成配对并退出；成功后立即尝试无线调试连接。
-   */
-  function startPairingQr(device, options = {}) {
-    const adbPath = ensureAdb();
-    if (!adbPath) {
-      return { ok: false, error: state.error || '未找到内置 adb' };
-    }
-    if (pairQrChild) {
-      const previous = pairQrChild;
-      pairQrChild = null;
-      try {
-        previous.kill();
-      } catch {
-        // 忽略上一次二维码进程退出异常
-      }
-    }
-    pairQrDevice = device ? { ...device } : null;
-    pairQrOnPaired = typeof options?.onPaired === 'function' ? options.onPaired : null;
-    setPairQr({ status: 'starting', matrix: [], error: '', address: '' });
-
-    let child;
-    try {
-      child = spawn(adbPath, ['pair', '--qr'], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...adbEnv, ...(state.adbPath ? { ADB: state.adbPath } : {}) },
-        windowsHide: true,
-      });
-    } catch (error) {
-      setPairQr({ status: 'error', matrix: [], error: `生成配对二维码失败：${error?.message ?? error}` });
-      return { ok: false, error: state.pairQr.error };
-    }
-    pairQrChild = child;
-    let stdout = '';
-    let stderr = '';
-    let matrix = [];
-    let settled = false;
-
-    const complete = (success, rawOutput = '') => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      const target = pairQrDevice;
-      const onPaired = pairQrOnPaired;
-      if (pairQrChild === child) {
-        pairQrChild = null;
-        pairQrDevice = null;
-        pairQrOnPaired = null;
-      }
-      if (!success) {
-        let error = rawOutput.trim() || '配对失败，请刷新二维码重试';
-        if (/failed|error/i.test(rawOutput) && /wrong password|incorrect/i.test(rawOutput)) {
-          error = '配对码不正确，请重新扫描最新的二维码';
-        } else if (/protocol fault|timed out|timeout|refused|failed to connect|cannot connect|no route|unreachable/i.test(rawOutput)) {
-          error = '无法连接到手机，请确认手机与电脑在同一 Wi-Fi，并保持无线调试页面打开';
-        }
-        setPairQr({ status: 'error', matrix, error });
-        return;
-      }
-      setPairQr({ status: 'paired', matrix: [], error: '' });
-      const connected = target ? autoConnect(target, { force: true }) : { ok: false };
-      if (connected?.ok) {
-        setPairQr({ status: 'connected', matrix: [], error: '', address: connected.address ?? '' });
-      }
-      try {
-        onPaired?.({ ok: true, address: connected?.address ?? '' });
-      } catch {
-        // 配对成功回调异常不影响状态更新
-      }
-    };
-
-    child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
-      if (!matrix.length && /Waiting for device to scan QR code/i.test(stdout)) {
-        const parsed = parseAdbQrMatrix(stdout);
-        if (parsed.length) {
-          matrix = parsed;
-          setPairQr({ status: 'waiting', matrix, error: '' });
-        }
-      }
-      if (/Successfully paired/i.test(stdout)) {
-        complete(true, stdout);
-        try {
-          child.kill();
-        } catch {
-          // 已退出
-        }
-      }
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
-    child.once?.('error', (error) => {
-      if (pairQrChild !== child) {
-        return;
-      }
-      complete(false, `生成配对二维码失败：${error?.message ?? error}`);
-    });
-    const onExit = (code) => {
-      if (pairQrChild !== child) {
-        return;
-      }
-      const output = `${stdout}\n${stderr}`.trim();
-      complete(/Successfully paired/i.test(output), output);
-    };
-    child.once?.('exit', onExit);
-    child.once?.('close', onExit);
-    return { ok: true };
-  }
-
   /** 无线调试配对：adb pair <配对地址> <6 位配对码>（Android 11+ 开发者选项 → 无线调试） */
   function pair(address, code) {
     const adbPath = ensureAdb();
@@ -1358,18 +1165,10 @@ export function createScrcpyManager({
     const result = run(adbPath, ['pair', target, pairingCode], 15000);
     const output = `${result.stdout}\n${result.stderr}`.trim();
     const ok = result.ok && /Successfully paired/i.test(output);
-    let error = output || '配对失败，请确认配对地址与配对码';
-    if (!ok) {
-      if (/wrong password|incorrect/i.test(output)) {
-        error = '配对码不正确，请查看手机上最新的 6 位配对码';
-      } else if (/protocol fault|timed out|timeout|refused|failed to connect|cannot connect|no route|unreachable/i.test(output)) {
-        error = '无法连接到配对地址，请确认手机与电脑在同一 Wi-Fi，并保持配对弹窗打开';
-      }
-    }
     return {
       ok,
       message: output,
-      error: ok ? '' : error,
+      error: ok ? '' : output || '配对失败，请确认配对地址与配对码',
     };
   }
 
@@ -1509,7 +1308,6 @@ export function createScrcpyManager({
   }
 
   function stopAll() {
-    stopPairingQr();
     for (const key of [...children.keys()]) {
       stopSession(key);
     }
@@ -1532,8 +1330,6 @@ export function createScrcpyManager({
     syncDevice,
     stopAll,
     pair,
-    startPairingQr,
-    stopPairingQr,
     connect,
     disconnect,
     autoConnect,
