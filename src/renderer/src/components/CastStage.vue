@@ -97,13 +97,6 @@ const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.de
           />
           {{ device.connection === 'usb' ? 'USB 连接' : 'Wi-Fi 连接' }}
         </span>
-        <span
-          v-if="device.via === 'adb'"
-          class="chip bg-accent/10 text-accent"
-          title="Echo App 已退后台，设备通过无线调试（ADB）保持在线"
-        >
-          ADB 保活
-        </span>
         <button
           v-if="adbNeedsWirelessDebugging"
           type="button"

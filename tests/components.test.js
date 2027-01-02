@@ -134,6 +134,7 @@ describe('CastStage 顶行信息', () => {
     expect(text).toContain('80%');
     expect(text).toContain('1080 × 2400');
     expect(text).not.toContain('60 fps');
+    expect(text).not.toContain('ADB 保活');
 
     const icon = wrapper.find('img');
     expect(icon.exists()).toBe(true);
@@ -149,6 +150,13 @@ describe('CastStage 顶行信息', () => {
     expect(disconnectButton.text()).toContain('断开连接');
     await disconnectButton.trigger('click');
     expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+
+  it('通过 ADB 保活的设备在顶行不显示 ADB 保活标签', async () => {
+    const { store, CastStage } = await setup(makeDevice({ via: 'adb' }));
+    const wrapper = mountStage(CastStage, store.selectedDevice.value);
+    expect(wrapper.text()).toContain('Wi-Fi 连接');
+    expect(wrapper.text()).not.toContain('ADB 保活');
   });
 
   it('Echo App 在线但未开启无线调试时在顶行给出提示', async () => {
