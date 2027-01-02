@@ -101,6 +101,12 @@ describe('安全与 Android 兼容性配置', () => {
     // 手机端不再展示延迟
     expect(java).not.toContain('latencyMs');
     expect(java).not.toContain('延迟');
+    // 无线调试引导：手机端提示并可直接跳到系统无线调试设置
+    expect(java).toContain('adb_wifi_enabled');
+    expect(java).toContain('android.settings.WIRELESS_DEBUGGING_SETTINGS');
+    expect(java).toContain('前往无线调试设置');
+    expect(java).toContain('投屏需要开启手机无线调试');
+    expect(java).toContain('refreshWirelessDebuggingState');
     // 手机端不再自带更新检测与下载，统一由桌面端通过 ADB 覆盖安装
     expect(java).not.toContain('checkForUpgrade');
     expect(java).not.toContain('checkUpdate(');

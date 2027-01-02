@@ -106,6 +106,12 @@ public class MainActivity extends Activity {
     private static final int CANVAS = 0xFFF5F6F8;
     private static final int LINE = 0xFFE3E6EC;
     private static final int SOFT_ACCENT = 0xFFF0F1FF;
+    private static final int WARNING = 0xFFB45309;
+    private static final int SUCCESS = 0xFF15803D;
+    private static final int SOFT_WARNING = 0xFFFFF7E6;
+    private static final int SOFT_SUCCESS = 0xFFECFDF5;
+    private static final String ACTION_WIRELESS_DEBUGGING_SETTINGS =
+            "android.settings.WIRELESS_DEBUGGING_SETTINGS";
     private static final int DOT_CONNECTED = 0xFF22C55E;
     private static final int DOT_ATTENTION = 0xFFF59E0B;
     private static final int DOT_IDLE = 0xFF94A3B8;
@@ -159,6 +165,11 @@ public class MainActivity extends Activity {
     private volatile boolean hasConnected = false;
     private Button retryButton;
     private Button disconnectButton;
+    private Button wirelessSettingsButton;
+    private LinearLayout wirelessCard;
+    private TextView wirelessTitle;
+    private TextView wirelessHint;
+    private volatile boolean wirelessDebuggingEnabled = false;
 
     private TextView statusText;
     private View statusDot;
@@ -641,7 +652,52 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         disconnectParams.topMargin = dp(10);
         statusCard.addView(disconnectButton, disconnectParams);
+
+        // 无线调试引导：投屏依赖 ADB，提供手机端直达设置入口与提示
+        wirelessCard = new LinearLayout(this);
+        wirelessCard.setOrientation(LinearLayout.VERTICAL);
+        wirelessCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        wirelessTitle = new TextView(this);
+        wirelessTitle.setTextColor(WARNING);
+        wirelessTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        wirelessTitle.getPaint().setFakeBoldText(true);
+        wirelessCard.addView(wirelessTitle);
+        wirelessHint = new TextView(this);
+        wirelessHint.setTextColor(MUTED);
+        wirelessHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        wirelessHint.setLineSpacing(0, 1.15f);
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintParams.topMargin = dp(3);
+        wirelessCard.addView(wirelessHint, hintParams);
+        wirelessSettingsButton = new Button(this);
+        wirelessSettingsButton.setText("前往无线调试设置");
+        wirelessSettingsButton.setTextColor(ACCENT);
+        wirelessSettingsButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        wirelessSettingsButton.setAllCaps(false);
+        wirelessSettingsButton.getPaint().setFakeBoldText(true);
+        wirelessSettingsButton.setBackground(rounded(Color.WHITE, 10, LINE));
+        wirelessSettingsButton.setPadding(dp(12), dp(9), dp(12), dp(9));
+        wirelessSettingsButton.setMinHeight(0);
+        wirelessSettingsButton.setMinimumHeight(0);
+        wirelessSettingsButton.setElevation(0);
+        wirelessSettingsButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openWirelessDebuggingSettings();
+            }
+        });
+        LinearLayout.LayoutParams wirelessButtonParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wirelessButtonParams.topMargin = dp(8);
+        wirelessCard.addView(wirelessSettingsButton, wirelessButtonParams);
+        LinearLayout.LayoutParams wirelessCardParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wirelessCardParams.topMargin = dp(10);
+        statusCard.addView(wirelessCard, wirelessCardParams);
+
         updateRetryButton();
+        refreshWirelessDebuggingState();
 
         // 应用列表标题
         appsTitle = new TextView(this);
@@ -1773,6 +1829,77 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- 状态展示
+
+    /** 读取系统无线调试开关（Android 11+ 为 adb_wifi_enabled） */
+    private boolean isWirelessDebuggingEnabled() {
+        try {
+            return Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) != 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 刷新手机端无线调试提示与按钮文案（从系统设置返回时自动更新） */
+    private void refreshWirelessDebuggingState() {
+        wirelessDebuggingEnabled = isWirelessDebuggingEnabled();
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (wirelessCard == null || wirelessTitle == null || wirelessHint == null
+                        || wirelessSettingsButton == null) {
+                    return;
+                }
+                if (wirelessDebuggingEnabled) {
+                    wirelessCard.setBackground(rounded(SOFT_SUCCESS, 12, 0));
+                    wirelessTitle.setTextColor(SUCCESS);
+                    wirelessTitle.setText("手机无线调试已开启");
+                    wirelessHint.setText("电脑端会自动连接并可以投屏；如电脑端暂未连上，稍等几秒即可。");
+                    wirelessSettingsButton.setText("查看无线调试设置");
+                } else {
+                    wirelessCard.setBackground(rounded(SOFT_WARNING, 12, 0));
+                    wirelessTitle.setTextColor(WARNING);
+                    wirelessTitle.setText("投屏需要开启手机无线调试");
+                    wirelessHint.setText(
+                            "在「设置 → 更多设置 → 开发者选项 → 无线调试」中打开开关；开启后电脑端会自动连接。若没有开发者选项，请先在「我的设备 → 全部参数与信息」连续点击「OS 版本」7 次。");
+                    wirelessSettingsButton.setText("前往无线调试设置");
+                }
+            }
+        });
+    }
+
+    /** 打开手机系统的无线调试设置页；旧系统或无法直达时回退到开发者选项 / 系统设置 */
+    private void openWirelessDebuggingSettings() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent intent = new Intent(ACTION_WIRELESS_DEBUGGING_SETTINGS);
+                startActivity(intent);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            if (Build.VERSION.SDK_INT < 30) {
+                Toast.makeText(this, "当前系统不支持直接打开无线调试，请在开发者选项中手动开启",
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+            Toast.makeText(this,
+                    "请进入「更多设置 → 开发者选项 → 无线调试」开启；如无开发者选项，请先在「我的设备 → 全部参数与信息」连续点击「OS 版本」7 次",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshWirelessDebuggingState();
+    }
 
     /** 已连接时显示「断开连接」、隐藏「重新连接」；断开 / 等待确认时相反 */
     private void updateRetryButton() {
