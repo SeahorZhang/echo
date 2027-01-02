@@ -149,12 +149,12 @@ const castingApps = computed(() =>
         正在投屏
       </span>
 
-      <div v-if="castingApps.length" class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div v-if="castingApps.length" class="flex min-w-0 flex-auto flex-wrap items-center gap-1.5">
         <!-- 仅做入场动画：退场由 v-for 直接移除节点，避免 AnimatePresence 残留 -->
         <motion.span
           v-for="app in castingApps"
           :key="app.id"
-          class="inline-flex items-center gap-1 rounded-full border border-accent/15 bg-accent/[0.06] py-0.5 pr-1 pl-1 text-[11px] font-medium"
+          class="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-accent/15 bg-accent/[0.06] py-0.5 pr-1 pl-1 text-[11px] font-medium"
           :initial="{ opacity: 0, scale: 0.8 }"
           :animate="{ opacity: 1, scale: 1 }"
           :transition="{ type: 'spring', stiffness: 500, damping: 30 }"
