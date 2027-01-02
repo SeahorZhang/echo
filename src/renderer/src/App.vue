@@ -4,7 +4,6 @@ import { AnimatePresence, motion } from 'motion-v';
 import { TooltipProvider } from 'reka-ui';
 import AppSidebar from './components/AppSidebar.vue';
 import CastView from './components/CastView.vue';
-import AppManageView from './components/AppManageView.vue';
 import RecentView from './components/RecentView.vue';
 import SettingsView from './components/SettingsView.vue';
 import AddDeviceModal from './components/AddDeviceModal.vue';
@@ -63,7 +62,6 @@ onUnmounted(() => {
               :transition="{ duration: 0.18, ease: 'easeOut' }"
             >
               <CastView v-if="view === 'devices'" @add="modalOpen = true" />
-              <AppManageView v-else-if="view === 'apps'" @add="modalOpen = true" />
               <RecentView v-else-if="view === 'recent'" @open-devices="view = 'devices'" />
               <SettingsView v-else :app-version="appVersion" />
             </motion.div>

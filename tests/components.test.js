@@ -81,7 +81,6 @@ async function setup(device) {
   const store = storeModule.useDevices();
   const CastStage = (await import('../src/renderer/src/components/CastStage.vue')).default;
   const AppPicker = (await import('../src/renderer/src/components/AppPicker.vue')).default;
-  const AppManageView = (await import('../src/renderer/src/components/AppManageView.vue')).default;
   const RecentView = (await import('../src/renderer/src/components/RecentView.vue')).default;
   const WirelessDebuggingGuide = (
     await import('../src/renderer/src/components/WirelessDebuggingGuide.vue')
@@ -91,7 +90,6 @@ async function setup(device) {
     store,
     CastStage,
     AppPicker,
-    AppManageView,
     RecentView,
     WirelessDebuggingGuide,
     api,
@@ -463,66 +461,52 @@ describe('AppPicker 应用网格', () => {
   });
 });
 
-describe('手机 App 管理', () => {
-  it('展示应用列表并执行打开 / 强制停止 / 清除数据 / 卸载操作', async () => {
-    const { store, AppManageView, api } = await setup(makeDevice());
-    const wrapper = mount(AppManageView, {
-      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
-    });
+describe('AppPicker 应用管理', () => {
+  it('右键菜单提供管理操作，清除数据与卸载需要二次确认', async () => {
+    const { store, AppPicker, api } = await setup(makeDevice());
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
 
-    expect(wrapper.text()).toContain('手机 App 管理');
-    expect(wrapper.findAll('[data-app-manage-row]')).toHaveLength(2);
-    expect(wrapper.text()).toContain('com.a');
-    expect(wrapper.text()).toContain('投屏中');
+    let menu = await openAppMenu(wrapper, 1);
+    expect(menu).not.toBeNull();
+    expect(menu.textContent).toContain('在手机打开');
+    expect(menu.textContent).toContain('强制停止');
+    expect(menu.textContent).toContain('清除数据');
+    expect(menu.textContent).toContain('卸载应用');
 
-    const secondRow = wrapper.findAll('[data-app-manage-row]')[1];
-    await secondRow.find('[data-manage-action="launch"]').trigger('click');
+    await selectMenuItem('[data-launch-menu-item]');
     await flushPromises();
     expect(api.manageApp).toHaveBeenCalledWith('d1', 'com.b', 'launch');
 
-    await secondRow.find('[data-manage-action="force-stop"]').trigger('click');
+    menu = await openAppMenu(wrapper, 1);
+    await selectMenuItem('[data-force-stop-menu-item]');
     await flushPromises();
     expect(api.manageApp).toHaveBeenCalledWith('d1', 'com.b', 'force-stop');
 
-    // 清除数据需要二次确认
-    await secondRow.find('[data-manage-action="clear-data"]').trigger('click');
+    menu = await openAppMenu(wrapper, 1);
+    await selectMenuItem('[data-clear-data-menu-item]');
     await nextTick();
     expect(document.body.textContent).toContain('清除应用数据');
     expect(document.body.textContent).toContain('将清除「设置」在手机上的全部数据');
     expect(api.manageApp).not.toHaveBeenCalledWith('d1', 'com.b', 'clear-data');
-    const confirm = document.querySelector('[data-confirm-manage]');
-    expect(confirm).not.toBeNull();
-    confirm.click();
+    const clearConfirm = document.querySelector('[data-confirm-manage]');
+    expect(clearConfirm).not.toBeNull();
+    clearConfirm.click();
     await flushPromises();
     expect(api.manageApp).toHaveBeenCalledWith('d1', 'com.b', 'clear-data');
 
-    // 卸载同样需要确认
-    await secondRow.find('[data-manage-action="uninstall"]').trigger('click');
+    menu = await openAppMenu(wrapper, 1);
+    await selectMenuItem('[data-uninstall-menu-item]');
     await nextTick();
     expect(document.body.textContent).toContain('卸载手机应用');
     document.querySelector('[data-confirm-manage]').click();
     await flushPromises();
     expect(api.manageApp).toHaveBeenCalledWith('d1', 'com.b', 'uninstall');
 
-    // 搜索与筛选
-    const search = wrapper.find('input[type="search"]');
-    await search.setValue('com.a');
-    await nextTick();
-    expect(wrapper.findAll('[data-app-manage-row]')).toHaveLength(1);
-    await search.setValue('');
-    store.state.pinnedApps = { d1: ['com.b'] };
-    await nextTick();
-    const pinFilter = wrapper.findAll('button').find((button) => button.text() === '已置顶');
-    await pinFilter.trigger('click');
-    await nextTick();
-    expect(wrapper.findAll('[data-app-manage-row]')).toHaveLength(1);
-    expect(wrapper.text()).toContain('设置');
-
     wrapper.unmount();
   });
 
-  it('未开启无线调试时展示 ADB 提示并打开引导', async () => {
-    const { store, AppManageView } = await setup(makeDevice());
+  it('支持按投屏中 / 已置顶筛选，并在未开启无线调试时展示 ADB 提示', async () => {
+    const { store, AppPicker } = await setup(makeDevice());
     store.state.scrcpy = {
       ...store.state.scrcpy,
       adbAuto: {
@@ -532,14 +516,30 @@ describe('手机 App 管理', () => {
         message: '未发现无线调试服务',
       },
     };
-    const wrapper = mount(AppManageView, {
-      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
-    });
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
     expect(wrapper.find('[data-manage-adb-hint]').exists()).toBe(true);
-    expect(wrapper.text()).toContain('管理操作依赖无线调试');
+    expect(wrapper.text()).toContain('投屏与管理操作依赖无线调试');
     const guideButton = wrapper.findAll('button').find((button) => button.text() === '开启引导');
     await guideButton.trigger('click');
     expect(store.state.wirelessGuide.open).toBe(true);
+    store.closeWirelessGuide();
+
+    const castingFilter = wrapper.findAll('button').find((button) => button.text() === '投屏中');
+    await castingFilter.trigger('click');
+    await nextTick();
+    expect(wrapper.findAll('[data-app-button]')).toHaveLength(1);
+    expect(wrapper.text()).toContain('相机');
+
+    const allFilter = wrapper.findAll('button').find((button) => button.text() === '全部');
+    await allFilter.trigger('click');
+    store.state.pinnedApps = { d1: ['com.b'] };
+    await nextTick();
+    const pinnedFilter = wrapper.findAll('button').find((button) => button.text() === '已置顶');
+    await pinnedFilter.trigger('click');
+    await nextTick();
+    expect(wrapper.findAll('[data-app-button]')).toHaveLength(1);
+    expect(wrapper.text()).toContain('设置');
+
     wrapper.unmount();
   });
 });

@@ -8,20 +8,131 @@ import {
   ContextMenuRoot,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
 } from 'reka-ui';
+import { computed, ref } from 'vue';
 import AppScrollArea from './AppScrollArea.vue';
 import { useDevices } from '../stores/devices';
 
-defineProps({
+const props = defineProps({
   device: {
     type: Object,
     required: true,
   },
 });
 
-const { state, filteredApps, isPinned, togglePin, toggleApp, sendAppToDesktop } = useDevices();
+const {
+  state,
+  filteredApps,
+  isPinned,
+  togglePin,
+  toggleApp,
+  sendAppToDesktop,
+  manageApp,
+  needsWirelessDebugging,
+  openWirelessGuide,
+} = useDevices();
+
+const filter = ref('all');
+const busy = ref({});
+const confirmState = ref(null);
+
+const FILTERS = [
+  { id: 'all', label: '全部' },
+  { id: 'casting', label: '投屏中' },
+  { id: 'pinned', label: '已置顶' },
+];
+
+const visibleApps = computed(() => {
+  const pinned = new Set(state.pinnedApps[props.device?.id] ?? []);
+  return filteredApps.value.filter((app) => {
+    if (filter.value === 'casting') {
+      return props.device?.casting?.includes(app.id);
+    }
+    if (filter.value === 'pinned') {
+      return pinned.has(app.id);
+    }
+    return true;
+  });
+});
 
 const isCasting = (device, app) => device.casting?.includes(app.id);
+
+function actionKey(app, action) {
+  return `${props.device?.id ?? ''}::${app.id}::${action}`;
+}
+
+function isBusy(app, action) {
+  return Boolean(busy.value[actionKey(app, action)]);
+}
+
+async function executeAction(app, action) {
+  const key = actionKey(app, action);
+  if (busy.value[key]) {
+    return;
+  }
+  busy.value = { ...busy.value, [key]: true };
+  try {
+    await manageApp(props.device, app, action);
+  } finally {
+    const next = { ...busy.value };
+    delete next[key];
+    busy.value = next;
+  }
+}
+
+function requestAction(app, action) {
+  if (action === 'clear-data' || action === 'uninstall') {
+    confirmState.value = { app: { ...app }, action };
+    return;
+  }
+  executeAction(app, action);
+}
+
+async function confirmAction() {
+  const pending = confirmState.value;
+  if (!pending) {
+    return;
+  }
+  const { app, action } = pending;
+  await executeAction(app, action);
+  confirmState.value = null;
+}
+
+const confirmKey = computed(() => {
+  const pending = confirmState.value;
+  if (!pending) {
+    return '';
+  }
+  return `${props.device?.id ?? ''}::${pending.app.id}::${pending.action}`;
+});
+
+const confirmTitle = computed(() =>
+  confirmState.value?.action === 'uninstall' ? '卸载手机应用' : '清除应用数据',
+);
+
+const confirmDescription = computed(() => {
+  const app = confirmState.value?.app;
+  if (!app) {
+    return '';
+  }
+  return confirmState.value.action === 'uninstall'
+    ? `将从手机上卸载「${app.name}」，应用数据会一并删除，且无法恢复。`
+    : `将清除「${app.name}」在手机上的全部数据，且无法恢复。`;
+});
+
+const confirmButtonText = computed(() => {
+  if (confirmKey.value && busy.value[confirmKey.value]) {
+    return confirmState.value?.action === 'uninstall' ? '正在卸载…' : '正在清除…';
+  }
+  return confirmState.value?.action === 'uninstall' ? '确认卸载' : '确认清除';
+});
 </script>
 
 <template>
@@ -29,16 +140,34 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
     <div class="flex flex-wrap items-center justify-between gap-3 px-4">
       <div>
         <h2 class="text-base font-semibold tracking-tight">选择要投屏的 App</h2>
-        <p class="mt-0.5 text-[11px] text-muted">点击 App 开始或停止投屏，右键可置顶或添加到桌面</p>
+        <p class="mt-0.5 text-[11px] text-muted">
+          点击 App 开始或停止投屏，右键可置顶、添加到桌面或管理手机应用
+        </p>
       </div>
 
-      <div class="flex shrink-0 items-center gap-3">
+      <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <div class="flex items-center gap-1 rounded-lg border border-line bg-canvas/60 p-0.5">
+          <button
+            v-for="item in FILTERS"
+            :key="item.id"
+            type="button"
+            class="h-7 rounded-md px-2 text-[11px] font-medium transition"
+            :class="
+              filter === item.id
+                ? 'bg-surface text-accent shadow-sm'
+                : 'text-muted hover:text-[#16181d] dark:hover:text-[#e8ecf3]'
+            "
+            @click="filter = item.id"
+          >
+            {{ item.label }}
+          </button>
+        </div>
         <span class="text-[11px] text-muted">
           已投屏 {{ device.casting.length }} 个 ·
           {{
-            state.keyword.trim()
-              ? `找到 ${filteredApps.length} 个 App`
-              : `共 ${filteredApps.length} 个 App`
+            state.keyword.trim() || filter !== 'all'
+              ? `找到 ${visibleApps.length} 个 App`
+              : `共 ${visibleApps.length} 个 App`
           }}
         </span>
         <label class="relative">
@@ -55,15 +184,33 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
       </div>
     </div>
 
+    <div
+      v-if="needsWirelessDebugging(device)"
+      data-manage-adb-hint
+      class="mx-4 mt-3 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+    >
+      <span class="flex min-w-0 items-center gap-2">
+        <Icon icon="lucide:triangle-alert" class="h-3.5 w-3.5 shrink-0" />
+        投屏与管理操作依赖无线调试（ADB），当前尚未检测到手机无线调试
+      </span>
+      <button
+        type="button"
+        class="btn-secondary h-7 shrink-0 px-2.5 text-[11px]"
+        @click="openWirelessGuide(device)"
+      >
+        开启引导
+      </button>
+    </div>
+
     <AppScrollArea
-      v-if="device.apps.length && filteredApps.length"
+      v-if="device.apps.length && visibleApps.length"
       type="auto"
       class="mt-3 min-h-0 flex-1"
       viewport-class="px-4"
     >
       <div class="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] content-start gap-2">
         <motion.div
-          v-for="(app, index) in filteredApps"
+          v-for="(app, index) in visibleApps"
           :key="app.id"
           class="group relative"
           :initial="{ opacity: 0, scale: 0.9 }"
@@ -107,7 +254,7 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
             <ContextMenuPortal>
               <ContextMenuContent
                 data-app-menu
-                class="z-50 min-w-40 cursor-pointer rounded-lg border border-line bg-surface p-1 text-xs shadow-lg"
+                class="z-50 min-w-44 cursor-pointer rounded-lg border border-line bg-surface p-1 text-xs shadow-lg"
                 :collision-padding="8"
               >
                 <ContextMenuItem
@@ -122,7 +269,6 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
                   />
                   <span>{{ isPinned(app.id, device.id) ? '取消置顶' : '置顶' }}</span>
                 </ContextMenuItem>
-                <ContextMenuSeparator class="my-1 h-px bg-line" />
                 <ContextMenuItem
                   data-desktop-menu-item
                   class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
@@ -150,6 +296,60 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
                     }}
                   </span>
                 </ContextMenuItem>
+                <ContextMenuSeparator class="my-1 h-px bg-line" />
+                <ContextMenuItem
+                  data-launch-menu-item
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  :disabled="isBusy(app, 'launch')"
+                  @select="requestAction(app, 'launch')"
+                >
+                  <Icon
+                    :icon="isBusy(app, 'launch') ? 'lucide:loader-circle' : 'lucide:play'"
+                    class="h-3.5 w-3.5 text-muted"
+                    :class="isBusy(app, 'launch') ? 'animate-spin' : ''"
+                  />
+                  <span>{{ isBusy(app, 'launch') ? '正在打开…' : '在手机打开' }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  data-force-stop-menu-item
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-black/[0.05] data-[highlighted]:text-accent dark:data-[highlighted]:bg-white/[0.08]"
+                  :disabled="isBusy(app, 'force-stop')"
+                  @select="requestAction(app, 'force-stop')"
+                >
+                  <Icon
+                    :icon="isBusy(app, 'force-stop') ? 'lucide:loader-circle' : 'lucide:square'"
+                    class="h-3.5 w-3.5 text-muted"
+                    :class="isBusy(app, 'force-stop') ? 'animate-spin' : ''"
+                  />
+                  <span>{{ isBusy(app, 'force-stop') ? '正在停止…' : '强制停止' }}</span>
+                </ContextMenuItem>
+                <ContextMenuSeparator class="my-1 h-px bg-line" />
+                <ContextMenuItem
+                  data-clear-data-menu-item
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-amber-500/10 data-[highlighted]:text-amber-600 dark:data-[highlighted]:text-amber-400"
+                  :disabled="isBusy(app, 'clear-data')"
+                  @select="requestAction(app, 'clear-data')"
+                >
+                  <Icon
+                    :icon="isBusy(app, 'clear-data') ? 'lucide:loader-circle' : 'lucide:eraser'"
+                    class="h-3.5 w-3.5 text-muted"
+                    :class="isBusy(app, 'clear-data') ? 'animate-spin' : ''"
+                  />
+                  <span>{{ isBusy(app, 'clear-data') ? '正在清除…' : '清除数据…' }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  data-uninstall-menu-item
+                  class="flex h-8 items-center gap-2 rounded-md px-2 text-xs outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:data-[highlighted]:text-red-400"
+                  :disabled="isBusy(app, 'uninstall')"
+                  @select="requestAction(app, 'uninstall')"
+                >
+                  <Icon
+                    :icon="isBusy(app, 'uninstall') ? 'lucide:loader-circle' : 'lucide:trash-2'"
+                    class="h-3.5 w-3.5 text-muted"
+                    :class="isBusy(app, 'uninstall') ? 'animate-spin' : ''"
+                  />
+                  <span>{{ isBusy(app, 'uninstall') ? '正在卸载…' : '卸载应用…' }}</span>
+                </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenuPortal>
           </ContextMenuRoot>
@@ -169,7 +369,15 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
       v-else-if="device.apps.length"
       class="mx-4 mt-3 rounded-xl border border-dashed border-line px-6 py-10 text-center text-xs text-muted"
     >
-      没有找到与「{{ state.keyword.trim() }}」匹配的 App
+      {{
+        state.keyword.trim()
+          ? `没有找到与「${state.keyword.trim()}」匹配的 App`
+          : filter === 'casting'
+            ? '当前没有正在投屏的 App'
+            : filter === 'pinned'
+              ? '还没有置顶的 App'
+              : '没有找到匹配的 App'
+      }}
     </div>
 
     <div
@@ -180,5 +388,86 @@ const isCasting = (device, app) => device.casting?.includes(app.id);
       <br />
       手机完成连接后会自动上报，届时即可在这里点选要投屏的 App
     </div>
+
+    <DialogRoot
+      :open="Boolean(confirmState)"
+      @update:open="
+        (open) => {
+          if (!open) confirmState = null;
+        }
+      "
+    >
+      <DialogPortal>
+        <DialogOverlay as-child>
+          <motion.div
+            class="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm"
+            :initial="{ opacity: 0 }"
+            :animate="{ opacity: 1 }"
+            :transition="{ duration: 0.18 }"
+          />
+        </DialogOverlay>
+        <DialogContent
+          class="fixed top-1/2 left-1/2 z-50 w-[calc(100%-3rem)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl outline-none"
+        >
+          <motion.div
+            :initial="{ opacity: 0, scale: 0.96, y: 10 }"
+            :animate="{ opacity: 1, scale: 1, y: 0 }"
+            :transition="{ type: 'spring', stiffness: 420, damping: 32 }"
+          >
+            <div class="flex items-start justify-between gap-4 px-5 pt-5 pb-4">
+              <div class="flex min-w-0 items-start gap-3">
+                <span
+                  class="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl"
+                  :class="
+                    confirmState?.action === 'uninstall'
+                      ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                  "
+                >
+                  <Icon
+                    :icon="
+                      confirmState?.action === 'uninstall' ? 'lucide:trash-2' : 'lucide:eraser'
+                    "
+                    class="h-4 w-4"
+                  />
+                </span>
+                <div class="min-w-0">
+                  <DialogTitle class="text-base font-semibold tracking-tight">
+                    {{ confirmTitle }}
+                  </DialogTitle>
+                  <DialogDescription class="mt-0.5 text-xs leading-relaxed text-muted">
+                    {{ confirmDescription }}
+                  </DialogDescription>
+                </div>
+              </div>
+              <DialogClose as-child>
+                <button type="button" class="icon-btn" aria-label="关闭">
+                  <Icon icon="lucide:x" class="h-4 w-4" />
+                </button>
+              </DialogClose>
+            </div>
+            <div class="flex items-center justify-end gap-2 border-t border-line px-5 py-3.5">
+              <DialogClose as-child>
+                <button type="button" class="btn-secondary">取消</button>
+              </DialogClose>
+              <button
+                type="button"
+                class="btn-primary bg-red-600 hover:brightness-95"
+                :disabled="Boolean(confirmKey && busy[confirmKey])"
+                data-confirm-manage
+                @click="confirmAction"
+              >
+                <Icon
+                  v-if="confirmKey && busy[confirmKey]"
+                  icon="lucide:loader-circle"
+                  class="h-3.5 w-3.5 animate-spin"
+                />
+                {{ confirmButtonText }}
+              </button>
+            </div>
+          </motion.div>
+        </DialogContent>
+      </DialogPortal>
+    </DialogRoot>
   </div>
 </template>
