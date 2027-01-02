@@ -502,7 +502,7 @@ describe('RecentView 最近投屏', () => {
 });
 
 describe('UpdateCard 更新提示', () => {
-  it('仅在有更新时显示，下载中支持取消', async () => {
+  it('后台下载阶段不显示下载框，下载完成后展示安装卡片', async () => {
     vi.resetModules();
     const listeners = {};
     const updater = {
@@ -518,19 +518,34 @@ describe('UpdateCard 更新提示', () => {
     await flushPromises();
     expect(wrapper.text()).toBe('');
 
-    listeners.status({ state: 'downloading', version: '0.2.11', percent: 35 });
-    await nextTick();
-    expect(wrapper.text()).toContain('发现新版本');
-    expect(wrapper.text()).toContain('v0.2.11');
-    expect(wrapper.text()).toContain('35%');
-    const cancelButton = wrapper.findAll('button').find((button) => button.text() === '取消');
-    expect(cancelButton).toBeTruthy();
-    await cancelButton.trigger('click');
-    expect(updater.cancel).toHaveBeenCalled();
-
-    listeners.status({ state: 'idle' });
+    // 发现新版本并在后台下载时不展示任何下载提示 / 进度
+    listeners.status({ state: 'available', version: '0.2.11' });
     await nextTick();
     expect(wrapper.text()).toBe('');
+    listeners.status({ state: 'downloading', version: '0.2.11', percent: 35 });
+    await nextTick();
+    expect(wrapper.text()).toBe('');
+    listeners.status({ state: 'error', version: '0.2.11', message: '下载失败' });
+    await nextTick();
+    expect(wrapper.text()).toBe('');
+
+    // 下载校验完成后才弹出安装卡片
+    listeners.status({ state: 'downloaded', version: '0.2.11' });
+    await nextTick();
+    expect(wrapper.text()).toContain('更新已就绪');
+    expect(wrapper.text()).toContain('v0.2.11');
+    expect(wrapper.text()).toContain('已在后台下载完成');
+    const installButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '重启并安装');
+    expect(installButton).toBeTruthy();
+    await installButton.trigger('click');
+    expect(updater.install).toHaveBeenCalled();
+    const dismissButton = wrapper.find('button[aria-label="暂不更新"]');
+    expect(dismissButton.exists()).toBe(true);
+    await dismissButton.trigger('click');
+    expect(updater.cancel).toHaveBeenCalled();
+
     wrapper.unmount();
   });
 });

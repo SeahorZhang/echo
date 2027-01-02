@@ -1,90 +1,54 @@
 <script setup>
 import { Icon } from '@iconify/vue';
+import { AnimatePresence, motion } from 'motion-v';
 import { useUpdater } from '../composables/useUpdater';
 
-const {
-  text,
-  title,
-  version,
-  isVisible,
-  isDownloading,
-  isDownloaded,
-  isError,
-  percent,
-  check,
-  install,
-  cancel,
-} = useUpdater();
+const { text, title, version, isVisible, install, cancel } = useUpdater();
 </script>
 
 <template>
-  <div
-    v-if="isVisible"
-    class="mt-auto overflow-hidden rounded-xl border border-accent/20 bg-accent/[0.05] p-3"
-  >
-    <div class="flex items-start gap-2.5">
-      <span
-        class="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-accent/10 text-accent"
-      >
-        <Icon
-          :icon="
-            isError
-              ? 'lucide:triangle-alert'
-              : isDownloaded
-                ? 'lucide:circle-check'
-                : 'lucide:download'
-          "
-          class="h-3.5 w-3.5"
-        />
-      </span>
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center justify-between gap-2">
-          <span class="truncate text-xs font-semibold">{{ title }}</span>
-          <span
-            v-if="version"
-            class="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-accent"
-          >
-            v{{ version }}
-          </span>
-        </div>
-        <p class="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted" :title="text">
-          {{ text }}
-        </p>
-      </div>
-    </div>
-
-    <div v-if="isDownloading" class="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-accent/10">
-      <div
-        class="h-full rounded-full bg-accent transition-[width] duration-200"
-        :style="{ width: `${percent}%` }"
-      ></div>
-    </div>
-
-    <div class="mt-2.5 flex items-center gap-1.5">
-      <button
-        v-if="isDownloaded"
-        type="button"
-        class="btn-primary h-7 flex-1 px-2.5 text-[11px]"
-        @click="install"
-      >
-        重启安装
-      </button>
-      <button
-        v-if="isError"
-        type="button"
-        class="btn-primary h-7 flex-1 px-2.5 text-[11px]"
-        @click="check"
-      >
-        重试
-      </button>
+  <AnimatePresence>
+    <motion.div
+      v-if="isVisible"
+      class="relative overflow-hidden rounded-2xl border border-accent/20 bg-linear-to-b from-accent/[0.09] to-surface p-3 shadow-[0_12px_28px_-20px_rgba(91,91,214,0.65)]"
+      :initial="{ opacity: 0, y: 10, scale: 0.98 }"
+      :animate="{ opacity: 1, y: 0, scale: 1 }"
+      :exit="{ opacity: 0, y: 6, scale: 0.98 }"
+      :transition="{ duration: 0.2, ease: 'easeOut' }"
+    >
       <button
         type="button"
-        class="btn-secondary h-7 px-2.5 text-[11px]"
-        :class="{ 'flex-1': !isDownloaded && !isError }"
+        class="absolute top-1.5 right-1.5 grid h-6 w-6 place-items-center rounded-lg text-muted transition hover:bg-black/[0.05] hover:text-[#16181d] dark:hover:bg-white/[0.08] dark:hover:text-[#e8ecf3]"
+        aria-label="暂不更新"
+        title="暂不更新"
         @click="cancel"
       >
-        取消
+        <Icon icon="lucide:x" class="h-3.5 w-3.5" />
       </button>
-    </div>
-  </div>
+
+      <div class="flex items-center gap-2.5 pr-5">
+        <span
+          class="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-accent text-white shadow-sm shadow-accent/25"
+        >
+          <Icon icon="lucide:sparkles" class="h-4 w-4" />
+        </span>
+        <span class="min-w-0 truncate text-xs font-semibold">{{ title }}</span>
+      </div>
+
+      <p class="mt-2 text-[11px] leading-relaxed text-muted">
+        <span v-if="version" class="mr-1 font-mono text-[10px] font-medium text-accent"
+          >v{{ version }}</span
+        >{{ text }}
+      </p>
+
+      <button
+        type="button"
+        class="btn-primary mt-2.5 h-8 w-full rounded-xl text-[11px]"
+        @click="install"
+      >
+        <Icon icon="lucide:rotate-cw" class="h-3.5 w-3.5" />
+        重启并安装
+      </button>
+    </motion.div>
+  </AnimatePresence>
 </template>

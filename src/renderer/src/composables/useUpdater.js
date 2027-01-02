@@ -1,7 +1,5 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 
-const BUSY_STATES = new Set(['checking', 'available', 'downloading', 'downloaded', 'unsupported']);
-
 export function useUpdater() {
   const updater = window.echo?.updater;
   const status = ref({});
@@ -26,39 +24,12 @@ export function useUpdater() {
     unsubscribe?.();
   });
 
-  const text = computed(() => {
-    const { state, percent, message } = status.value;
-    switch (state) {
-      case 'available':
-        return '准备下载更新…';
-      case 'downloading':
-        return `正在下载更新 ${percent ?? 0}%`;
-      case 'downloaded':
-        return '新版本已下载，重启即可完成更新';
-      case 'error':
-        return message ?? '更新失败';
-      default:
-        return '';
-    }
-  });
-
-  const title = computed(() => {
-    if (status.value.state === 'downloaded') return '更新已就绪';
-    if (status.value.state === 'error') return '更新失败';
-    return '发现新版本';
-  });
-
-  const version = computed(() => status.value.version ?? '');
-  const isVisible = computed(
-    () =>
-      ['available', 'downloading', 'downloaded'].includes(status.value.state) ||
-      (status.value.state === 'error' && Boolean(status.value.version)),
-  );
-  const isDownloading = computed(() => status.value.state === 'downloading');
+  // 检查与下载都在后台静默进行，只有安装包下载校验完成后才展示提示
   const isDownloaded = computed(() => status.value.state === 'downloaded');
-  const isError = computed(() => status.value.state === 'error');
-  const isBusy = computed(() => BUSY_STATES.has(status.value.state));
-  const percent = computed(() => status.value.percent ?? 0);
+  const isVisible = computed(() => isDownloaded.value);
+  const version = computed(() => status.value.version ?? '');
+  const title = computed(() => (isDownloaded.value ? '更新已就绪' : ''));
+  const text = computed(() => (isDownloaded.value ? '已在后台下载完成，重启 Echo 后自动安装' : ''));
 
   const check = () => updater?.check();
   const install = () => updater?.install();
@@ -66,15 +37,11 @@ export function useUpdater() {
 
   return {
     status,
-    text,
     title,
+    text,
     version,
     isVisible,
-    isDownloading,
     isDownloaded,
-    isError,
-    isBusy,
-    percent,
     check,
     install,
     cancel,

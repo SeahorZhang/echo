@@ -25,3 +25,10 @@ export const motion = {
   button: passthrough('button'),
   div: passthrough('div'),
 };
+
+export const AnimatePresence = defineComponent({
+  name: 'AnimatePresenceStub',
+  setup(_props, { slots }) {
+    return () => slots.default?.();
+  },
+});
