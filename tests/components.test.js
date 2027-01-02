@@ -49,7 +49,7 @@ async function setup(device) {
   };
   const scrcpyApi = {
     getStatus: vi.fn().mockResolvedValue({ available: true, sessions: {}, adbDevices: [] }),
-    getAlwaysOnTop: vi.fn().mockResolvedValue(true),
+    getAlwaysOnTop: vi.fn().mockResolvedValue(false),
     setAlwaysOnTop: vi.fn().mockImplementation(async (enabled) => enabled),
     onState: vi.fn((cb) => (listeners.scrcpyState = cb)),
     start: vi.fn().mockResolvedValue({ ok: true }),
@@ -120,15 +120,16 @@ describe('CastStage 顶行信息', () => {
   it('投屏窗口置顶开关可切换并持久化到主进程', async () => {
     const { store, CastStage, scrcpyApi } = await setup(makeDevice());
     const wrapper = mountStage(CastStage, store.selectedDevice.value);
-    const pin = wrapper.find('button[aria-label="取消投屏窗口置顶"]');
+    // 默认不置顶，不遮挡其他窗口
+    const pin = wrapper.find('button[aria-label="置顶投屏窗口"]');
     expect(pin.exists()).toBe(true);
-    expect(pin.attributes('aria-pressed')).toBe('true');
+    expect(pin.attributes('aria-pressed')).toBe('false');
 
     await pin.trigger('click');
     await flushPromises();
-    expect(scrcpyApi.setAlwaysOnTop).toHaveBeenCalledWith(false);
-    expect(store.state.scrcpy.alwaysOnTop).toBe(false);
-    expect(wrapper.find('button[aria-label="置顶投屏窗口"]').exists()).toBe(true);
+    expect(scrcpyApi.setAlwaysOnTop).toHaveBeenCalledWith(true);
+    expect(store.state.scrcpy.alwaysOnTop).toBe(true);
+    expect(wrapper.find('button[aria-label="取消投屏窗口置顶"]').exists()).toBe(true);
   });
 
   it('USB 连接时只显示 USB 连接，未选择 App 时给出引导', async () => {

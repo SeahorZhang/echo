@@ -265,7 +265,7 @@ export function buildScrcpyArgs(device, serial, appId, appName, options = {}) {
   const tablet = Boolean(appId);
   const size = getScrcpyWindowSize(device, null, { tablet });
   const scaleFactor = Math.min(4, Math.max(1, Number(device?.scaleFactor) || 1));
-  const alwaysOnTop = options.alwaysOnTop ?? device?.alwaysOnTop ?? true;
+  const alwaysOnTop = options.alwaysOnTop ?? device?.alwaysOnTop ?? false;
   const args = [
     `--serial=${serial}`,
     `--window-title=${title}`,
@@ -757,7 +757,7 @@ export function createScrcpyManager({
       windowY: Number.isFinite(Number(layoutDevice?.windowY))
         ? Number(layoutDevice.windowY)
         : null,
-      alwaysOnTop: layoutDevice?.alwaysOnTop !== false,
+      alwaysOnTop: layoutDevice?.alwaysOnTop === true,
       // 实际编码帧率：从 scrcpy --print-fps 输出解析，未输出前为 null
       fps: null,
     };
@@ -802,7 +802,7 @@ export function createScrcpyManager({
     }
 
     const args = buildScrcpyArgs(layoutDevice, serial, id, appName, {
-      alwaysOnTop: layoutDevice?.alwaysOnTop !== false,
+      alwaysOnTop: layoutDevice?.alwaysOnTop === true,
     });
     let child;
     try {

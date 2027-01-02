@@ -214,7 +214,6 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     ).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · 小米 15 · 抖音',
-      '--always-on-top',
       '--stay-awake',
       '--window-borderless',
       '--audio-source=output',
@@ -228,7 +227,6 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(buildScrcpyArgs({ name: '小米 15' }, 'serial-1', null)).toEqual([
       '--serial=serial-1',
       '--window-title=Echo · 小米 15',
-      '--always-on-top',
       '--window-width=342',
       '--window-height=760',
       '--stay-awake',
@@ -241,10 +239,13 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(parseFpsFromLine('45 fps (+3 frames skipped)')).toBe(45);
     expect(parseFpsFromLine('no fps info')).toBeNull();
     expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
-    // 关闭置顶：不传 --always-on-top
+    // 默认不置顶：不传 --always-on-top；开启置顶后才传
     expect(
-      buildScrcpyArgs({ name: '小米 15', alwaysOnTop: false }, 'serial-1', 'com.a', '应用'),
+      buildScrcpyArgs({ name: '小米 15' }, 'serial-1', 'com.a', '应用'),
     ).not.toContain('--always-on-top');
+    expect(
+      buildScrcpyArgs({ name: '小米 15', alwaysOnTop: true }, 'serial-1', 'com.a', '应用'),
+    ).toContain('--always-on-top');
     // Retina 高分屏：按物理像素设置弹性大屏尺寸与 DPI，且不使用与 flex-display 冲突的窗口尺寸参数
     const retinaArgs = buildScrcpyArgs(
       { name: '小米 15', windowWidth: 1328, windowHeight: 830, scaleFactor: 2 },
@@ -366,7 +367,6 @@ describe('scrcpy 管理器', () => {
     expect(spawn.mock.calls[0][1]).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · Pixel 9 · 应用 A',
-      '--always-on-top',
       '--stay-awake',
       '--window-borderless',
       '--audio-source=output',
@@ -379,7 +379,6 @@ describe('scrcpy 管理器', () => {
     expect(spawn.mock.calls[1][1]).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · Pixel 9 · 应用 B',
-      '--always-on-top',
       '--stay-awake',
       '--window-borderless',
       '--audio-source=output',

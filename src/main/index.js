@@ -46,7 +46,7 @@ const CAST_SPLASH_MAX_VISIBLE_MS = 1100;
 const CAST_MEMORY_FILE = 'cast-window-memory-v2.json';
 const CAST_PREFS_FILE = 'cast-prefs.json';
 let castWindowMemory = null;
-let castPrefs = { alwaysOnTop: true };
+let castPrefs = { alwaysOnTop: false };
 let castStateLoaded = false;
 let castMemorySaveTimer = null;
 let castCaptureTimer = null;
@@ -76,11 +76,11 @@ function loadCastPersistentState() {
     if (savedPrefs && typeof savedPrefs === 'object') {
       castPrefs = {
         alwaysOnTop:
-          typeof savedPrefs.alwaysOnTop === 'boolean' ? savedPrefs.alwaysOnTop : true,
+          typeof savedPrefs.alwaysOnTop === 'boolean' ? savedPrefs.alwaysOnTop : false,
       };
     }
   } catch {
-    castPrefs = { alwaysOnTop: true };
+    castPrefs = { alwaysOnTop: false };
   }
 }
 
@@ -572,7 +572,7 @@ function withCastWindowBounds(device, onlyAppId) {
       ...device,
       windowBoundsByApp: boundsByApp,
       scaleFactor: Number(display.scaleFactor) || 1,
-      alwaysOnTop: castPrefs.alwaysOnTop !== false,
+      alwaysOnTop: castPrefs.alwaysOnTop === true,
     };
   } catch {
     return device;
@@ -771,7 +771,7 @@ function registerScrcpyIpc() {
   );
   ipcMain.handle('scrcpy:get-always-on-top', () => {
     loadCastPersistentState();
-    return castPrefs.alwaysOnTop !== false;
+    return castPrefs.alwaysOnTop === true;
   });
   ipcMain.handle('scrcpy:set-always-on-top', (_event, enabled) => {
     loadCastPersistentState();

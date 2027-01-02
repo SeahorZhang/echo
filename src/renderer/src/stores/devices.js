@@ -88,7 +88,7 @@ const state = reactive({
   scrcpy: {
     available: null,
     error: '',
-    alwaysOnTop: true,
+    alwaysOnTop: false,
     version: '',
     adbVersion: '',
     adbDevices: [],
@@ -595,7 +595,7 @@ function stopScrcpy(device, appId) {
 // 切换投屏窗口置顶偏好（持久化到主进程，新打开的投屏窗口生效）
 function setScrcpyAlwaysOnTop(enabled) {
   const value = Boolean(enabled);
-  const previous = state.scrcpy.alwaysOnTop !== false;
+  const previous = state.scrcpy.alwaysOnTop === true;
   state.scrcpy.alwaysOnTop = value;
   if (!scrcpy?.setAlwaysOnTop) {
     return;

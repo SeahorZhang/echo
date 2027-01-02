@@ -218,23 +218,23 @@ const castingApps = computed(() =>
           type="button"
           class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition"
           :class="
-            state.scrcpy?.alwaysOnTop !== false
+            state.scrcpy?.alwaysOnTop === true
               ? 'border-accent/40 bg-accent/10 text-accent'
               : 'border-line bg-surface text-muted hover:bg-black/[0.03] hover:text-[#16181d] dark:hover:bg-white/[0.06] dark:hover:text-[#e8ecf3]'
           "
-          :aria-label="state.scrcpy?.alwaysOnTop !== false ? '取消投屏窗口置顶' : '置顶投屏窗口'"
-          :aria-pressed="state.scrcpy?.alwaysOnTop !== false"
+          :aria-label="state.scrcpy?.alwaysOnTop === true ? '取消投屏窗口置顶' : '置顶投屏窗口'"
+          :aria-pressed="state.scrcpy?.alwaysOnTop === true"
           :title="
-            state.scrcpy?.alwaysOnTop !== false
+            state.scrcpy?.alwaysOnTop === true
               ? '投屏窗口置顶（重新打开投屏后生效）'
               : '投屏窗口不置顶（重新打开投屏后生效）'
           "
-          @click="setScrcpyAlwaysOnTop(state.scrcpy?.alwaysOnTop === false)"
+          @click="setScrcpyAlwaysOnTop(state.scrcpy?.alwaysOnTop !== true)"
         >
           <Icon
             icon="lucide:pin"
             class="h-3 w-3 shrink-0"
-            :class="state.scrcpy?.alwaysOnTop !== false ? 'fill-current' : ''"
+            :class="state.scrcpy?.alwaysOnTop === true ? 'fill-current' : ''"
           />
           置顶
         </button>
