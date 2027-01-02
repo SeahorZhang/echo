@@ -215,12 +215,13 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · 小米 15 · 抖音',
       '--always-on-top',
-      '--window-width=342',
-      '--window-height=760',
       '--stay-awake',
-      '--no-audio',
+      '--window-borderless',
+      '--audio-source=output',
+      '--video-bit-rate=16M',
       '--print-fps',
-      '--new-display',
+      '--new-display=1280x800/160',
+      '--flex-display',
       '--start-app=+com.demo.douyin',
     ]);
     // 未指定 App（整机镜像）时不创建虚拟屏幕
@@ -231,16 +232,49 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
       '--window-width=342',
       '--window-height=760',
       '--stay-awake',
-      '--no-audio',
+      '--window-borderless',
+      '--audio-source=output',
+      '--video-bit-rate=16M',
       '--print-fps',
     ]);
     expect(parseFpsFromLine('INFO: [fps_counter] 60 fps')).toBe(60);
     expect(parseFpsFromLine('45 fps (+3 frames skipped)')).toBe(45);
     expect(parseFpsFromLine('no fps info')).toBeNull();
     expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
+    // 关闭置顶：不传 --always-on-top
+    expect(
+      buildScrcpyArgs({ name: '小米 15', alwaysOnTop: false }, 'serial-1', 'com.a', '应用'),
+    ).not.toContain('--always-on-top');
+    // Retina 高分屏：按物理像素设置弹性大屏尺寸与 DPI，且不使用与 flex-display 冲突的窗口尺寸参数
+    const retinaArgs = buildScrcpyArgs(
+      { name: '小米 15', windowWidth: 1328, windowHeight: 830, scaleFactor: 2 },
+      'serial-1',
+      'com.a',
+      '应用',
+    );
+    expect(retinaArgs).toContain('--new-display=2656x1660/320');
+    expect(retinaArgs).toContain('--flex-display');
+    expect(retinaArgs.some((item) => item.startsWith('--window-width='))).toBe(false);
+    expect(retinaArgs.some((item) => item.startsWith('--window-height='))).toBe(false);
+    // 大屏自适应：按屏幕工作区高度计算，宽度保持手机比例并与记忆窗口尺寸兼容
+    expect(getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 })).toEqual({
+      width: 382,
+      height: 830,
+    });
+    expect(
+      getScrcpyWindowSize({ windowWidth: 420, windowHeight: 900 }, { width: 1920, height: 965 }),
+    ).toEqual({ width: 420, height: 900 });
     expect(getScrcpyWindowSize({ resolution: '1080 × 2400' })).toEqual({
       width: 342,
       height: 760,
+    });
+    // 平板模式：16:10 横屏并按屏幕工作区自适应
+    expect(
+      getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 }, { tablet: true }),
+    ).toEqual({ width: 1328, height: 830 });
+    expect(getScrcpyWindowSize({ resolution: '1200 × 2608' }, null, { tablet: true })).toEqual({
+      width: 1280,
+      height: 800,
     });
     expect(getScrcpyWindowSize({ resolution: '1080 × 1920' })).toEqual({
       width: 390,
@@ -333,24 +367,26 @@ describe('scrcpy 管理器', () => {
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · Pixel 9 · 应用 A',
       '--always-on-top',
-      '--window-width=342',
-      '--window-height=760',
       '--stay-awake',
-      '--no-audio',
+      '--window-borderless',
+      '--audio-source=output',
+      '--video-bit-rate=16M',
       '--print-fps',
-      '--new-display',
+      '--new-display=1280x800/160',
+      '--flex-display',
       '--start-app=+com.a',
     ]);
     expect(spawn.mock.calls[1][1]).toEqual([
       '--serial=192.168.1.20:5555',
       '--window-title=Echo · Pixel 9 · 应用 B',
       '--always-on-top',
-      '--window-width=342',
-      '--window-height=760',
       '--stay-awake',
-      '--no-audio',
+      '--window-borderless',
+      '--audio-source=output',
+      '--video-bit-rate=16M',
       '--print-fps',
-      '--new-display',
+      '--new-display=1280x800/160',
+      '--flex-display',
       '--start-app=+com.b',
     ]);
     expect(manager.getStatus().sessions['d1::com.a']).toMatchObject({
@@ -762,7 +798,7 @@ describe('scrcpy 管理器', () => {
     // 指定 App：虚拟屏幕窗口
     expect(manager.start(DEVICE, 'com.b', '应用 B').ok).toBe(true);
     expect(spawn.mock.calls[0][1]).toEqual(
-      expect.arrayContaining(['--new-display', '--start-app=+com.b']),
+      expect.arrayContaining(['--new-display=1280x800/160', '--flex-display', '--start-app=+com.b']),
     );
     // 不指定 App：整机镜像窗口（不创建虚拟屏幕）
     expect(manager.start(DEVICE, null).ok).toBe(true);
@@ -812,6 +848,7 @@ describe('项目内置视频组件', () => {
     expect(source).toContain('SCRCPY_SERVER_PATH');
     expect(source).toContain('bundleDirs');
     expect(source).toContain('--new-display');
+    expect(source).toContain('TABLET_DPI');
   });
 });
 

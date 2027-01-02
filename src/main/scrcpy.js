@@ -187,20 +187,56 @@ export function scrcpySessionKey(deviceId, appId) {
   return appId ? `${deviceId}::${appId}` : String(deviceId ?? '');
 }
 
+/** 大屏（弹性显示）基准密度：等效 160dpi，让 App 以平板 / 桌面大屏布局展示 */
+export const TABLET_DPI = 160;
+
 /**
- * 计算投屏窗口尺寸（与手机分辨率同比例，限制最大宽高），同时用于 scrcpy 窗口与打开过渡屏幕，
- * 避免窗口启动时大小跳变或露出空白闪烁。
+ * 计算投屏窗口内容区尺寸：
+ *  - 优先使用调用方指定的窗口尺寸（如记忆的用户尺寸 / 大屏自适应结果）
+ *  - 平板模式（按 App 投屏）使用 16:10 横屏比例，普通整机镜像使用手机分辨率比例
+ *  - 传入屏幕工作区时按大屏自适应（占可用高度约 86%，上限 1100px）
+ *  - 否则使用默认尺寸（兼容旧调用与测试）
  */
-export function getScrcpyWindowSize(device) {
+export function getScrcpyWindowSize(device, workArea, { tablet = false } = {}) {
+  const explicitWidth = Number(device?.windowWidth);
+  const explicitHeight = Number(device?.windowHeight);
+  if (
+    Number.isFinite(explicitWidth) &&
+    Number.isFinite(explicitHeight) &&
+    explicitWidth >= 220 &&
+    explicitHeight >= 360
+  ) {
+    return { width: Math.round(explicitWidth), height: Math.round(explicitHeight) };
+  }
   const match = /(\d+)\s*[×xX]\s*(\d+)/.exec(String(device?.resolution ?? ''));
   let ratio = match ? Number(match[1]) / Number(match[2]) : 1080 / 2400;
   if (!Number.isFinite(ratio) || ratio <= 0) {
     ratio = 1080 / 2400;
   }
+  if (tablet) {
+    ratio = 16 / 10;
+  }
   // 防止异常分辨率导致窗口过扁或过窄
-  ratio = Math.min(1.2, Math.max(0.35, ratio));
-  const maxWidth = 390;
-  const maxHeight = 760;
+  ratio = tablet ? ratio : Math.min(1.2, Math.max(0.35, ratio));
+  if (
+    workArea &&
+    Number.isFinite(workArea.width) &&
+    Number.isFinite(workArea.height) &&
+    workArea.width > 0 &&
+    workArea.height > 0
+  ) {
+    const maxHeight = Math.min(1100, Math.max(420, Math.round(workArea.height * 0.86)));
+    const maxWidth = Math.max(240, Math.round(workArea.width * 0.9));
+    let height = maxHeight;
+    let width = Math.round(height * ratio);
+    if (width > maxWidth) {
+      width = maxWidth;
+      height = Math.round(width / ratio);
+    }
+    return { width: Math.max(220, width), height: Math.max(360, height) };
+  }
+  const maxWidth = tablet ? 1280 : 390;
+  const maxHeight = tablet ? 800 : 760;
   let width = maxWidth;
   let height = Math.round(width / ratio);
   if (height > maxHeight) {
@@ -212,43 +248,59 @@ export function getScrcpyWindowSize(device) {
 
 /** 投屏窗口标题栏 / 外框相对内容区的高度（用于过渡屏幕与 scrcpy 窗口精确重叠） */
 export function getScrcpyFrameHeight(platform = process.platform) {
-  if (platform === 'darwin') {
-    return 32;
-  }
-  if (platform === 'win32') {
-    return 31;
-  }
-  return 37;
+  // 投屏窗口使用沉浸式无边框（--window-borderless）：标题栏隐藏、画面铺满整窗，不再额外占用高度
+  void platform;
+  return 0;
 }
 
 /**
  * 构造 scrcpy 启动参数：指定序列号、窗口标题、窗口置顶（始终显示在 Echo 应用上方）、固定初始窗口尺寸、
- * 保持唤醒、关闭音频。
+ * 保持唤醒、沉浸式无边框窗口（--window-borderless：默认隐藏原生窗口按钮，鼠标移到窗口顶部可拖拽区域才显示），
+ * 并转发音频到电脑播放（--audio-source=output：转发整机音频输出并在手机上静音）。
  * 打开 App 时使用 `--new-display` 创建虚拟屏幕，并通过 `--start-app=+<包名>` 在该虚拟屏幕上启动 App
  * （`+` 前缀会先强制停止该 App 再启动，确保它运行在独立虚拟屏幕而不是手机主屏幕）。
  */
-export function buildScrcpyArgs(device, serial, appId, appName) {
+export function buildScrcpyArgs(device, serial, appId, appName, options = {}) {
   const title = ['Echo', device?.name || 'Android', appName].filter(Boolean).join(' · ');
-  const size = getScrcpyWindowSize(device);
+  const tablet = Boolean(appId);
+  const size = getScrcpyWindowSize(device, null, { tablet });
+  const scaleFactor = Math.min(4, Math.max(1, Number(device?.scaleFactor) || 1));
+  const alwaysOnTop = options.alwaysOnTop ?? device?.alwaysOnTop ?? true;
   const args = [
     `--serial=${serial}`,
     `--window-title=${title}`,
-    '--always-on-top',
-    `--window-width=${size.width}`,
-    `--window-height=${size.height}`,
-    '--stay-awake',
-    '--no-audio',
-    '--print-fps',
+    ...(alwaysOnTop ? ['--always-on-top'] : []),
   ];
+  if (!tablet) {
+    // scrcpy 5.x 的窗口尺寸参数按物理像素计算，需要乘上屏幕缩放倍率
+    args.push(
+      `--window-width=${Math.round(size.width * scaleFactor)}`,
+      `--window-height=${Math.round(size.height * scaleFactor)}`,
+    );
+  }
+  args.push(
+    '--stay-awake',
+    '--window-borderless',
+    '--audio-source=output',
+    '--video-bit-rate=16M',
+    '--print-fps',
+  );
   const windowX = Number(device?.windowX);
   const windowY = Number(device?.windowY);
   if (Number.isFinite(windowX) && Number.isFinite(windowY)) {
-    // macOS SDL 的窗口 Y 以内容区为基准，需要加上标题栏高度才能让外框与目标位置对齐
-    const yOffset = process.platform === 'darwin' ? getScrcpyFrameHeight('darwin') : 0;
-    args.push(`--window-x=${Math.round(windowX)}`, `--window-y=${Math.round(windowY + yOffset)}`);
+    args.push(`--window-x=${Math.round(windowX)}`, `--window-y=${Math.round(windowY)}`);
   }
   if (appId) {
-    args.push('--new-display', `--start-app=+${appId}`);
+    // 弹性大屏：虚拟屏分辨率始终跟随窗口大小实时变化，按物理像素与屏幕缩放设置初始尺寸和 DPI，
+    // 使 Retina 等高分屏保持 1:1 像素清晰度，同时逻辑 dp 尺寸与窗口一致。
+    const displayWidth = Math.round(size.width * scaleFactor);
+    const displayHeight = Math.round(size.height * scaleFactor);
+    const dpi = Math.round(TABLET_DPI * scaleFactor);
+    args.push(
+      `--new-display=${displayWidth}x${displayHeight}/${dpi}`,
+      '--flex-display',
+      `--start-app=+${appId}`,
+    );
   }
   return args;
 }
@@ -687,7 +739,9 @@ export function createScrcpyManager({
     }
     const id = appId ? String(appId) : null;
     const key = scrcpySessionKey(deviceId, id);
-    const windowSize = getScrcpyWindowSize(device);
+    const appBounds = device?.windowBoundsByApp?.[id ?? ''] ?? null;
+    const layoutDevice = appBounds ? { ...device, ...appBounds } : device;
+    const windowSize = getScrcpyWindowSize(layoutDevice, null, { tablet: Boolean(id) });
     const baseSession = {
       key,
       deviceId,
@@ -697,8 +751,13 @@ export function createScrcpyManager({
       // 投屏窗口与过渡屏幕共用的窗口尺寸与外框位置
       windowWidth: windowSize.width,
       windowHeight: windowSize.height,
-      windowX: Number.isFinite(Number(device?.windowX)) ? Number(device.windowX) : null,
-      windowY: Number.isFinite(Number(device?.windowY)) ? Number(device.windowY) : null,
+      windowX: Number.isFinite(Number(layoutDevice?.windowX))
+        ? Number(layoutDevice.windowX)
+        : null,
+      windowY: Number.isFinite(Number(layoutDevice?.windowY))
+        ? Number(layoutDevice.windowY)
+        : null,
+      alwaysOnTop: layoutDevice?.alwaysOnTop !== false,
       // 实际编码帧率：从 scrcpy --print-fps 输出解析，未输出前为 null
       fps: null,
     };
@@ -742,7 +801,9 @@ export function createScrcpyManager({
       return { ok: false, error: message };
     }
 
-    const args = buildScrcpyArgs(device, serial, id, appName);
+    const args = buildScrcpyArgs(layoutDevice, serial, id, appName, {
+      alwaysOnTop: layoutDevice?.alwaysOnTop !== false,
+    });
     let child;
     try {
       child = spawn(state.scrcpyPath, args, {

@@ -47,14 +47,23 @@ async function setup(device) {
     connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn(),
   };
-  window.echo = { connection: api };
+  const scrcpyApi = {
+    getStatus: vi.fn().mockResolvedValue({ available: true, sessions: {}, adbDevices: [] }),
+    getAlwaysOnTop: vi.fn().mockResolvedValue(true),
+    setAlwaysOnTop: vi.fn().mockImplementation(async (enabled) => enabled),
+    onState: vi.fn((cb) => (listeners.scrcpyState = cb)),
+    start: vi.fn().mockResolvedValue({ ok: true }),
+    stop: vi.fn().mockResolvedValue({ ok: true }),
+    refresh: vi.fn().mockResolvedValue(undefined),
+  };
+  window.echo = { connection: api, scrcpy: scrcpyApi };
   const storeModule = await import('../src/renderer/src/stores/devices');
   const store = storeModule.useDevices();
   const CastStage = (await import('../src/renderer/src/components/CastStage.vue')).default;
   const AppPicker = (await import('../src/renderer/src/components/AppPicker.vue')).default;
   const RecentView = (await import('../src/renderer/src/components/RecentView.vue')).default;
   await flushPromises();
-  return { store, CastStage, AppPicker, RecentView, api, listeners };
+  return { store, CastStage, AppPicker, RecentView, api, scrcpyApi, listeners };
 }
 
 function mountStage(CastStage, device, extraProps = {}) {
@@ -106,6 +115,20 @@ describe('CastStage 顶行信息', () => {
     expect(disconnectButton.text()).toContain('断开连接');
     await disconnectButton.trigger('click');
     expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+
+  it('投屏窗口置顶开关可切换并持久化到主进程', async () => {
+    const { store, CastStage, scrcpyApi } = await setup(makeDevice());
+    const wrapper = mountStage(CastStage, store.selectedDevice.value);
+    const pin = wrapper.find('button[aria-label="取消投屏窗口置顶"]');
+    expect(pin.exists()).toBe(true);
+    expect(pin.attributes('aria-pressed')).toBe('true');
+
+    await pin.trigger('click');
+    await flushPromises();
+    expect(scrcpyApi.setAlwaysOnTop).toHaveBeenCalledWith(false);
+    expect(store.state.scrcpy.alwaysOnTop).toBe(false);
+    expect(wrapper.find('button[aria-label="置顶投屏窗口"]').exists()).toBe(true);
   });
 
   it('USB 连接时只显示 USB 连接，未选择 App 时给出引导', async () => {

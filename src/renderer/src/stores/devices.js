@@ -88,6 +88,7 @@ const state = reactive({
   scrcpy: {
     available: null,
     error: '',
+    alwaysOnTop: true,
     version: '',
     adbVersion: '',
     adbDevices: [],
@@ -347,6 +348,14 @@ if (scrcpy) {
       }
     })
     .catch(() => {});
+  scrcpy
+    .getAlwaysOnTop?.()
+    .then((enabled) => {
+      if (typeof enabled === 'boolean') {
+        state.scrcpy.alwaysOnTop = enabled;
+      }
+    })
+    .catch(() => {});
   scrcpy.onState?.((status) => {
     if (status) {
       state.scrcpy = { ...state.scrcpy, ...status };
@@ -583,6 +592,32 @@ function stopScrcpy(device, appId) {
   scrcpy.stop(device.id, appId).catch(() => {});
 }
 
+// 切换投屏窗口置顶偏好（持久化到主进程，新打开的投屏窗口生效）
+function setScrcpyAlwaysOnTop(enabled) {
+  const value = Boolean(enabled);
+  const previous = state.scrcpy.alwaysOnTop !== false;
+  state.scrcpy.alwaysOnTop = value;
+  if (!scrcpy?.setAlwaysOnTop) {
+    return;
+  }
+  scrcpy
+    .setAlwaysOnTop(value)
+    .then((saved) => {
+      if (typeof saved === 'boolean') {
+        state.scrcpy.alwaysOnTop = saved;
+      }
+      toast(
+        value
+          ? '投屏窗口已默认置顶，重新打开投屏后生效'
+          : '投屏窗口已取消置顶，重新打开投屏后生效',
+      );
+    })
+    .catch(() => {
+      state.scrcpy.alwaysOnTop = previous;
+      toast('切换投屏窗口置顶失败');
+    });
+}
+
 // 重新检测 scrcpy / adb（用户安装或开启无线调试后）
 function refreshScrcpy() {
   if (!scrcpy) {
@@ -674,5 +709,6 @@ export function useDevices() {
     startScrcpy,
     stopScrcpy,
     refreshScrcpy,
+    setScrcpyAlwaysOnTop,
   };
 }

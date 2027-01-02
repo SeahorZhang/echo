@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell } from 'electron';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import iconPath from '../../src/assets/img/icon.png?asset';
@@ -15,7 +16,12 @@ import {
   stopConnection,
   syncAdbDevices,
 } from './connection/manager';
-import { createScrcpyManager, getScrcpyFrameHeight, getScrcpyWindowSize } from './scrcpy';
+import {
+  createScrcpyManager,
+  getScrcpyFrameHeight,
+  getScrcpyWindowSize,
+  scrcpySessionKey,
+} from './scrcpy';
 import { createPhoneUpdater } from './phone-updater';
 import { initAutoUpdater, disposeAutoUpdater } from './updater';
 
@@ -35,6 +41,217 @@ let adbPollTimer = null;
 const castSplashes = new Map();
 const CAST_SPLASH_SETTLE_MS = 80;
 const CAST_SPLASH_MAX_VISIBLE_MS = 1100;
+
+// 投屏窗口记忆与偏好（记录用户调整后的窗口位置 / 大小；置顶开关对新打开的投屏窗口生效）
+const CAST_MEMORY_FILE = 'cast-window-memory-v2.json';
+const CAST_PREFS_FILE = 'cast-prefs.json';
+let castWindowMemory = null;
+let castPrefs = { alwaysOnTop: true };
+let castStateLoaded = false;
+let castMemorySaveTimer = null;
+let castCaptureTimer = null;
+let castCaptureBusy = false;
+let lastScrcpyStateForCapture = null;
+
+function castDataFile(name) {
+  return path.join(app.getPath('userData'), name);
+}
+
+function loadCastPersistentState() {
+  if (castStateLoaded) {
+    return;
+  }
+  castStateLoaded = true;
+  try {
+    const savedMemory = JSON.parse(fs.readFileSync(castDataFile(CAST_MEMORY_FILE), 'utf8'));
+    castWindowMemory =
+      savedMemory && typeof savedMemory === 'object' && !Array.isArray(savedMemory)
+        ? savedMemory
+        : {};
+  } catch {
+    castWindowMemory = {};
+  }
+  try {
+    const savedPrefs = JSON.parse(fs.readFileSync(castDataFile(CAST_PREFS_FILE), 'utf8'));
+    if (savedPrefs && typeof savedPrefs === 'object') {
+      castPrefs = {
+        alwaysOnTop:
+          typeof savedPrefs.alwaysOnTop === 'boolean' ? savedPrefs.alwaysOnTop : true,
+      };
+    }
+  } catch {
+    castPrefs = { alwaysOnTop: true };
+  }
+}
+
+function saveCastWindowMemory() {
+  castMemorySaveTimer = null;
+  try {
+    fs.writeFileSync(castDataFile(CAST_MEMORY_FILE), JSON.stringify(castWindowMemory ?? {}));
+  } catch {
+    // 持久化失败不影响投屏
+  }
+}
+
+function scheduleSaveCastWindowMemory() {
+  if (castMemorySaveTimer) {
+    return;
+  }
+  castMemorySaveTimer = setTimeout(saveCastWindowMemory, 300);
+  castMemorySaveTimer.unref?.();
+}
+
+function saveCastPrefs() {
+  try {
+    fs.writeFileSync(castDataFile(CAST_PREFS_FILE), JSON.stringify(castPrefs));
+  } catch {
+    // 持久化失败不影响当前会话
+  }
+}
+
+// 通过系统自带 JXA 读取 scrcpy 窗口外框（CGWindowList 不需要额外辅助功能权限）
+const CAPTURE_CAST_WINDOWS_SCRIPT = `ObjC.import('CoreGraphics');
+var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
+JSON.stringify((list || []).filter(function (w) {
+  return w && w.kCGWindowOwnerName === 'scrcpy' && w.kCGWindowBounds;
+}).map(function (w) {
+  return { pid: w.kCGWindowOwnerPID, bounds: w.kCGWindowBounds };
+}));`;
+
+function captureCastWindowBounds() {
+  if (castCaptureBusy || process.platform !== 'darwin' || !lastScrcpyStateForCapture) {
+    return;
+  }
+  const pidToKey = new Map();
+  for (const [key, session] of Object.entries(lastScrcpyStateForCapture.sessions ?? {})) {
+    if (session?.pid) {
+      pidToKey.set(Number(session.pid), key);
+    }
+  }
+  if (!pidToKey.size) {
+    return;
+  }
+  castCaptureBusy = true;
+  execFile(
+    '/usr/bin/osascript',
+    ['-l', 'JavaScript', '-e', CAPTURE_CAST_WINDOWS_SCRIPT],
+    { timeout: 1500 },
+    (error, stdout) => {
+      castCaptureBusy = false;
+      if (error) {
+        return;
+      }
+      let windows = [];
+      try {
+        windows = JSON.parse(String(stdout ?? '[]'));
+      } catch {
+        return;
+      }
+      loadCastPersistentState();
+      let changed = false;
+      for (const item of windows) {
+        const key = pidToKey.get(Number(item?.pid));
+        const bounds = item?.bounds;
+        if (!key || !bounds) {
+          continue;
+        }
+        const width = Math.round(Number(bounds.Width));
+        const height = Math.round(Number(bounds.Height));
+        const x = Math.round(Number(bounds.X));
+        const y = Math.round(Number(bounds.Y));
+        if (
+          !Number.isFinite(width) ||
+          !Number.isFinite(height) ||
+          !Number.isFinite(x) ||
+          !Number.isFinite(y) ||
+          width < 220 ||
+          height < 360
+        ) {
+          continue;
+        }
+        const prev = castWindowMemory[key];
+        if (
+          !prev ||
+          Math.abs(prev.x - x) > 1 ||
+          Math.abs(prev.y - y) > 1 ||
+          Math.abs(prev.width - width) > 1 ||
+          Math.abs(prev.height - height) > 1
+        ) {
+          castWindowMemory[key] = { x, y, width, height };
+          changed = true;
+        }
+      }
+      if (changed) {
+        scheduleSaveCastWindowMemory();
+      }
+    },
+  );
+}
+
+function syncCastWindowCapture(state) {
+  lastScrcpyStateForCapture = state;
+  const hasWindows = Object.values(state?.sessions ?? {}).some(
+    (session) => session?.pid && ['starting', 'running'].includes(session.status),
+  );
+  if (!hasWindows || process.platform !== 'darwin') {
+    if (castCaptureTimer) {
+      clearInterval(castCaptureTimer);
+      castCaptureTimer = null;
+    }
+    return;
+  }
+  if (!castCaptureTimer) {
+    castCaptureTimer = setInterval(captureCastWindowBounds, 1000);
+    castCaptureTimer.unref?.();
+  }
+}
+
+function getValidRememberedBounds(key, area) {
+  const saved = castWindowMemory?.[key];
+  if (!saved) {
+    return null;
+  }
+  const width = Number(saved.width);
+  const height = Number(saved.height);
+  const x = Number(saved.x);
+  const y = Number(saved.y);
+  if (
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    width < 220 ||
+    height < 360 ||
+    width > 2000 ||
+    height > 2200
+  ) {
+    return null;
+  }
+  const centerX = x + width / 2;
+  const centerY = y + height / 2;
+  const displays = screen?.getAllDisplays?.() ?? [];
+  const display = displays.find((item) => {
+    const a = item.workArea;
+    return (
+      centerX >= a.x &&
+      centerX <= a.x + a.width &&
+      centerY >= a.y &&
+      centerY <= a.y + a.height
+    );
+  });
+  if (!display) {
+    return null;
+  }
+  const a = display.workArea;
+  const clampedWidth = Math.min(width, a.width);
+  const clampedHeight = Math.min(height, a.height);
+  return {
+    x: Math.round(Math.min(Math.max(x, a.x), a.x + a.width - clampedWidth)),
+    y: Math.round(Math.min(Math.max(y, a.y), a.y + a.height - clampedHeight)),
+    width: Math.round(clampedWidth),
+    height: Math.round(clampedHeight),
+  };
+}
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -302,23 +519,60 @@ function closeCastSplash(key, immediate = false) {
   fade();
 }
 
-/** 计算投屏窗口与过渡屏幕共用的屏幕外框位置（居中于 Echo 当前所在显示器） */
-function withCastWindowBounds(device) {
+/**
+ * 为每个投屏 App 计算窗口外框：优先使用记忆的窗口位置 / 大小，否则按屏幕工作区大屏自适应居中，
+ * 多 App 时自动错开排列；同时附带当前置顶偏好。
+ */
+function withCastWindowBounds(device, onlyAppId) {
   if (!device || typeof device !== 'object' || !screen) {
     return device;
   }
+  loadCastPersistentState();
   try {
     const display =
       mainWindow && !mainWindow.isDestroyed()
         ? screen.getDisplayMatching(mainWindow.getBounds())
         : screen.getPrimaryDisplay();
     const area = display.workArea;
-    const size = getScrcpyWindowSize(device);
-    const outerHeight = size.height + getScrcpyFrameHeight(process.platform);
+    const frameHeight = getScrcpyFrameHeight(process.platform);
+    const appIds =
+      onlyAppId !== undefined
+        ? [onlyAppId]
+        : Array.isArray(device.casting)
+          ? device.casting
+          : [];
+    const boundsByApp = {};
+    appIds.forEach((appId, index) => {
+      const key = scrcpySessionKey(device.id, appId);
+      const remembered = getValidRememberedBounds(key, area);
+      if (remembered) {
+        boundsByApp[appId ?? ''] = {
+          windowWidth: remembered.width,
+          windowHeight: Math.max(360, remembered.height - frameHeight),
+          windowX: remembered.x,
+          windowY: remembered.y,
+        };
+        return;
+      }
+      const size = getScrcpyWindowSize(device, area, { tablet: Boolean(appId) });
+      const outerHeight = size.height + frameHeight;
+      const offset = index * 28;
+      let x = Math.round(area.x + (area.width - size.width) / 2 + offset);
+      let y = Math.round(area.y + (area.height - outerHeight) / 2 + offset);
+      x = Math.min(Math.max(area.x, x), Math.max(area.x, area.x + area.width - size.width));
+      y = Math.min(Math.max(area.y, y), Math.max(area.y, area.y + area.height - outerHeight));
+      boundsByApp[appId ?? ''] = {
+        windowWidth: size.width,
+        windowHeight: size.height,
+        windowX: x,
+        windowY: y,
+      };
+    });
     return {
       ...device,
-      windowX: Math.round(area.x + (area.width - size.width) / 2),
-      windowY: Math.round(area.y + (area.height - outerHeight) / 2),
+      windowBoundsByApp: boundsByApp,
+      scaleFactor: Number(display.scaleFactor) || 1,
+      alwaysOnTop: castPrefs.alwaysOnTop !== false,
     };
   } catch {
     return device;
@@ -447,6 +701,11 @@ function broadcastScrcpyState(state) {
     // 过渡屏幕同步失败不影响投屏与状态推送
   }
   try {
+    syncCastWindowCapture(state);
+  } catch {
+    // 窗口记忆采集失败不影响投屏与状态推送
+  }
+  try {
     syncClosedScrcpySessions(state);
   } catch {
     // 会话关闭同步失败不影响 scrcpy 状态推送
@@ -500,15 +759,26 @@ function registerScrcpyIpc() {
       name: String(device?.name ?? ''),
       address: String(device?.address ?? ''),
     };
+    const normalizedAppId = appId ? String(appId) : null;
     return scrcpy.start(
-      withCastWindowBounds(safeDevice),
-      appId ? String(appId) : null,
+      withCastWindowBounds(safeDevice, normalizedAppId),
+      normalizedAppId,
       appName ? String(appName) : '',
     );
   });
   ipcMain.handle('scrcpy:stop', (_event, deviceId, appId) =>
     scrcpy.stop(String(deviceId ?? ''), appId ? String(appId) : undefined),
   );
+  ipcMain.handle('scrcpy:get-always-on-top', () => {
+    loadCastPersistentState();
+    return castPrefs.alwaysOnTop !== false;
+  });
+  ipcMain.handle('scrcpy:set-always-on-top', (_event, enabled) => {
+    loadCastPersistentState();
+    castPrefs = { ...castPrefs, alwaysOnTop: Boolean(enabled) };
+    saveCastPrefs();
+    return castPrefs.alwaysOnTop;
+  });
 }
 
 /** 切换开发者工具：优先以右侧侧边栏方式停靠 */
@@ -713,6 +983,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  loadCastPersistentState();
   if (process.platform === 'darwin' && app.dock) {
     const icon = nativeImage.createFromPath(APP_ICON);
     if (!icon.isEmpty()) {
