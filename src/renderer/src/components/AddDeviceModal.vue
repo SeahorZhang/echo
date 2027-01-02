@@ -59,10 +59,7 @@ const nearbyPhones = computed(() =>
 const isConnecting = (item) => Boolean(state.connecting?.[item.host]);
 const isPaired = (item) =>
   Boolean(state.pairedDevices?.some((paired) => paired.deviceId === item.id));
-const installOpen = ref(false);
 const connectError = ref('');
-// 有附近手机时把安装引导折叠为次要入口，优先展示可直接连接的一键操作
-const showInstallGuide = computed(() => !nearbyPhones.value.length || installOpen.value);
 
 // 手机发起连接（打开 App 自动发现）时收起弹窗，由配对确认弹窗接管
 watch(
@@ -89,7 +86,6 @@ watch(
   (open) => {
     if (open) {
       connectError.value = '';
-      installOpen.value = false;
     }
   },
 );
@@ -221,30 +217,13 @@ async function connect(item) {
                   </p>
                 </section>
 
-                <!-- 安装引导：无附近手机时默认展开，已发现手机时折叠为次要入口 -->
+                <!-- 扫码连接：无论是否搜索到附近手机都始终展示，避免扫码入口被折叠隐藏 -->
                 <section
                   :class="
                     nearbyPhones.length ? 'order-2 mt-4 border-t border-line pt-3' : 'order-1'
                   "
                 >
-                  <button
-                    v-if="nearbyPhones.length"
-                    type="button"
-                    class="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-left text-[11px] font-medium text-muted transition hover:text-accent"
-                    :aria-expanded="installOpen"
-                    @click="installOpen = !installOpen"
-                  >
-                    <span class="flex items-center gap-1.5">
-                      <Icon icon="lucide:smartphone" class="h-3.5 w-3.5" />
-                      还没有安装手机端 App？查看扫码连接与下载
-                    </span>
-                    <Icon
-                      :icon="installOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
-                      class="h-3.5 w-3.5 shrink-0"
-                    />
-                  </button>
-
-                  <div v-if="showInstallGuide" :class="nearbyPhones.length ? 'mt-3' : ''">
+                  <div>
                     <div
                       class="flex items-center gap-4 rounded-xl border border-line bg-canvas/60 p-3.5"
                     >

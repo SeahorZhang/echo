@@ -761,15 +761,15 @@ describe('连接手机与配对确认弹窗', () => {
     expect(text).not.toContain('配对码');
     expect(text).not.toContain('后台保活');
 
-    // 发现手机后出现在列表，优先展示可直接连接的手机，安装引导折叠为次要入口
+    // 发现手机后出现在列表，但扫码入口仍固定展示，不被折叠隐藏
     listeners.discovered([
       { id: 'd9', name: '小米 15', os: 'Android 17', host: '192.168.1.20', port: 53620 },
     ]);
     await nextTick();
     expect(document.body.textContent).toContain('小米 15');
     expect(document.body.textContent).toContain('首次需确认');
-    expect(document.body.textContent).toContain('还没有安装手机端 App？查看扫码连接与下载');
-    expect(document.body.textContent).not.toContain('手机扫码打开 Echo 手机端');
+    expect(document.body.textContent).toContain('手机扫码打开 Echo 手机端');
+    expect(document.body.querySelector('svg')).toBeTruthy();
     const connectButton = [...document.body.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === '连接',
     );
