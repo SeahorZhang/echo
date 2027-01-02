@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -759,6 +760,8 @@ public class MainActivity extends Activity {
         Drawable drawable;
         // 应用图标的 PNG data URL（按需生成并缓存到本机 cacheDir/icons）
         String iconData;
+        // 是否可通过 adb uninstall 卸载（系统预装应用不可卸载）
+        boolean uninstallable = true;
     }
 
     /** 将应用图标绘制为 72×72 PNG 并编码为 data URL */
@@ -803,9 +806,16 @@ public class MainActivity extends Activity {
             CharSequence label = info.loadLabel(pm);
             entry.label = TextUtils.isEmpty(label) ? pkg : label.toString().trim();
             try {
-                entry.iconVersion = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+                PackageInfo packageInfo = pm.getPackageInfo(pkg, 0);
+                entry.iconVersion = packageInfo.lastUpdateTime;
+                ApplicationInfo applicationInfo = packageInfo.applicationInfo;
+                boolean systemApp = applicationInfo != null
+                        && (applicationInfo.flags & (ApplicationInfo.FLAG_SYSTEM
+                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+                entry.uninstallable = !systemApp;
             } catch (Exception ignored) {
                 entry.iconVersion = 0;
+                entry.uninstallable = true;
             }
             // 图标不再在启动时全量加载 / 编码，仅在电脑端请求时按需读取
             result.add(entry);
@@ -1450,6 +1460,7 @@ public class MainActivity extends Activity {
                 item.put("id", app.pkg);
                 item.put("name", app.label);
                 item.put("iconVersion", app.iconVersion);
+                item.put("uninstallable", app.uninstallable);
                 array.put(item);
             } catch (Exception ignored) {
             }

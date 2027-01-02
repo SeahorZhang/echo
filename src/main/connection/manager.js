@@ -1005,6 +1005,7 @@ function normalizeApps(apps) {
           id: String(app.id),
           name: String(app.name),
           category: app.category ? String(app.category) : null,
+          uninstallable: app.uninstallable !== false,
           icon: normalizeIcon(app.icon),
           iconVersion: app.iconVersion == null ? null : String(app.iconVersion),
         }))

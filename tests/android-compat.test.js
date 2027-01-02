@@ -94,6 +94,8 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('Intent.ACTION_PACKAGE_ADDED');
     expect(java).toContain('Intent.ACTION_PACKAGE_REMOVED');
     expect(java).toContain('Intent.ACTION_PACKAGE_REPLACED');
+    expect(java).toContain('ApplicationInfo.FLAG_SYSTEM');
+    expect(java).toContain('uninstallable');
     expect(java).toContain('addDataScheme("package")');
     expect(java).toContain('unregisterReceiver(packageChangeReceiver)');
     // 不再上报固定 / 估算指标；响应电脑端 ping 用于实测延迟

@@ -102,7 +102,7 @@ TLS 会话消息为换行分隔的 UTF-8 JSON，字段后带 `?` 表示可选；
 | `ping` / `pong`                 | 双向      | 心跳与延迟探测：`ping{t}` / `pong{t}`，桌面端据此实测链路延迟                    |
 | `status`                        | 手机→电脑 | 状态上报：`battery?`、`charging?`、`resolution?`；`fps` / `latency` 由桌面端实测 |
 | `device`                        | 手机→电脑 | 增量更新设备名称 / 系统 / 连接方式                                               |
-| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表                                                          |
+| `apps`                          | 手机→电脑 | 全量替换已安装 App 列表（含可选 `uninstallable` 不可卸载标记）                   |
 | `cast-request`                  | 电脑→手机 | 开始 / 停止投屏某个 App：`{appId, active}`                                       |
 | `cast-started` / `cast-stopped` | 手机→电脑 | 上报实际投屏状态：`{appId}`                                                      |
 | `echo-host`                     | 电脑→广播 | UDP `53622` 局域网发现广播（每 3 秒）：`{name, host, port}`                      |

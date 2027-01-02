@@ -507,6 +507,39 @@ describe('AppPicker 应用管理', () => {
     wrapper.unmount();
   });
 
+  it('系统预装应用禁用卸载应用菜单项，普通应用保持可用', async () => {
+    const { store, AppPicker } = await setup(
+      makeDevice({
+        apps: [
+          {
+            id: 'com.a',
+            name: '相机',
+            tone: 'from-slate-500 to-slate-700',
+            icon: ICON,
+            uninstallable: false,
+          },
+          { id: 'com.b', name: '设置', tone: 'from-rose-500 to-red-600', icon: null },
+        ],
+      }),
+    );
+    const wrapper = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    const systemMenu = await openAppMenu(wrapper, 0);
+    const systemUninstall = systemMenu.querySelector('[data-uninstall-menu-item]');
+    expect(
+      systemUninstall.hasAttribute('data-disabled') ||
+        systemUninstall.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
+
+    systemMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await nextTick();
+    await flushPromises();
+    const normalMenu = await openAppMenu(wrapper, 1);
+    const normalUninstall = normalMenu.querySelector('[data-uninstall-menu-item]');
+    expect(normalUninstall.hasAttribute('data-disabled')).toBe(false);
+    expect(normalUninstall.getAttribute('aria-disabled')).not.toBe('true');
+    wrapper.unmount();
+  });
+
   it('支持按投屏中 / 已置顶筛选，并在未开启无线调试时展示 ADB 提示', async () => {
     const { store, AppPicker } = await setup(makeDevice());
     store.state.scrcpy = {

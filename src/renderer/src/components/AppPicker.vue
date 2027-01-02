@@ -340,7 +340,7 @@ const confirmButtonText = computed(() => {
                 <ContextMenuItem
                   data-uninstall-menu-item
                   class="flex h-8 items-center gap-2 rounded-md px-2 text-xs text-red-600 outline-none select-none data-[disabled]:opacity-45 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600 dark:text-red-400 dark:data-[highlighted]:text-red-400"
-                  :disabled="isBusy(app, 'uninstall')"
+                  :disabled="isBusy(app, 'uninstall') || app.uninstallable === false"
                   @select="requestAction(app, 'uninstall')"
                 >
                   <Icon

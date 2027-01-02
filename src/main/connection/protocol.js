@@ -11,7 +11,7 @@
  *
  * 握手与鉴权（TLS 建立后，无论连接方向，均由手机端先发 hello）：
  *   手机 → 电脑  { type: 'hello', device: { id, name, model?, os, platform, connection: 'wifi' | 'usb' },
- *                  apps: [{ id, name, iconVersion?, icon?, category? }], token?, manual?,
+ *                  apps: [{ id, name, iconVersion?, icon?, category?, uninstallable? }], token?, manual?,
  *                  battery?, charging?, resolution? }
  *                 - device.id 为稳定设备标识，同一 id 重新握手会替换旧会话
  *                 - device.name 为展示名称（可能是中文市场名，如「小米17 Pro Max」），
@@ -50,7 +50,7 @@
  * 增量更新：
  *   手机 → 电脑  { type: 'device', device: { name?, os?, connection? } }
  *                 - 修改设备名称 / 系统 / 连接方式
- *   手机 → 电脑  { type: 'apps', apps: [{ id, name, iconVersion?, icon?, category? }] }
+ *   手机 → 电脑  { type: 'apps', apps: [{ id, name, iconVersion?, icon?, category?, uninstallable? }] }
  *                 - 全量替换已安装 App 列表；桌面端同步裁剪已不存在的投屏项，并仅为缺失 / 版本变化的图标发起 icon-request
  *
  * 投屏控制：
