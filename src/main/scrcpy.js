@@ -760,12 +760,8 @@ export function createScrcpyManager({
       // 投屏窗口与过渡屏幕共用的窗口尺寸与外框位置
       windowWidth: windowSize.width,
       windowHeight: windowSize.height,
-      windowX: Number.isFinite(Number(layoutDevice?.windowX))
-        ? Number(layoutDevice.windowX)
-        : null,
-      windowY: Number.isFinite(Number(layoutDevice?.windowY))
-        ? Number(layoutDevice.windowY)
-        : null,
+      windowX: Number.isFinite(Number(layoutDevice?.windowX)) ? Number(layoutDevice.windowX) : null,
+      windowY: Number.isFinite(Number(layoutDevice?.windowY)) ? Number(layoutDevice.windowY) : null,
       alwaysOnTop: layoutDevice?.alwaysOnTop === true,
       // 实际编码帧率：从 scrcpy --print-fps 输出解析，未输出前为 null
       fps: null,
@@ -799,8 +795,8 @@ export function createScrcpyManager({
     const serial = matchAdbSerial(device, state.adbDevices);
     if (!serial) {
       const message = state.adbDevices.length
-        ? '未找到与该手机匹配的 adb 设备，请确认已开启 USB 调试或无线调试'
-        : '未检测到已连接的 adb 设备，请开启手机 USB 调试或无线调试';
+        ? '未找到与该手机匹配的 adb 设备，请在手机「开发者选项 → 无线调试」中开启无线调试后重试'
+        : '未检测到已连接的 adb 设备，请在手机「开发者选项 → 无线调试」中开启无线调试，开启后将自动继续投屏';
       setSession(key, {
         ...baseSession,
         status: 'error',
@@ -999,7 +995,8 @@ export function createScrcpyManager({
   }
 
   /** 跟随设备投屏状态：为每个投屏 App 启动独立虚拟屏幕窗口，取消投屏 / 设备断开时关闭对应窗口 */
-  function syncDevice(device) {
+  function syncDevice(device, options = {}) {
+    const retryErrors = options?.retryErrors === true;
     if (!device?.id) {
       return;
     }
@@ -1023,7 +1020,7 @@ export function createScrcpyManager({
       if (existing && ['starting', 'running'].includes(existing.status) && children.has(key)) {
         continue;
       }
-      if (existing?.status === 'error') {
+      if (existing?.status === 'error' && !retryErrors) {
         // 保留错误状态等待用户手动重试或取消投屏，避免反复弹窗
         continue;
       }
@@ -1121,7 +1118,8 @@ export function createScrcpyManager({
    * 3. 未发现时尝试兼容端口 `<IP>:5555`（已执行过 adb tcpip 5555 的设备）。
    * 失败时静默记录状态并按 15 秒节流重试，不弹出错误、不影响 Echo App 连接。
    */
-  function autoConnect(device) {
+  function autoConnect(device, options = {}) {
+    const force = options?.force === true;
     const host = String(device?.address ?? '').trim();
     if (!host) {
       return { ok: false, error: '缺少手机 IP' };
@@ -1136,7 +1134,7 @@ export function createScrcpyManager({
       return { ok: true, address: matched };
     }
     const now = Date.now();
-    if (now - (autoAttempts.get(host) ?? 0) < AUTO_ADB_RETRY_MS) {
+    if (!force && now - (autoAttempts.get(host) ?? 0) < AUTO_ADB_RETRY_MS) {
       return { ok: false, skipped: true };
     }
     autoAttempts.set(host, now);

@@ -55,6 +55,7 @@ async function setup(device) {
     start: vi.fn().mockResolvedValue({ ok: true }),
     stop: vi.fn().mockResolvedValue({ ok: true }),
     refresh: vi.fn().mockResolvedValue(undefined),
+    checkWirelessDebugging: vi.fn().mockResolvedValue({ ok: true, address: '192.168.1.20:37123' }),
   };
   const desktopApi = {
     sendAppToDesktop: vi.fn().mockResolvedValue({ ok: true, path: '/Users/x/Desktop/相机.app' }),
@@ -65,8 +66,21 @@ async function setup(device) {
   const CastStage = (await import('../src/renderer/src/components/CastStage.vue')).default;
   const AppPicker = (await import('../src/renderer/src/components/AppPicker.vue')).default;
   const RecentView = (await import('../src/renderer/src/components/RecentView.vue')).default;
+  const WirelessDebuggingGuide = (
+    await import('../src/renderer/src/components/WirelessDebuggingGuide.vue')
+  ).default;
   await flushPromises();
-  return { store, CastStage, AppPicker, RecentView, api, scrcpyApi, desktopApi, listeners };
+  return {
+    store,
+    CastStage,
+    AppPicker,
+    RecentView,
+    WirelessDebuggingGuide,
+    api,
+    scrcpyApi,
+    desktopApi,
+    listeners,
+  };
 }
 
 function mountStage(CastStage, device, extraProps = {}) {
@@ -118,6 +132,99 @@ describe('CastStage 顶行信息', () => {
     expect(disconnectButton.text()).toContain('断开连接');
     await disconnectButton.trigger('click');
     expect(api.disconnect).toHaveBeenCalledWith('d1');
+  });
+
+  it('Echo App 在线但未开启无线调试时在顶行给出提示', async () => {
+    const { store, CastStage } = await setup(makeDevice());
+    store.state.scrcpy = {
+      ...store.state.scrcpy,
+      adbAuto: {
+        status: 'failed',
+        host: '192.168.1.20',
+        address: '',
+        message: '未发现无线调试服务',
+      },
+    };
+    const wrapper = mountStage(CastStage, store.selectedDevice.value);
+    expect(wrapper.text()).toContain('未开启无线调试');
+  });
+
+  it('未开启无线调试时点击 App 先弹出开启引导，重新检测成功后自动开始投屏', async () => {
+    const { store, AppPicker, WirelessDebuggingGuide, scrcpyApi, api } = await setup(
+      makeDevice({ casting: [] }),
+    );
+    store.state.scrcpy = {
+      ...store.state.scrcpy,
+      adbAuto: {
+        status: 'failed',
+        host: '192.168.1.20',
+        address: '',
+        message: '未发现无线调试服务',
+      },
+    };
+    await nextTick();
+
+    const picker = mount(AppPicker, { props: { device: store.selectedDevice.value } });
+    await picker.findAll('[data-app-button]')[0].trigger('click');
+    expect(api.cast).not.toHaveBeenCalled();
+    expect(store.state.wirelessGuide.open).toBe(true);
+    expect(store.state.wirelessGuide.appName).toBe('相机');
+
+    const guide = mount(WirelessDebuggingGuide, {
+      attachTo: document.body,
+      global: { stubs: { AppTooltip: TOOLTIP_STUB } },
+    });
+    await nextTick();
+    await flushPromises();
+    const text = document.body.textContent;
+    expect(text).toContain('开启手机无线调试');
+    expect(text).toMatch(/OS\s*版本/);
+    expect(text).toContain('开发者选项');
+    expect(text).toContain('无线调试');
+
+    const retryButton = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent.includes('重新检测'),
+    );
+    expect(retryButton).toBeTruthy();
+    retryButton.click();
+    await flushPromises();
+    await nextTick();
+
+    expect(scrcpyApi.checkWirelessDebugging).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'd1', address: '192.168.1.20' }),
+    );
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', true);
+    expect(store.state.wirelessGuide.open).toBe(false);
+    picker.unmount();
+    guide.unmount();
+  });
+
+  it('投屏因缺少 ADB 失败时改为弹出开启引导，取消后清除未成功的投屏状态', async () => {
+    const { store, api, listeners } = await setup(makeDevice({ casting: ['com.a'] }));
+    listeners.scrcpyState({
+      available: true,
+      adbDevices: [],
+      adbAuto: { status: 'failed', host: '192.168.1.20', address: '', message: '' },
+      sessions: {
+        'd1::com.a': {
+          key: 'd1::com.a',
+          deviceId: 'd1',
+          appId: 'com.a',
+          appName: '相机',
+          status: 'error',
+          startedAt: 123,
+          error:
+            '未检测到已连接的 adb 设备，请在手机「开发者选项 → 无线调试」中开启无线调试，开启后将自动继续投屏',
+        },
+      },
+    });
+    await nextTick();
+    expect(store.state.wirelessGuide.open).toBe(true);
+    expect(store.state.wirelessGuide.castingStarted).toBe(true);
+    expect(store.state.wirelessGuide.appId).toBe('com.a');
+
+    store.closeWirelessGuide();
+    expect(api.cast).toHaveBeenCalledWith('d1', 'com.a', false);
   });
 
   it('投屏窗口置顶开关可切换并持久化到主进程', async () => {

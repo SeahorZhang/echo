@@ -8,6 +8,7 @@ import RecentView from './components/RecentView.vue';
 import SettingsView from './components/SettingsView.vue';
 import AddDeviceModal from './components/AddDeviceModal.vue';
 import PairRequestModal from './components/PairRequestModal.vue';
+import WirelessDebuggingGuide from './components/WirelessDebuggingGuide.vue';
 import AboutWindow from './components/AboutWindow.vue';
 import ToastHost from './components/ToastHost.vue';
 import { toast } from './composables/useToast';
@@ -70,6 +71,7 @@ onUnmounted(() => {
 
       <AddDeviceModal :open="modalOpen" @close="modalOpen = false" />
       <PairRequestModal />
+      <WirelessDebuggingGuide />
       <ToastHost />
     </div>
   </TooltipProvider>

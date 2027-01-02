@@ -245,9 +245,9 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(isFirstFrameLine('INFO: Starting app')).toBe(false);
     expect(buildScrcpyArgs({}, 'serial-1')).toContain('--window-title=Echo · Android');
     // 默认不置顶：不传 --always-on-top；开启置顶后才传
-    expect(
-      buildScrcpyArgs({ name: '小米 15' }, 'serial-1', 'com.a', '应用'),
-    ).not.toContain('--always-on-top');
+    expect(buildScrcpyArgs({ name: '小米 15' }, 'serial-1', 'com.a', '应用')).not.toContain(
+      '--always-on-top',
+    );
     expect(
       buildScrcpyArgs({ name: '小米 15', alwaysOnTop: true }, 'serial-1', 'com.a', '应用'),
     ).toContain('--always-on-top');
@@ -264,7 +264,9 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(retinaArgs.some((item) => item.startsWith('--window-width='))).toBe(false);
     expect(retinaArgs.some((item) => item.startsWith('--window-height='))).toBe(false);
     // 大屏自适应：按屏幕工作区高度计算，宽度保持手机比例并与记忆窗口尺寸兼容
-    expect(getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 })).toEqual({
+    expect(
+      getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 }),
+    ).toEqual({
       width: 288,
       height: 627,
     });
@@ -277,7 +279,11 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     });
     // 平板模式：16:10 横屏并按屏幕工作区自适应
     expect(
-      getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 }, { tablet: true }),
+      getScrcpyWindowSize(
+        { resolution: '1200 × 2608' },
+        { width: 1920, height: 965 },
+        { tablet: true },
+      ),
     ).toEqual({ width: 1003, height: 627 });
     expect(getScrcpyWindowSize({ resolution: '1200 × 2608' }, null, { tablet: true })).toEqual({
       width: 1280,
@@ -345,8 +351,8 @@ describe('scrcpy 管理器', () => {
   });
 
   it('启动投屏会话时传入合成图标目录（投屏 App 图标 + Echo Logo）', () => {
-    const createIconDir = vi.fn(
-      (key, icon) => (icon ? `/tmp/echo-cast-icons/${key.replace(/[^a-z0-9]/gi, '_')}` : null),
+    const createIconDir = vi.fn((key, icon) =>
+      icon ? `/tmp/echo-cast-icons/${key.replace(/[^a-z0-9]/gi, '_')}` : null,
     );
     const { manager, spawn } = createManager({ createIconDir });
     manager.refresh();
@@ -357,13 +363,8 @@ describe('scrcpy 管理器', () => {
       '应用 A',
       'data:image/png;base64,AAAA',
     );
-    expect(createIconDir).toHaveBeenCalledWith(
-      'd1::com.a',
-      'data:image/png;base64,AAAA',
-    );
-    expect(spawn.mock.calls[0][2].env.SCRCPY_ICON_DIR).toBe(
-      '/tmp/echo-cast-icons/d1__com_a',
-    );
+    expect(createIconDir).toHaveBeenCalledWith('d1::com.a', 'data:image/png;base64,AAAA');
+    expect(spawn.mock.calls[0][2].env.SCRCPY_ICON_DIR).toBe('/tmp/echo-cast-icons/d1__com_a');
 
     manager.start(DEVICE, 'com.b', '应用 B');
     expect(createIconDir).toHaveBeenLastCalledWith('d1::com.b', null);
@@ -458,7 +459,7 @@ describe('scrcpy 管理器', () => {
   });
 
   it('scrcpy 异常退出时保留错误状态，不自动反复重启；取消后重新投屏可再次启动', () => {
-    const children = [makeFakeChild(), makeFakeChild()];
+    const children = [makeFakeChild(), makeFakeChild(), makeFakeChild()];
     const spawn = vi.fn(() => children[spawn.mock.calls.length - 1]);
     const { manager } = createManager({ spawn });
     manager.refresh();
@@ -477,11 +478,16 @@ describe('scrcpy 管理器', () => {
     manager.syncDevice(single);
     expect(spawn).toHaveBeenCalledTimes(1);
 
+    // ADB 刚连上时允许强制重试错误会话（用于无线调试开启后自动恢复投屏）
+    manager.syncDevice(single, { retryErrors: true });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(manager.getStatus().sessions['d1::com.a'].status).toBe('starting');
+
     // 取消投屏清除错误状态，再次投屏重新启动
     manager.syncDevice({ ...single, casting: [] });
     expect(manager.getStatus().sessions['d1::com.a']).toBeUndefined();
     manager.syncDevice(single);
-    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(3);
     expect(manager.getStatus().sessions['d1::com.a'].status).toBe('starting');
   });
 
@@ -802,6 +808,11 @@ describe('scrcpy 管理器', () => {
     const second = manager.autoConnect(device);
     expect(second).toMatchObject({ ok: false, skipped: true });
     expect(spawnSync.mock.calls.length).toBe(callsBefore);
+
+    // 用户点击投屏时允许跳过节流立即重试
+    const forced = manager.autoConnect(device, { force: true });
+    expect(forced.ok).toBe(false);
+    expect(spawnSync.mock.calls.length).toBeGreaterThan(callsBefore);
   });
 
   it('已存在匹配的 adb 设备时自动连接直接标记已连接，不再执行 mdns / connect', () => {
@@ -831,7 +842,11 @@ describe('scrcpy 管理器', () => {
     // 指定 App：虚拟屏幕窗口
     expect(manager.start(DEVICE, 'com.b', '应用 B').ok).toBe(true);
     expect(spawn.mock.calls[0][1]).toEqual(
-      expect.arrayContaining(['--new-display=1280x800/160', '--flex-display', '--start-app=+com.b']),
+      expect.arrayContaining([
+        '--new-display=1280x800/160',
+        '--flex-display',
+        '--start-app=+com.b',
+      ]),
     );
     // 不指定 App：整机镜像窗口（不创建虚拟屏幕）
     expect(manager.start(DEVICE, null).ok).toBe(true);

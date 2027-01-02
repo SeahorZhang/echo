@@ -751,6 +751,39 @@ function syncScrcpyFps(state) {
   }
 }
 
+// 上一次可用的 ADB 序列号：手机刚开启无线调试并连上 ADB 后，自动重试此前因缺少 ADB 失败的投屏
+let lastAdbSerialSignature = '';
+function retryFailedCastsWhenAdbReady(adbDevices) {
+  const serials = (Array.isArray(adbDevices) ? adbDevices : [])
+    .map((item) => String(item?.serial ?? '').trim())
+    .filter(Boolean)
+    .sort();
+  const signature = serials.join('|');
+  if (signature === lastAdbSerialSignature) {
+    return;
+  }
+  lastAdbSerialSignature = signature;
+  if (!serials.length) {
+    return;
+  }
+  let devices = [];
+  try {
+    devices = listDevices();
+  } catch {
+    return;
+  }
+  for (const device of devices) {
+    if (!device?.casting?.length) {
+      continue;
+    }
+    try {
+      scrcpy.syncDevice(withCastWindowBounds(withDeviceAppIcons(device)), { retryErrors: true });
+    } catch {
+      // 单个设备重试失败不影响其他投屏恢复
+    }
+  }
+}
+
 // 视频画面统一由 scrcpy 提供：按设备投屏状态自动启动 / 关闭 scrcpy 窗口
 function broadcastScrcpyState(state) {
   try {
@@ -778,6 +811,11 @@ function broadcastScrcpyState(state) {
     syncScrcpyFps(state);
   } catch {
     // 同步失败不影响 scrcpy 状态推送
+  }
+  try {
+    retryFailedCastsWhenAdbReady(state.adbDevices);
+  } catch {
+    // ADB 上线后的投屏重试失败不影响状态推送
   }
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
@@ -812,6 +850,23 @@ phoneUpdater = createPhoneUpdater({
 function registerScrcpyIpc() {
   ipcMain.handle('scrcpy:get-status', () => scrcpy.getStatus());
   ipcMain.handle('scrcpy:refresh', () => scrcpy.refresh());
+  ipcMain.handle('scrcpy:check-wireless-debugging', (_event, device) => {
+    const deviceId = String(device?.id ?? '');
+    const current = listDevices().find((item) => item.id === deviceId);
+    const target = current ?? {
+      id: deviceId,
+      name: String(device?.name ?? ''),
+      address: String(device?.address ?? ''),
+    };
+    if (!target.address) {
+      return { ok: false, error: '缺少手机 IP' };
+    }
+    const result = scrcpy.autoConnect(target, { force: true });
+    if (result?.ok) {
+      return { ok: true, address: result.address ?? '' };
+    }
+    return { ok: false, error: result?.error || '未检测到无线调试' };
+  });
   ipcMain.handle('scrcpy:start', (_event, device, appId, appName, appIcon) => {
     const safeDevice = {
       id: String(device?.id ?? ''),
@@ -1291,9 +1346,13 @@ if (!gotSingleInstanceLock) {
       });
     });
     registerCastProtocol();
-    setCastChangeHandler((device) =>
-      scrcpy.syncDevice(withCastWindowBounds(withDeviceAppIcons(device))),
-    );
+    setCastChangeHandler((device) => {
+      if (device?.casting?.length) {
+        // 用户点击投屏时立即探测一次无线调试，避免等待后台心跳；已连接 ADB 时直接返回
+        scrcpy.autoConnect(device, { force: true });
+      }
+      scrcpy.syncDevice(withCastWindowBounds(withDeviceAppIcons(device)));
+    });
     setDevicesChangeHandler((devices) => flushPendingDesktopCasts(devices));
     setAdbDisconnectHandler((serial) => scrcpy.disconnect(serial));
     // Echo App 连接后自动尝试无线调试（ADB）连接，无需用户选择连接方式

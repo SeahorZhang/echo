@@ -22,8 +22,16 @@ const props = defineProps({
 
 const emit = defineEmits(['select']);
 
-const { state, toggleApp, startScrcpy, stopScrcpy, disconnect, setScrcpyAlwaysOnTop } =
-  useDevices();
+const {
+  state,
+  toggleApp,
+  startScrcpy,
+  stopScrcpy,
+  disconnect,
+  setScrcpyAlwaysOnTop,
+  needsWirelessDebugging,
+  openWirelessGuide,
+} = useDevices();
 
 function handleDisconnect() {
   disconnect(props.device);
@@ -59,6 +67,9 @@ const scrcpyActive = computed(
 const castingApps = computed(() =>
   props.device.casting.map((id) => props.device.apps.find((app) => app.id === id)).filter(Boolean),
 );
+
+// Echo App 在线但无线调试未开启：投屏前提前提示，点击可查看开启步骤
+const adbNeedsWirelessDebugging = computed(() => needsWirelessDebugging(props.device));
 </script>
 
 <template>
@@ -93,6 +104,16 @@ const castingApps = computed(() =>
         >
           ADB 保活
         </span>
+        <button
+          v-if="adbNeedsWirelessDebugging"
+          type="button"
+          class="chip bg-amber-500/10 text-amber-600 transition hover:bg-amber-500/20 dark:text-amber-400"
+          title="点击查看开启无线调试的步骤"
+          @click.stop="openWirelessGuide(device)"
+        >
+          <Icon icon="lucide:triangle-alert" class="h-3 w-3" />
+          未开启无线调试
+        </button>
         <span
           v-if="device.phoneAppUpdating"
           class="chip bg-accent/10 text-accent"

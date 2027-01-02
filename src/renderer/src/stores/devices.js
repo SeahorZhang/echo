@@ -80,6 +80,17 @@ const state = reactive({
   connecting: {},
   // 等待桌面端确认的首次配对请求
   pairRequests: [],
+  // 开启无线调试引导弹窗：手机已连接 Echo App，但未开启无线调试 / USB 调试导致无法投屏
+  wirelessGuide: {
+    open: false,
+    deviceId: '',
+    host: '',
+    appId: '',
+    appName: '',
+    castingStarted: false,
+    checking: false,
+    error: '',
+  },
   // 已配对设备（本机保存的会话令牌）
   pairedDevices: [],
   selectedId: null,
@@ -121,7 +132,153 @@ function notifyScrcpyErrors(sessions) {
       continue;
     }
     announcedScrcpyErrors.add(signature);
+    // 缺少 ADB（未开启无线调试 / USB 调试）：不弹错误提示，改为打开开启引导，开启后自动继续投屏
+    if (session.error.includes('adb 设备')) {
+      const device = state.devices.find((item) => item.id === session.deviceId);
+      if (device) {
+        if (!state.wirelessGuide.open) {
+          const app = device.apps?.find((item) => item.id === session.appId) ?? null;
+          openWirelessGuide(device, app, {
+            appId: session.appId ?? '',
+            appName: session.appName ?? app?.name ?? '',
+            castingStarted: true,
+          });
+        }
+        continue;
+      }
+    }
     toast(session.error, 5000);
+  }
+}
+
+// 手机已通过 Echo App 连接，但最近一次自动探测无线调试失败：投屏前先引导用户在手机上开启
+function needsWirelessDebugging(device) {
+  const auto = state.scrcpy?.adbAuto;
+  return Boolean(
+    device?.status === 'connected' &&
+    device?.via !== 'adb' &&
+    auto?.status === 'failed' &&
+    auto?.host &&
+    auto.host === device.address,
+  );
+}
+
+function openWirelessGuide(device, app = null, options = {}) {
+  if (!device?.id) {
+    return;
+  }
+  state.wirelessGuide = {
+    open: true,
+    deviceId: device.id,
+    host: device.address ?? '',
+    appId: app?.id ?? options.appId ?? '',
+    appName: app?.name ?? options.appName ?? '',
+    castingStarted: Boolean(options.castingStarted),
+    checking: false,
+    error: '',
+  };
+}
+
+function closeWirelessGuide() {
+  const guide = state.wirelessGuide;
+  state.wirelessGuide = {
+    open: false,
+    deviceId: '',
+    host: '',
+    appId: '',
+    appName: '',
+    castingStarted: false,
+    checking: false,
+    error: '',
+  };
+  // 引导打开前已下发投屏（如桌面快捷方式 / 启动失败的会话）：取消未成功的投屏，避免界面残留「正在投屏」
+  if (guide.open && guide.castingStarted && guide.appId && connection) {
+    const running = Object.values(state.scrcpy?.sessions ?? {}).some(
+      (session) =>
+        session.deviceId === guide.deviceId &&
+        session.appId === guide.appId &&
+        ['starting', 'running'].includes(session.status),
+    );
+    if (!running) {
+      connection.cast(guide.deviceId, guide.appId, false)?.catch?.(() => {});
+    }
+  }
+}
+
+function finishWirelessGuide() {
+  const guide = state.wirelessGuide;
+  if (!guide.open) {
+    return;
+  }
+  const device = state.devices.find((item) => item.id === guide.deviceId) ?? null;
+  const appName =
+    guide.appName || device?.apps?.find((item) => item.id === guide.appId)?.name || '';
+  state.wirelessGuide = {
+    open: false,
+    deviceId: '',
+    host: '',
+    appId: '',
+    appName: '',
+    castingStarted: false,
+    checking: false,
+    error: '',
+  };
+  if (device && guide.appId && connection && !device.casting?.includes(guide.appId)) {
+    connection.cast(device.id, guide.appId, true).catch(() => toast('发送投屏指令失败'));
+  }
+  if (appName) {
+    toast(
+      guide.castingStarted
+        ? `无线调试已连接，继续投屏「${appName}」`
+        : `无线调试已连接，开始投屏「${appName}」`,
+    );
+  } else {
+    toast('无线调试已连接');
+  }
+}
+
+// 无线调试由后台心跳自动连上时，引导弹窗自动收起并继续投屏
+function syncWirelessGuideWithAdb(auto) {
+  const guide = state.wirelessGuide;
+  if (!guide.open || guide.checking) {
+    return;
+  }
+  if (auto?.status === 'connected' && auto.host && auto.host === guide.host) {
+    finishWirelessGuide();
+  }
+}
+
+async function recheckWirelessDebugging() {
+  const guide = state.wirelessGuide;
+  if (!guide.open || guide.checking || !scrcpy?.checkWirelessDebugging) {
+    return;
+  }
+  const guideKey = `${guide.deviceId}::${guide.host}`;
+  state.wirelessGuide = { ...guide, checking: true, error: '' };
+  try {
+    const device = state.devices.find((item) => item.id === guide.deviceId) ?? {
+      id: guide.deviceId,
+      address: guide.host,
+    };
+    const result = await scrcpy.checkWirelessDebugging(device);
+    const current = state.wirelessGuide;
+    if (!current.open || `${current.deviceId}::${current.host}` !== guideKey) {
+      return;
+    }
+    if (result?.ok) {
+      finishWirelessGuide();
+      return;
+    }
+    state.wirelessGuide = {
+      ...current,
+      checking: false,
+      error: '仍未检测到无线调试，请确认已打开「无线调试」开关，并保持手机与电脑连接同一个 Wi-Fi',
+    };
+  } catch {
+    const current = state.wirelessGuide;
+    if (current.open && `${current.deviceId}::${current.host}` === guideKey) {
+      state.wirelessGuide = { ...current, checking: false, error: '检测无线调试失败，请重试' };
+    }
   }
 }
 
@@ -379,6 +536,7 @@ if (scrcpy) {
     if (status) {
       state.scrcpy = { ...state.scrcpy, ...status };
       notifyScrcpyErrors(status.sessions);
+      syncWirelessGuideWithAdb(state.scrcpy.adbAuto);
     }
   });
 }
@@ -531,6 +689,10 @@ function toggleApp(app) {
     return;
   }
   const active = !device.casting.includes(app.id);
+  if (active && needsWirelessDebugging(device)) {
+    openWirelessGuide(device, app);
+    return;
+  }
   connection.cast(device.id, app.id, active).catch(() => toast('发送投屏指令失败'));
 }
 
@@ -634,6 +796,14 @@ function startScrcpy(device, appId) {
   const targetAppId = appId ?? device.casting?.[0] ?? null;
   const targetApp = device.apps?.find((app) => app.id === targetAppId);
   const appName = targetApp?.name ?? targetApp?.label ?? '';
+  if (needsWirelessDebugging(device)) {
+    openWirelessGuide(device, targetApp ?? null, {
+      appId: targetAppId ?? '',
+      appName,
+      castingStarted: Boolean(device.casting?.includes(targetAppId)),
+    });
+    return;
+  }
   scrcpy
     .start(
       { id: device.id, name: device.name, address: device.address },
@@ -762,6 +932,10 @@ export function useDevices() {
     isPinned,
     togglePin,
     sendAppToDesktop,
+    needsWirelessDebugging,
+    openWirelessGuide,
+    closeWirelessGuide,
+    recheckWirelessDebugging,
     selectDevice,
     toggleApp,
     runAction,
