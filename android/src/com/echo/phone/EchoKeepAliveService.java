@@ -59,7 +59,7 @@ public class EchoKeepAliveService extends Service {
             if (manager != null && manager.getNotificationChannel(CHANNEL_ID) == null) {
                 NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID, "Echo 连接", NotificationManager.IMPORTANCE_LOW);
-                channel.setDescription("保持 Echo 手机端与电脑的连接");
+                channel.setDescription("保持 Echo 与电脑的连接");
                 manager.createNotificationChannel(channel);
             }
         } catch (Exception ignored) {

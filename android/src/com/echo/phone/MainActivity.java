@@ -33,11 +33,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -180,8 +178,6 @@ public class MainActivity extends Activity {
     private View statusDot;
     private TextView detailText;
     private TextView castingText;
-    private TextView appsTitle;
-    private AppAdapter adapter;
     private LinearLayout rootView;
     // 旋转 / 重建界面时保留的界面状态
     private String statusValue = "正在搜索电脑…";
@@ -289,8 +285,7 @@ public class MainActivity extends Activity {
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        adapter.setItems(apps);
-                        appsTitle.setText("手机上的 App（" + apps.size() + "）");
+                        renderCasting();
                     }
                 });
                 // 已连接时同步一次应用列表（避免 hello 发出时应用尚未加载完成）
@@ -364,12 +359,6 @@ public class MainActivity extends Activity {
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (adapter != null) {
-                            adapter.setItems(apps);
-                        }
-                        if (appsTitle != null) {
-                            appsTitle.setText("手机上的 App（" + apps.size() + "）");
-                        }
                         renderCasting();
                     }
                 });
@@ -485,12 +474,6 @@ public class MainActivity extends Activity {
         // 横竖屏切换时不重建 Activity（保持连接与线程），仅按新方向重建界面并恢复状态
         updateResolution();
         setContentView(buildContentView());
-        if (adapter != null) {
-            adapter.setItems(installedApps);
-        }
-        if (appsTitle != null) {
-            appsTitle.setText("手机上的 App（" + installedApps.size() + "）");
-        }
         if (statusText != null) {
             statusText.setText(statusValue);
         }
@@ -520,9 +503,6 @@ public class MainActivity extends Activity {
     private View buildContentView() {
         LinearLayout root = new LinearLayout(this);
         root.setBackgroundColor(CANVAS);
-        boolean landscape =
-                getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-
         // 顶部标题栏：品牌信息
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -728,49 +708,9 @@ public class MainActivity extends Activity {
         updateRetryButton();
         refreshWirelessDebuggingState();
 
-        // 应用列表标题
-        appsTitle = new TextView(this);
-        appsTitle.setText("手机上的 App（加载中…）");
-        appsTitle.setTextColor(MUTED);
-        appsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        appsTitle.getPaint().setFakeBoldText(true);
-        appsTitle.setPadding(dp(4), dp(18), 0, dp(8));
-
-        // 应用列表
-        ListView listView = new ListView(this);
-        listView.setDivider(null);
-        listView.setDividerHeight(dp(8));
-        listView.setClipToPadding(false);
-        listView.setPadding(0, 0, 0, dp(4));
-        listView.setVerticalScrollBarEnabled(false);
-        listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        adapter = new AppAdapter();
-        listView.setAdapter(adapter);
-
-        if (landscape) {
-            // 横屏：左侧连接状态，右侧应用列表
-            root.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout left = new LinearLayout(this);
-            left.setOrientation(LinearLayout.VERTICAL);
-            left.setPadding(0, 0, dp(8), 0);
-            left.addView(header);
-            left.addView(statusCard, cardParams);
-            LinearLayout right = new LinearLayout(this);
-            right.setOrientation(LinearLayout.VERTICAL);
-            right.setPadding(dp(8), 0, 0, 0);
-            right.addView(appsTitle);
-            right.addView(listView, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            root.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-            root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        } else {
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.addView(header);
-            root.addView(statusCard, cardParams);
-            root.addView(appsTitle);
-            root.addView(listView, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        }
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.addView(header);
+        root.addView(statusCard, cardParams);
 
         updateStatusDot();
         applyWindowInsets(root);
@@ -815,7 +755,7 @@ public class MainActivity extends Activity {
         String pkg;
         // 应用图标版本（PackageInfo.lastUpdateTime），桌面端据此判断本地缓存是否仍有效
         long iconVersion;
-        // 仅用于本机列表展示，按需加载
+        // 仅用于按需生成图标数据
         Drawable drawable;
         // 应用图标的 PNG data URL（按需生成并缓存到本机 cacheDir/icons）
         String iconData;
@@ -867,7 +807,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
                 entry.iconVersion = 0;
             }
-            // 图标不再在启动时全量加载 / 编码，仅在列表展示或电脑端请求时按需读取
+            // 图标不再在启动时全量加载 / 编码，仅在电脑端请求时按需读取
             result.add(entry);
         }
         Collections.sort(result, new Comparator<AppEntry>() {
@@ -984,90 +924,6 @@ public class MainActivity extends Activity {
             return data;
         } catch (Exception e) {
             return null;
-        }
-    }
-
-    class AppAdapter extends BaseAdapter {
-        private List<AppEntry> items = new ArrayList<AppEntry>();
-
-        void setItems(List<AppEntry> next) {
-            items = next;
-            notifyDataSetChanged();
-        }
-
-        void refreshCasting() {
-            notifyDataSetChanged();
-        }
-
-        @Override
-        public int getCount() {
-            return items.size();
-        }
-
-        @Override
-        public Object getItem(int position) {
-            return items.get(position);
-        }
-
-        @Override
-        public long getItemId(int position) {
-            return position;
-        }
-
-        @Override
-        public View getView(int position, View convertView, ViewGroup parent) {
-            AppEntry entry = items.get(position);
-            LinearLayout row = new LinearLayout(MainActivity.this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(rounded(Color.WHITE, 14, LINE));
-            row.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-            ImageView icon = new ImageView(MainActivity.this);
-            if (entry.drawable == null) {
-                try {
-                    entry.drawable = getPackageManager().getApplicationIcon(entry.pkg);
-                } catch (Exception ignored) {
-                    // 无图标时留空
-                }
-            }
-            if (entry.drawable != null) {
-                icon.setImageDrawable(entry.drawable);
-            }
-            row.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
-
-            LinearLayout texts = new LinearLayout(MainActivity.this);
-            texts.setOrientation(LinearLayout.VERTICAL);
-            texts.setPadding(dp(12), 0, dp(6), 0);
-            TextView label = new TextView(MainActivity.this);
-            label.setText(entry.label);
-            label.setTextColor(TEXT);
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            label.getPaint().setFakeBoldText(true);
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            TextView pkg = new TextView(MainActivity.this);
-            pkg.setText(entry.pkg);
-            pkg.setTextColor(MUTED);
-            pkg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            pkg.setSingleLine(true);
-            pkg.setEllipsize(TextUtils.TruncateAt.END);
-            pkg.setPadding(0, dp(2), 0, 0);
-            texts.addView(label);
-            texts.addView(pkg);
-            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            if (casting.contains(entry.pkg)) {
-                TextView badge = new TextView(MainActivity.this);
-                badge.setText("投屏中");
-                badge.setTextColor(ACCENT);
-                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-                badge.getPaint().setFakeBoldText(true);
-                badge.setBackground(rounded(SOFT_ACCENT, 8, 0));
-                badge.setPadding(dp(8), dp(4), dp(8), dp(4));
-                row.addView(badge);
-            }
-            return row;
         }
     }
 
@@ -1497,7 +1353,6 @@ public class MainActivity extends Activity {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            adapter.refreshCasting();
                             renderCasting();
                         }
                     });
@@ -1776,7 +1631,6 @@ public class MainActivity extends Activity {
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        adapter.refreshCasting();
                         renderCasting();
                     }
                 });

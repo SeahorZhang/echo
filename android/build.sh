@@ -87,7 +87,7 @@ if [ "$FLAVOR" = "dev" ]; then
   cat > "$OUT/res/values/strings.xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Echo 手机端 Dev</string>
+    <string name="app_name">Echo Dev</string>
 </resources>
 XML
   cp "$ROOT/res/mipmap-xxhdpi/ic_launcher_dev.png" "$OUT/res/mipmap-xxhdpi/ic_launcher.png"

@@ -85,7 +85,11 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).toContain('echo-phone');
     expect(java).toContain('getDisplayCutout()');
     expect(java).toContain('onConfigurationChanged');
-    // 应用列表实时同步：监听安装 / 卸载广播
+    // 手机端不展示应用列表，但仍监听安装 / 卸载广播以实时同步给电脑端
+    expect(java).not.toContain('ListView');
+    expect(java).not.toContain('AppAdapter');
+    expect(java).not.toContain('appsTitle');
+    expect(java).not.toContain('手机上的 App');
     expect(java).toContain('BroadcastReceiver');
     expect(java).toContain('Intent.ACTION_PACKAGE_ADDED');
     expect(java).toContain('Intent.ACTION_PACKAGE_REMOVED');
@@ -125,7 +129,7 @@ describe('安全与 Android 兼容性配置', () => {
     expect(buildScript).toContain('--dev');
     expect(buildScript).toContain('com.echo.phone.dev');
     expect(buildScript).toContain('EchoPhone-dev-$VERSION.apk');
-    expect(buildScript).toContain('Echo 手机端 Dev');
+    expect(buildScript).toContain('Echo Dev');
     expect(buildScript).toContain('ic_launcher_dev.png');
     expect(buildScript).toContain('--custom-package com.echo.phone');
     expect(buildScript).toContain('android:name="com.echo.phone.MainActivity"');
@@ -144,7 +148,7 @@ describe('安全与 Android 兼容性配置', () => {
     expect(manifest).not.toContain('REQUEST_INSTALL_PACKAGES');
     expect(manifest).not.toContain('UpdateFileProvider');
     const strings = read('android/res/values/strings.xml');
-    expect(strings).toContain('name="app_name">Echo 手机端</string>');
+    expect(strings).toContain('name="app_name">Echo</string>');
     expect(fs.existsSync(path.join(root, 'android/res/mipmap-xxhdpi/ic_launcher_dev.png'))).toBe(
       true,
     );
