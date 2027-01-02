@@ -644,6 +644,10 @@ function syncClosedScrcpySessions(state) {
     if (!session?.deviceId || !session.appId) {
       continue;
     }
+    if (session.status === 'error') {
+      // 窗口已退出（包括异常退出）：不再视为正在投屏，取消对应 App 的投屏状态
+      continue;
+    }
     next.set(key, { deviceId: String(session.deviceId), appId: String(session.appId) });
   }
   const closed = [...activeScrcpySessions.entries()].filter(([key]) => !next.has(key));
