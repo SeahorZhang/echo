@@ -109,9 +109,13 @@ describe('安全与 Android 兼容性配置', () => {
     expect(java).not.toContain('延迟');
     // 无线调试引导：手机端提示并可直接跳到系统无线调试设置
     expect(java).toContain('adb_wifi_enabled');
+    expect(java).toContain('DEVELOPMENT_SETTINGS_ENABLED');
     expect(java).toContain('android.settings.WIRELESS_DEBUGGING_SETTINGS');
     expect(java).toContain('前往无线调试设置');
     expect(java).toContain('投屏需要开启手机无线调试');
+    expect(java).toContain('需要先开启开发者选项');
+    expect(java).toContain('前往开启开发者选项');
+    expect(java).toContain('openDeveloperOptionsSettings');
     expect(java).toContain('refreshWirelessDebuggingState');
     // 无 ADB 连接时也根据电脑端 welcome.apkVersion 提示手机 App 有新版本
     expect(java).toContain('availableApkVersion');

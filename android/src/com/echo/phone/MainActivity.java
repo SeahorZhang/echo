@@ -175,6 +175,7 @@ public class MainActivity extends Activity {
     private LinearLayout wirelessCard;
     private TextView wirelessTitle;
     private TextView wirelessHint;
+    private volatile boolean developerOptionsEnabled = false;
     private volatile boolean wirelessDebuggingEnabled = false;
     private LinearLayout updateCard;
     private TextView updateTitle;
@@ -2453,8 +2454,21 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 读取系统无线调试开关（Android 11+ 为 adb_wifi_enabled） */
+    /** 读取开发者选项总开关；部分系统关闭开发者选项后仍残留 adb_wifi_enabled，需要以此为准 */
+    private boolean isDeveloperOptionsEnabled() {
+        try {
+            return Settings.Global.getInt(
+                    getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 读取系统无线调试开关（Android 11+ 为 adb_wifi_enabled，且必须已开启开发者选项） */
     private boolean isWirelessDebuggingEnabled() {
+        if (!isDeveloperOptionsEnabled()) {
+            return false;
+        }
         try {
             return Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0) != 0;
         } catch (Exception e) {
@@ -2464,6 +2478,7 @@ public class MainActivity extends Activity {
 
     /** 刷新手机端无线调试提示与按钮文案（从系统设置返回时自动更新） */
     private void refreshWirelessDebuggingState() {
+        developerOptionsEnabled = isDeveloperOptionsEnabled();
         wirelessDebuggingEnabled = isWirelessDebuggingEnabled();
         mainHandler.post(new Runnable() {
             @Override
@@ -2478,12 +2493,19 @@ public class MainActivity extends Activity {
                     wirelessTitle.setText("手机无线调试已开启");
                     wirelessHint.setText("电脑端会自动连接并可以投屏；如电脑端暂未连上，稍等几秒即可。");
                     wirelessSettingsButton.setText("查看无线调试设置");
+                } else if (!developerOptionsEnabled) {
+                    wirelessCard.setBackground(rounded(SOFT_WARNING, 12, 0));
+                    wirelessTitle.setTextColor(WARNING);
+                    wirelessTitle.setText("需要先开启开发者选项");
+                    wirelessHint.setText(
+                            "请在「设置 → 我的设备 → 全部参数与信息」连续点击「OS 版本」7 次开启开发者选项；开启后再进入「更多设置 → 开发者选项 → 无线调试」打开无线调试开关。");
+                    wirelessSettingsButton.setText("前往开启开发者选项");
                 } else {
                     wirelessCard.setBackground(rounded(SOFT_WARNING, 12, 0));
                     wirelessTitle.setTextColor(WARNING);
                     wirelessTitle.setText("投屏需要开启手机无线调试");
                     wirelessHint.setText(
-                            "在「设置 → 更多设置 → 开发者选项 → 无线调试」中打开开关；开启后电脑端会自动连接。若没有开发者选项，请先在「我的设备 → 全部参数与信息」连续点击「OS 版本」7 次。");
+                            "在「设置 → 更多设置 → 开发者选项 → 无线调试」中打开开关；开启后电脑端会自动连接。");
                     wirelessSettingsButton.setText("前往无线调试设置");
                 }
             }
@@ -2491,8 +2513,12 @@ public class MainActivity extends Activity {
         renderUpdateNotice();
     }
 
-    /** 打开手机系统的无线调试设置页；旧系统或无法直达时回退到开发者选项 / 系统设置 */
+    /** 打开手机系统的无线调试设置页；未开启开发者选项时先进入开发者选项，避免系统提示请先启用开发者选项 */
     private void openWirelessDebuggingSettings() {
+        if (!developerOptionsEnabled) {
+            openDeveloperOptionsSettings();
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 Intent intent = new Intent(ACTION_WIRELESS_DEBUGGING_SETTINGS);
@@ -2516,6 +2542,28 @@ public class MainActivity extends Activity {
                     "请进入「更多设置 → 开发者选项 → 无线调试」开启；如无开发者选项，请先在「我的设备 → 全部参数与信息」连续点击「OS 版本」7 次",
                     Toast.LENGTH_LONG).show();
         } catch (Exception ignored) {
+        }
+    }
+
+    /** 未开启开发者选项时先打开开发者选项设置页，无法直达时回退到设备信息页并提示连续点击版本号 */
+    private void openDeveloperOptionsSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            Toast.makeText(this, "请先开启开发者选项，再进入「无线调试」打开开关",
+                    Toast.LENGTH_LONG).show();
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS));
+            Toast.makeText(this,
+                    "请在「全部参数与信息」连续点击「OS 版本」7 次开启开发者选项，再进入「开发者选项 → 无线调试」",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignoredAgain) {
+            }
         }
     }
 
