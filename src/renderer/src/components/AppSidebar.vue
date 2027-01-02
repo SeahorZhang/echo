@@ -18,7 +18,7 @@ import AppTooltip from './AppTooltip.vue';
 import UpdateCard from './UpdateCard.vue';
 import { useDevices } from '../stores/devices';
 
-defineProps({
+const props = defineProps({
   view: {
     type: String,
     required: true,
@@ -34,13 +34,17 @@ const selectedName = computed(() => selectedDevice.value?.name ?? '');
 
 const navItems = [
   { id: 'devices', label: '投屏', icon: 'cast' },
+  { id: 'apps', label: '手机 App 管理', icon: 'layout-grid' },
   { id: 'recent', label: '最近投屏', icon: 'history' },
   { id: 'settings', label: '设置', icon: 'settings' },
 ];
 
 function pickDevice(id) {
   selectDevice(id);
-  emit('update:view', 'devices');
+  // 在手机 App 管理页切换手机时停留在当前页，其余页面保持原来的跳转投屏行为
+  if (props.view !== 'apps') {
+    emit('update:view', 'devices');
+  }
 }
 
 const statusLabel = (device) => {

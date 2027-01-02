@@ -658,6 +658,76 @@ describe('scrcpy 管理器', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('通过 adb 管理已安装应用：启动 / 强制停止 / 清除数据 / 卸载', async () => {
+    const asyncCalls = [];
+    const spawn = vi.fn((_file, args) => {
+      asyncCalls.push(args);
+      if (args[0] === '-s' && args[2] === 'shell' && args[3] === 'monkey') {
+        return makeCommandChild('Events injected: 1\n');
+      }
+      if (args[0] === '-s' && args[2] === 'shell' && args[3] === 'am') {
+        return makeCommandChild('');
+      }
+      if (args[0] === '-s' && args[2] === 'shell' && args[3] === 'pm' && args[4] === 'clear') {
+        return makeCommandChild('Success\n');
+      }
+      if (args[0] === '-s' && args[2] === 'uninstall') {
+        return makeCommandChild('Success\n');
+      }
+      return makeCommandChild('', 1);
+    });
+    const manager = createScrcpyManager({
+      spawn,
+      spawnSync: makeFakeSpawnSync(
+        'List of devices attached\n192.168.1.20:5555\tdevice product:pixel model:Pixel_9 device:pixel transport_id:1\n',
+      ),
+      env: FAKE_ENV,
+      platform: 'freebsd',
+    });
+    manager.refresh();
+
+    expect(await manager.manageApp(DEVICE, 'launch', 'com.a')).toMatchObject({ ok: true });
+    expect(
+      asyncCalls.some(
+        (args) =>
+          args.includes('monkey') &&
+          args.includes('com.a') &&
+          args.includes('android.intent.category.LAUNCHER'),
+      ),
+    ).toBe(true);
+
+    expect(await manager.manageApp(DEVICE, 'force-stop', 'com.a')).toMatchObject({ ok: true });
+    expect(asyncCalls.some((args) => args.includes('force-stop') && args.includes('com.a'))).toBe(
+      true,
+    );
+
+    expect(await manager.manageApp(DEVICE, 'clear-data', 'com.a')).toMatchObject({ ok: true });
+    expect(
+      asyncCalls.some(
+        (args) => args.includes('pm') && args.includes('clear') && args.includes('com.a'),
+      ),
+    ).toBe(true);
+
+    expect(await manager.manageApp(DEVICE, 'uninstall', 'com.a')).toMatchObject({ ok: true });
+    expect(asyncCalls.some((args) => args.includes('uninstall') && args.includes('com.a'))).toBe(
+      true,
+    );
+
+    // 非法包名 / 不支持的操作 / 无 ADB 设备
+    expect((await manager.manageApp(DEVICE, 'launch', '../bad')).ok).toBe(false);
+    expect((await manager.manageApp(DEVICE, 'reboot', 'com.a')).ok).toBe(false);
+    const emptyManager = createScrcpyManager({
+      spawn: vi.fn(() => makeCommandChild('', 1)),
+      spawnSync: makeFakeSpawnSync('List of devices attached\n'),
+      env: FAKE_ENV,
+      platform: 'freebsd',
+    });
+    emptyManager.refresh();
+    const noDevice = await emptyManager.manageApp(DEVICE, 'launch', 'com.a');
+    expect(noDevice.ok).toBe(false);
+    expect(noDevice.error).toContain('未检测到已连接的 ADB 设备');
+  });
+
   it('ADB 无线调试配对 / 连接 / 断开并刷新 adb 设备列表', () => {
     let devicesOutput = 'List of devices attached\n';
     const spawnSync = vi.fn((_file, args) => {

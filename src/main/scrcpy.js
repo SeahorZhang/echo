@@ -666,6 +666,64 @@ export function createScrcpyManager({
     return (await getInstalledAppInfo(serial, packageName)).version;
   }
 
+  /** 管理手机已安装应用：在手机打开 / 强制停止 / 清除数据 / 卸载（依赖已连接的 ADB 设备） */
+  async function manageApp(device, action, packageName) {
+    const adbPath = ensureAdb();
+    if (!adbPath) {
+      return { ok: false, error: state.error || '未找到内置 adb' };
+    }
+    const pkg = String(packageName ?? '').trim();
+    if (!pkg || !/^[A-Za-z][A-Za-z0-9._-]*$/.test(pkg)) {
+      return { ok: false, error: '应用包名无效' };
+    }
+    if (!['launch', 'force-stop', 'clear-data', 'uninstall'].includes(action)) {
+      return { ok: false, error: '不支持的管理操作' };
+    }
+    const serial = matchAdbSerial(device, state.adbDevices);
+    if (!serial) {
+      return {
+        ok: false,
+        error: state.adbDevices.length
+          ? '未找到对应的 ADB 设备，请确认手机无线调试已连接'
+          : '未检测到已连接的 ADB 设备，请开启手机 USB 调试或无线调试',
+      };
+    }
+
+    if (action === 'launch') {
+      const result = await runAsync(
+        adbPath,
+        ['-s', serial, 'shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1'],
+        5000,
+      );
+      const output = `${result.stdout}\n${result.stderr}`.trim();
+      const ok = result.ok && /Events injected:\s*[1-9]/i.test(output);
+      return { ok, error: ok ? '' : output || '启动应用失败' };
+    }
+
+    if (action === 'force-stop') {
+      const result = await runAsync(
+        adbPath,
+        ['-s', serial, 'shell', 'am', 'force-stop', pkg],
+        5000,
+      );
+      const output = `${result.stdout}\n${result.stderr}`.trim();
+      const ok = result.ok && !/Error|Exception/i.test(output);
+      return { ok, error: ok ? '' : output || '强制停止应用失败' };
+    }
+
+    if (action === 'clear-data') {
+      const result = await runAsync(adbPath, ['-s', serial, 'shell', 'pm', 'clear', pkg], 8000);
+      const output = `${result.stdout}\n${result.stderr}`.trim();
+      const ok = result.ok && /Success/i.test(output);
+      return { ok, error: ok ? '' : output || '清除应用数据失败' };
+    }
+
+    const result = await runAsync(adbPath, ['-s', serial, 'uninstall', pkg], 20000);
+    const output = `${result.stdout}\n${result.stderr}`.trim();
+    const ok = result.ok && /Success/i.test(output);
+    return { ok, error: ok ? '' : output || '卸载应用失败' };
+  }
+
   /** 通过 adb 直接覆盖安装 APK，成功后自动拉起手机端界面 */
   function installApk(serial, apkPath, packageName) {
     const adbPath = state.adbPath;
@@ -1248,6 +1306,7 @@ export function createScrcpyManager({
     refreshAdbDevices,
     getInstalledAppInfo,
     getInstalledAppVersion,
+    manageApp,
     installApk,
     getStatus,
     start,

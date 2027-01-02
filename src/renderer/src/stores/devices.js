@@ -643,6 +643,43 @@ function togglePin(app) {
   savePinnedApps();
 }
 
+async function manageApp(device, app, action) {
+  if (!device || !app?.id) {
+    toast('请先选择要管理的 App');
+    return { ok: false, error: '缺少 App 信息' };
+  }
+  if (device.status !== 'connected') {
+    toast(`${device.name} 正在连接，请稍候`);
+    return { ok: false, error: '手机尚未连接' };
+  }
+  if (needsWirelessDebugging(device)) {
+    openWirelessGuide(device);
+    return { ok: false, error: '未开启无线调试' };
+  }
+  if (!connection?.manageApp) {
+    toast('当前环境不支持管理手机 App');
+    return { ok: false, error: '当前环境不支持管理手机 App' };
+  }
+  try {
+    const result = await connection.manageApp(device.id, app.id, action);
+    if (result?.ok === false) {
+      toast(result.error || '操作失败');
+      return result;
+    }
+    const messages = {
+      launch: `已在手机上打开「${app.name}」`,
+      'force-stop': `已强制停止「${app.name}」`,
+      'clear-data': `已清除「${app.name}」的应用数据`,
+      uninstall: `已卸载「${app.name}」`,
+    };
+    toast(messages[action] || `已完成「${app.name}」操作`);
+    return result ?? { ok: true };
+  } catch {
+    toast('管理手机 App 失败');
+    return { ok: false, error: '管理手机 App 失败' };
+  }
+}
+
 function selectDevice(id) {
   state.selectedId = id;
 }
@@ -942,6 +979,7 @@ export function useDevices() {
     closeWirelessGuide,
     recheckWirelessDebugging,
     selectDevice,
+    manageApp,
     toggleApp,
     runAction,
     connectDiscovered,

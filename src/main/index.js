@@ -886,6 +886,19 @@ function registerScrcpyIpc() {
   ipcMain.handle('scrcpy:stop', (_event, deviceId, appId) =>
     scrcpy.stop(String(deviceId ?? ''), appId ? String(appId) : undefined),
   );
+  ipcMain.handle('devices:manage-app', async (_event, deviceId, packageName, action) => {
+    const id = String(deviceId ?? '');
+    const device = listDevices().find((item) => item.id === id);
+    if (!device) {
+      return { ok: false, error: '手机未连接' };
+    }
+    try {
+      await scrcpy.refreshAdbDevices();
+    } catch {
+      // 刷新失败时仍按当前缓存的 adb 设备尝试
+    }
+    return scrcpy.manageApp(device, String(action ?? ''), String(packageName ?? ''));
+  });
   ipcMain.handle('scrcpy:get-always-on-top', () => {
     loadCastPersistentState();
     return castPrefs.alwaysOnTop === true;

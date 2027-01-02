@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('echo', {
     respondPairing: (requestId, allow) =>
       ipcRenderer.invoke('pairing:respond', requestId, Boolean(allow)),
     cast: (deviceId, appId, active) => ipcRenderer.invoke('devices:cast', deviceId, appId, active),
+    manageApp: (deviceId, packageName, action) =>
+      ipcRenderer.invoke('devices:manage-app', deviceId, packageName, action),
     onDevices: (callback) => {
       const listener = (_event, devices) => callback(devices);
       ipcRenderer.on('connection:devices', listener);
