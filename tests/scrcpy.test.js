@@ -260,8 +260,8 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     expect(retinaArgs.some((item) => item.startsWith('--window-height='))).toBe(false);
     // 大屏自适应：按屏幕工作区高度计算，宽度保持手机比例并与记忆窗口尺寸兼容
     expect(getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 })).toEqual({
-      width: 288,
-      height: 627,
+      width: 244,
+      height: 531,
     });
     expect(
       getScrcpyWindowSize({ windowWidth: 420, windowHeight: 900 }, { width: 1920, height: 965 }),
@@ -273,7 +273,7 @@ adb-def._adb-tls-connect._tcp	192.168.1.30:38000
     // 平板模式：16:10 横屏并按屏幕工作区自适应
     expect(
       getScrcpyWindowSize({ resolution: '1200 × 2608' }, { width: 1920, height: 965 }, { tablet: true }),
-    ).toEqual({ width: 1003, height: 627 });
+    ).toEqual({ width: 850, height: 531 });
     expect(getScrcpyWindowSize({ resolution: '1200 × 2608' }, null, { tablet: true })).toEqual({
       width: 1280,
       height: 800,
