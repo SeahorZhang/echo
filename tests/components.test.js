@@ -246,9 +246,9 @@ describe('AppPicker 应用网格', () => {
     expect(wrapper.findAll('[data-pin-button]')[0].attributes('aria-label')).toBe(
       '取消置顶「设置」',
     );
-    expect(
-      JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1')),
-    ).toEqual({ d1: ['com.b'] });
+    expect(JSON.parse(window.localStorage.getItem('echo.pinnedApps.v1'))).toEqual({
+      d1: ['com.b'],
+    });
 
     // 搜索时置顶项也保持在前
     store.state.keyword = 'com.';
@@ -275,8 +275,10 @@ describe('连接手机与配对确认弹窗', () => {
       listDevices: vi.fn().mockResolvedValue(options.devices ?? []),
       getInfo: vi.fn().mockResolvedValue({
         host: '192.168.1.10',
+        tcpPort: 53621,
         webPort: 53623,
-        qrText: 'http://192.168.1.10:53623/',
+        qrText: 'echoconnect://connect?host=192.168.1.10&port=53621',
+        webUrl: 'http://192.168.1.10:53623/',
       }),
       getIcons: vi.fn().mockResolvedValue({}),
       listPairingRequests: vi.fn().mockResolvedValue(options.pairRequests ?? []),
@@ -311,6 +313,7 @@ describe('连接手机与配对确认弹窗', () => {
 
     expect(text).toContain('连接手机');
     expect(text).toContain('手机扫码打开 Echo 手机端');
+    expect(text).toContain('http://192.168.1.10:53623/');
     expect(text).toContain('附近的手机');
     expect(text).toContain('正在搜索同一 Wi-Fi 下的手机');
     expect(text).not.toContain('手动输入');
@@ -324,7 +327,7 @@ describe('连接手机与配对确认弹窗', () => {
     await nextTick();
     expect(document.body.textContent).toContain('小米 15');
     expect(document.body.textContent).toContain('首次需确认');
-    expect(document.body.textContent).toContain('还没有安装手机端 App？扫码下载');
+    expect(document.body.textContent).toContain('还没有安装手机端 App？查看扫码连接与下载');
     expect(document.body.textContent).not.toContain('手机扫码打开 Echo 手机端');
     const connectButton = [...document.body.querySelectorAll('button')].find(
       (button) => button.textContent.trim() === '连接',

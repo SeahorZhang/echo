@@ -1,8 +1,8 @@
 /**
- * 手机端网页：桌面端通过内置 HTTP 服务托管，手机扫码后在浏览器中打开。
+ * 手机端网页：桌面端通过内置 HTTP 服务托管，在手机浏览器中输入电脑端显示的地址打开。
  *
- * 页面仅用于下载 Android 手机端 App 与展示信息（电脑端 / App 版本、下载大小、连接地址、使用步骤），
- * 不再通过 WebSocket 接入投屏会话；投屏请使用 Android 原生 App。
+ * 页面用于下载 Android 手机端 App 与展示信息（电脑端 / App 版本、下载大小、连接地址、使用步骤），
+ * 已安装 App 时可通过 echoconnect:// 深链直接打开 App 连接电脑；不通过 WebSocket 接入投屏会话。
  * 页面数据来自 GET /api/info（见 manager.js），下载走 GET /app.apk。
  */
 export const MOBILE_PAGE_HTML = `<!doctype html>
@@ -74,6 +74,13 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     text-decoration: none;
   }
   .btn:active { filter: brightness(0.95); }
+  .btn.secondary {
+    margin-top: 8px;
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  }
+  .btn[hidden] { display: none; }
   .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   h2 { margin: 0; font-size: 13px; font-weight: 600; }
   .hint { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -113,6 +120,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     </div>
     <p class="tip">本页面仅用于下载 Android 手机端 App 与展示信息，不提供网页投屏。安装 App 后会自动读取手机上真实已安装的应用并同步到电脑。</p>
     <a class="btn" id="downloadBtn" href="/app.apk" download="EchoPhone.apk">下载 Echo 手机端 App（Android）</a>
+    <a class="btn secondary" id="openAppBtn" href="#" hidden>已安装 Echo？打开 App 连接电脑</a>
     <p class="tip">下载后需允许浏览器安装未知来源应用；安装包签名一致时可直接覆盖升级。</p>
   </section>
 
@@ -133,7 +141,7 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
   <section class="card">
     <div class="row-head"><h2>使用步骤</h2></div>
     <ol class="steps">
-      <li><span class="num">1</span><span>用 Android 手机扫描电脑端「连接手机」中的二维码打开本页，点击上方按钮<strong>下载并安装 App</strong>。</span></li>
+      <li><span class="num">1</span><span>在手机浏览器输入电脑端「连接手机」里显示的下载地址打开本页，点击上方按钮<strong>下载并安装 App</strong>；已安装可直接点「打开 App 连接电脑」或扫描电脑端二维码。</span></li>
       <li><span class="num">2</span><span>确保手机与电脑连接<strong>同一个 Wi-Fi</strong>。</span></li>
       <li><span class="num">3</span><span>打开「Echo 手机端」，App 会自动发现并连接电脑；首次连接时在电脑端点击「允许并连接」即可。</span></li>
       <li><span class="num">4</span><span>在电脑端选择要投屏的 App，可同时投屏多个 App，并在「最近投屏」中快速恢复。</span></li>
@@ -187,7 +195,8 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
     apkSize: document.getElementById('apkSize'),
     apkMeta: document.getElementById('apkMeta'),
     serverUrl: document.getElementById('serverUrl'),
-    tcpAddress: document.getElementById('tcpAddress')
+    tcpAddress: document.getElementById('tcpAddress'),
+    openAppBtn: document.getElementById('openAppBtn')
   };
 
   els.serverUrl.textContent = location.host;
@@ -209,6 +218,14 @@ export const MOBILE_PAGE_HTML = `<!doctype html>
       }
       if (info.host && info.tcpPort) {
         els.tcpAddress.textContent = info.host + ':' + info.tcpPort;
+        if (els.openAppBtn && detected.platform === 'android') {
+          els.openAppBtn.hidden = false;
+          els.openAppBtn.onclick = function (event) {
+            event.preventDefault();
+            window.location.href = 'echoconnect://connect?host=' +
+              encodeURIComponent(info.host) + '&port=' + encodeURIComponent(info.tcpPort);
+          };
+        }
       }
       if (info.apkVersion) {
         els.apkVersion.textContent = 'v' + info.apkVersion;

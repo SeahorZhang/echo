@@ -744,13 +744,20 @@ describe('首次配对确认与会话令牌鉴权', () => {
     harness.autoApprovePairings = false;
     const manual = createTcpClient(ports.tcp);
     manual.send(
-      helloPayload('phone-off-1', { token: welcome.token, manual: true, device: { name: '手机端断开测试' } }),
+      helloPayload('phone-off-1', {
+        token: welcome.token,
+        manual: true,
+        device: { name: '手机端断开测试' },
+      }),
     );
     await manual.waitFor((message) => message.type === 'pair-pending');
     const request = await waitFor(() =>
       lastPush('connection:pair-requests')?.find((item) => item.deviceId === 'phone-off-1'),
     );
-    expect(invoke('pairing:respond', request.requestId, true)).toMatchObject({ ok: true, allowed: true });
+    expect(invoke('pairing:respond', request.requestId, true)).toMatchObject({
+      ok: true,
+      allowed: true,
+    });
     const again = await manual.waitFor((message) => message.type === 'welcome');
     expect(again.token).toBe(welcome.token);
     await waitFor(() => invoke('devices:list').some((item) => item.id === 'phone-off-1'));
@@ -1215,6 +1222,8 @@ describe('HTTP 手机端网页与 APK 下载', () => {
     expect(pageHtml).toContain("downloadCard.style.display = 'none'");
     // 网页只用于下载 App 与展示信息，不再通过 WebSocket 接入投屏
     expect(pageHtml).toContain('id="downloadBtn"');
+    expect(pageHtml).toContain('id="openAppBtn"');
+    expect(pageHtml).toContain('echoconnect://connect?host=');
     expect(pageHtml).toContain('id="desktopVersion"');
     expect(pageHtml).toContain('id="apkSize"');
     expect(pageHtml).toContain('id="tcpAddress"');
@@ -1311,7 +1320,7 @@ describe('HTTP 手机端网页与 APK 下载', () => {
       phonePort: ports.phone,
       udpPort: ports.udp,
       webPort: ports.web,
-      qrText: `http://127.0.0.1:${ports.web}/`,
+      qrText: `echoconnect://connect?host=127.0.0.1&port=${ports.tcp}`,
       webUrl: `http://127.0.0.1:${ports.web}/`,
     });
   });

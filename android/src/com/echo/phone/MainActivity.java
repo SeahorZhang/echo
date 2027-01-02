@@ -15,6 +15,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -283,6 +284,49 @@ public class MainActivity extends Activity {
                 startUdpDiscovery();
             }
         }).start();
+
+        // 通过电脑端二维码（echoconnect://connect?host=...&port=...）冷启动时直接连接指定电脑
+        handleConnectIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // App 已在运行时再次扫码：使用新的连接地址重新连接
+        handleConnectIntent(intent);
+    }
+
+    /** 解析电脑端二维码里的连接深链并连接目标电脑 */
+    private void handleConnectIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return;
+        }
+        Uri uri = intent.getData();
+        if (uri == null || !"echoconnect".equalsIgnoreCase(uri.getScheme())) {
+            return;
+        }
+        String host = uri.getQueryParameter("host");
+        if (TextUtils.isEmpty(host)) {
+            return;
+        }
+        int port = DESKTOP_TCP_PORT;
+        String portText = uri.getQueryParameter("port");
+        if (!TextUtils.isEmpty(portText)) {
+            try {
+                port = Integer.parseInt(portText.trim());
+            } catch (Exception ignored) {
+                port = DESKTOP_TCP_PORT;
+            }
+        }
+        if (port <= 0 || port > 65535) {
+            port = DESKTOP_TCP_PORT;
+        }
+        // 扫码是用户主动连接：清除暂停重连标记，并把本次连接标记为手动重连
+        pairRejected = false;
+        desktopDisconnected = false;
+        manualReconnect = true;
+        connectTo(host.trim(), port, false);
     }
 
     /** 防抖刷新应用列表（安装 / 卸载广播可能连续到达） */

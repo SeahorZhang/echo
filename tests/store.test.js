@@ -12,7 +12,7 @@ function createFakeConnection(overrides = {}) {
       phonePort: 53620,
       udpPort: 53622,
       webPort: 53623,
-      qrText: 'http://192.168.1.10:53623/',
+      qrText: 'echoconnect://connect?host=192.168.1.10&port=53621',
       webUrl: 'http://192.168.1.10:53623/',
     }),
     getIcons: vi.fn().mockResolvedValue({}),
@@ -99,7 +99,8 @@ describe('devices store 初始化与推送', () => {
 
     expect(api.listDevices).toHaveBeenCalledTimes(1);
     expect(api.getInfo).toHaveBeenCalledTimes(1);
-    expect(state.info.qrText).toBe('http://192.168.1.10:53623/');
+    expect(state.info.qrText).toBe('echoconnect://connect?host=192.168.1.10&port=53621');
+    expect(state.info.webUrl).toBe('http://192.168.1.10:53623/');
     expect(state.devices).toHaveLength(1);
     expect(state.selectedId).toBe('d1');
     expect(selectedDevice.value.name).toBe('手机 1');

@@ -26,7 +26,7 @@ const emit = defineEmits(['close']);
 
 const { state, connectDiscovered } = useDevices();
 
-// 用 uqr 生成下载页二维码（内容来自主进程的本机局域网地址与端口）
+// 用 uqr 生成连接二维码：内容为 echoconnect:// 深链，扫码直接打开 Echo 手机端
 const qrSvg = computed(() => {
   const qrText = state.info?.qrText;
   if (!qrText) {
@@ -35,6 +35,15 @@ const qrSvg = computed(() => {
   return renderSVG(qrText, { ecc: 'M' })
     .replace('fill="white"', 'fill="none"')
     .replace('fill="black"', 'fill="currentColor"');
+});
+
+// 手机端下载页地址（二维码走 Echo 私有协议，下载页地址在弹窗中以文本给出）
+const downloadUrl = computed(() => {
+  const info = state.info;
+  if (!info) {
+    return '';
+  }
+  return info.webUrl || `http://${info.host}:${info.webPort}/`;
 });
 
 // 附近手机：排除已经连接的设备
@@ -222,7 +231,7 @@ async function connect(item) {
                 >
                   <span class="flex items-center gap-1.5">
                     <Icon icon="lucide:smartphone" class="h-3.5 w-3.5" />
-                    还没有安装手机端 App？扫码下载
+                    还没有安装手机端 App？查看扫码连接与下载
                   </span>
                   <Icon
                     :icon="installOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
@@ -248,13 +257,13 @@ async function connect(item) {
                     <div class="min-w-0">
                       <p class="text-xs font-semibold">手机扫码打开 Echo 手机端</p>
                       <p class="mt-1 text-[11px] leading-relaxed text-muted">
-                        用手机相机或浏览器扫码，下载并安装 Android App；已安装的直接打开 App 即可。
+                        已安装 Echo 手机端 App 时，用手机相机扫码即可直接打开 App 并连接这台电脑。
                       </p>
-                      <p
-                        v-if="state.info"
-                        class="mt-1 truncate font-mono text-[10px] text-muted/80"
-                      >
-                        {{ state.info.host }}:{{ state.info.webPort }}
+                      <p v-if="downloadUrl" class="mt-1 text-[11px] leading-relaxed text-muted">
+                        未安装 App？在手机浏览器输入下方地址下载安装：
+                        <span class="mt-0.5 block font-mono text-[10px] break-all text-muted/80">
+                          {{ downloadUrl }}
+                        </span>
                       </p>
                     </div>
                   </div>
@@ -264,11 +273,16 @@ async function connect(item) {
                   >
                     <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
                       <span class="step-num">1</span>
-                      <span>扫码下载并安装 Echo 手机端 App，打开后确保与电脑连接同一个 Wi-Fi</span>
+                      <span
+                        >已安装 Echo 手机端 App：用手机相机扫码，直接打开 App 并连接这台电脑</span
+                      >
                     </li>
                     <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
                       <span class="step-num">2</span>
-                      <span>手机自动发现这台电脑，也可以点击上方「附近的手机」里的连接</span>
+                      <span
+                        >未安装：在手机浏览器输入上方地址下载并安装 App，确保与电脑连接同一个
+                        Wi-Fi</span
+                      >
                     </li>
                     <li class="flex items-start gap-2 text-[11px] leading-relaxed text-muted">
                       <span class="step-num">3</span>

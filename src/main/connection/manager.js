@@ -1657,7 +1657,8 @@ state.pendingSocketsHas = (host) =>
 function registerIpc() {
   ipcMain.handle('connection:get-info', () => ({
     ...state.info,
-    qrText: `http://${state.info.host}:${state.info.webPort}/`,
+    // 二维码使用 Echo 自有协议直接打开手机端 App，避免被系统默认浏览器 / 第三方 http 处理器截走
+    qrText: `echoconnect://connect?host=${encodeURIComponent(state.info.host)}&port=${state.info.tcpPort}`,
     webUrl: `http://${state.info.host}:${state.info.webPort}/`,
   }));
   ipcMain.handle('devices:list', () => listDevices());
